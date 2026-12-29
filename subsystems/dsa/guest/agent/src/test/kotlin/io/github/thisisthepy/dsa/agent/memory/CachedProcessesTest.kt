@@ -298,6 +298,14 @@ class CachedProcessesTest {
     }
 
     @Test
+    fun fr43_the_process_that_holds_microgs_push_connection_is_never_ended() {
+        processes.processes += cachedEmpty(1233, 10110, "com.google.android.gms", GMS)
+        processes.processes += cachedEmpty(1300, 10110, "com.google.android.gms:persistent", GMS)
+        idle()
+        assertTrue(processes.ended.isEmpty())
+    }
+
+    @Test
     fun nfr2_a_package_whose_end_would_reach_the_core_is_kept() {
         // The core's score dropped to the service level: ending Play services' cached process
         // through its package would end the core as well.

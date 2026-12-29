@@ -55,12 +55,17 @@ final class StoresViewModelTests: XCTestCase {
     func test_fr43_a_service_that_cannot_list_the_stores_still_offers_every_store() async {
         let (_, vm) = make()
         await vm.load()
-        XCTAssertEqual(vm.stores.map(\.id), ["onestore", "aurora", "fdroid", "microg"])
+        XCTAssertEqual(vm.stores.first?.id, "microg")
+        // microG is no store: it has its own section.
+        XCTAssertEqual(vm.foundations.map(\.id), ["microg"])
+        XCTAssertEqual(vm.appStores.map(\.id),
+                       ["onestore", "aurora", "fdroid", "epic", "appgallery", "taptap", "qooapp", "apkpure",
+                        "droidify", "neostore", "obtainium", "accrescent"])
     }
 
     private func microg(_ fields: String) -> String {
         #"{"stores":[{"id":"fdroid","name":"F-Droid","package":"org.fdroid.fdroid","homepage":"https://f-droid.org/","installed":false,"version":""},"#
-            + #"{"id":"microg","name":"microG","package":"com.google.android.gms","homepage":"https://microg.org/","#
+            + #"{"id":"microg","role":"foundation","name":"microG","package":"com.google.android.gms","homepage":"https://microg.org/","#
             + fields + "}]}"
     }
 
@@ -107,6 +112,31 @@ final class StoresViewModelTests: XCTestCase {
         XCTAssertEqual(gappsVm.blockedText, "Gapps_BlockedByMicrog")
     }
 
+    func test_fr43_microg_waits_for_a_restart_and_is_removed_from_its_row() async {
+        let (cli, vm) = make()
+        cli.answer("stores status --json",
+                   microg(#""installed":true,"version":"0.3.18","restart_needed":false,"user_app":true"#))
+        cli.answer("stores install microg --json",
+                   microg(#""installed":true,"version":"0.3.19","restart_needed":true,"user_app":false"#))
+        cli.answer("stores remove microg --json",
+                   microg(#""installed":false,"version":"","restart_needed":true,"user_app":false"#))
+        await vm.load()
+        // An app of the user's goes on working, and Install makes it a part of the system.
+        XCTAssertEqual(vm.status(vm.stores[1]), "AltStore_UserApp")
+        XCTAssertTrue(vm.canInstall(vm.stores[1]))
+        XCTAssertTrue(vm.canOpen(vm.stores[1]))
+        await vm.install("microg")
+        XCTAssertEqual(vm.status(vm.stores[1]), "AltStore_WaitsForRestart")
+        XCTAssertFalse(vm.canInstall(vm.stores[1]))
+        XCTAssertFalse(vm.canOpen(vm.stores[1]))
+        XCTAssertTrue(vm.canRemove(vm.stores[1]))
+        XCTAssertFalse(vm.canRemove(vm.stores[0]))
+        await vm.removeMicrog()
+        XCTAssertTrue(cli.called("stores remove microg --json"))
+        XCTAssertEqual(vm.status(vm.stores[1]), "AltStore_RemovedAtRestart")
+        XCTAssertFalse(vm.canRemove(vm.stores[1]))
+    }
+
     func test_fr45_the_organization_lock_is_shown_before_the_microg_exclusion() async {
         // The policy forbids the stores, microG and Google Play while Google Play stands in
         // microG's way and microG in Google Play's: nothing installs and neither names the other.
@@ -147,10 +177,12 @@ final class StoresViewModelTests: XCTestCase {
             .deletingLastPathComponent().appendingPathComponent("Resources/Localizable.xcstrings")
         let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let strings = try XCTUnwrap(root["strings"] as? [String: Any])
-        let keys = ["AltStoresHeader.Text", "AltStoresCard.Description", "AltStore_NotInstalled", "AltStore_Installed",
+        let keys = ["Foundation_Header", "Foundation_Description", "MicrogRemoveCard.Header", "MicrogRemoveConfirm.Title",
+                    "MicrogRemoveConfirm.Body", "MicrogRemoveConfirm.AppBody", "AltStoresHeader.Text", "AltStoresCard.Description", "AltStore_NotInstalled", "AltStore_Installed",
                     "AltStore_InstalledVersion", "AltStore_Installing", "AltStore_Failed",
                     "AltStoreInstallButton.Content", "AltStoreOpenButton.Content",
-                    "AltStore_BlockedByGooglePlay", "Gapps_BlockedByMicrog"]
+                    "AltStore_BlockedByGooglePlay", "Gapps_BlockedByMicrog",
+                    "AltStore_WaitsForRestart", "AltStore_RemovedAtRestart", "AltStore_UserApp"]
         for key in keys {
             let localizations = try XCTUnwrap((strings[key] as? [String: Any])?["localizations"] as? [String: Any], key)
             for language in InterfaceLanguage.all {

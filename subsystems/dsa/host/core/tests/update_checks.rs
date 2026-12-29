@@ -500,27 +500,27 @@ fn fr14_first_image_failure_tells_when_it_retries() {
 }
 
 #[test]
-fn fr46_the_profiles_follow_the_versions_the_store_records() {
-    let rig = rig(true);
-    let store = &rig.updates.store;
-    store.follow_supported(&[16]).unwrap();
+fn fr46_the_profile_follows_the_version_of_the_installed_image() {
+    let root = scratch("profile-version");
+    let first = image("16.0.1", 16, 1);
+    put_image(&root, "16.0.1");
+    let updates = open_updates(config(&root, &first, None), "t")
+        .unwrap()
+        .unwrap();
+    let store = &updates.store;
     let told = Arc::new(Mutex::new(Vec::new()));
     let tell = Arc::clone(&told);
     store
-        .follow_versions(move |majors| tell.lock().unwrap().push(majors.to_vec()))
+        .follow_installed_android(move |major| tell.lock().unwrap().push(major))
         .unwrap();
     let take = || std::mem::take(&mut *told.lock().unwrap());
-    assert_eq!(take(), [vec![16]], "told at once");
-    // A release list adds a version, and one that changes nothing says nothing.
+    assert_eq!(take(), [Some(16)], "told at once");
+    // What a release list offers is not what is installed.
     store.follow_supported(&[16, 17]).unwrap();
-    store.follow_supported(&[17, 16]).unwrap();
-    assert_eq!(take(), [vec![16, 17]]);
-    // A write that moves no version says nothing either.
-    store.choose_retrying(Channel::Major(16), false).unwrap();
     assert!(take().is_empty());
-    // The version that runs keeps its profile once it is supported no longer.
-    store.follow_supported(&[17, 18]).unwrap();
-    assert_eq!(take(), [vec![16, 17, 18]]);
+    put_image(&root, "17.0.2");
+    assert!(store.adopt_bundled(&image("17.0.2", 17, 2)).unwrap());
+    assert_eq!(take(), [Some(17)]);
 }
 
 #[test]

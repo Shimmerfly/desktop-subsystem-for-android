@@ -1984,11 +1984,20 @@ msgstr "대체 스토어"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA가 스토어를 공식 사이트에서 받아 서명한 곳을 확인한 뒤 다른 앱처럼 설치합니다. DSA에는 이 스토어들이 들어 있지 않으며, 각 이름은 그 소유자의 상표입니다. 설치한 스토어는 다른 앱처럼 앱 목록에 보이며, 지울 때도 앱 목록에서 지웁니다."
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "Google Play가 설치되어 있어 설치할 수 없습니다. microG는 같은 패키지 이름을 씁니다. 먼저 Google Play를 제거하세요."
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "설치됨, 버전 {0}. 적용하려면 Android를 다시 시작하세요."
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "microG가 설치되어 있어 설치할 수 없습니다. Google Play는 같은 패키지 이름을 씁니다. 먼저 microG를 제거하세요."
+msgid "Removed. Restart Android to apply this."
+msgstr "제거됨. 적용하려면 Android를 다시 시작하세요."
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "앱으로 설치됨, 버전 {0}. 다시 설치하면 Android의 일부가 됩니다. 데이터는 그대로 남습니다."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "Google Play가 설치되어 있어 설치할 수 없습니다. microG는 같은 패키지 이름을 씁니다. 먼저 Google Play를 제거하고 Android를 다시 시작하세요. 이때 Google Play의 계정과 데이터가 지워집니다."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "microG가 설치되어 있어 설치할 수 없습니다. Google Play는 같은 패키지 이름을 씁니다. 먼저 microG를 제거하고 Android를 다시 시작하세요. 이때 microG의 계정과 데이터가 지워집니다."
 
 msgid "Installed, version {0}"
 msgstr "설치됨, 버전 {0}"
@@ -2238,3 +2247,240 @@ msgstr "변경됨"
 
 msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
 msgstr "PC를 지원하는 앱이 마우스와 키보드용 배치, 마우스 올리기, 오른쪽 클릭 메뉴를 제공합니다."
+
+msgid "Replacement for Google services"
+msgstr "Google 서비스를 대신하는 기반"
+
+msgid "Do this later"
+msgstr "나중에 하기"
+
+msgid "Back"
+msgstr "이전"
+
+msgid "Next"
+msgstr "다음"
+
+msgid "Recommended"
+msgstr "추천"
+
+msgid "Nothing chosen"
+msgstr "고르지 않음"
+
+msgid "Check"
+msgstr "확인"
+
+msgid "Close"
+msgstr "닫기"
+
+msgid "Try again"
+msgstr "다시 시도"
+
+msgid "Go through the first setup again"
+msgstr "초기 설정 다시 하기"
+
+msgid "Choose Google services, stores, the ARM translator and shared folders again. It starts from what you have now."
+msgstr "Google 서비스, 스토어, ARM 번역기, 공유 폴더를 다시 고릅니다. 지금 쓰는 상태에서 시작합니다."
+
+msgid "First setup"
+msgstr "초기 설정"
+
+msgid "Steps"
+msgstr "단계"
+
+msgid "Get and start"
+msgstr "받고 시작"
+
+msgid "Apply and finish"
+msgstr "적용하고 마치기"
+
+msgid "Getting started"
+msgstr "시작"
+
+msgid "DSA opens Android apps one window each, like Linux apps. Choose a few things you need to use apps. You can change all of it later in the settings."
+msgstr "DSA는 Android 앱을 Linux 앱처럼 창 하나씩 열어 줍니다. 앱을 쓰는 데 필요한 것을 몇 가지만 고르면 됩니다. 모두 나중에 설정에서 바꿀 수 있습니다."
+
+msgid "Google services"
+msgstr "Google 서비스"
+
+msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
+msgstr "Play 스토어와 Play 서비스를 씁니다. Google 계정으로 로그인합니다. Google의 약관을 따릅니다."
+
+msgid "Open source that stands in for Google services. It runs apps that use notifications and location without Google Play. Some apps do not work."
+msgstr "Google 서비스를 대신하는 오픈 소스입니다. 알림과 위치를 쓰는 앱을 Google Play 없이 돌립니다. 일부 앱은 되지 않습니다."
+
+msgid "Install neither"
+msgstr "설치하지 않기"
+
+msgid "Only for apps that need no Google services."
+msgstr "Google 서비스가 필요 없는 앱만 씁니다."
+
+msgid "Other stores"
+msgstr "다른 스토어"
+
+msgid "Add stores to get apps from. You can choose several. Each is downloaded from its publisher's official source and installed only when its signature matches."
+msgstr "앱을 받을 스토어를 더합니다. 여러 개를 골라도 됩니다. 공식 배포처에서 받고, 서명이 맞을 때만 설치합니다."
+
+msgid "A Korean store for apps and games."
+msgstr "한국의 앱과 게임 스토어입니다."
+
+msgid "Gets apps from Google Play without the Play Store."
+msgstr "Google Play의 앱을 Play 스토어 없이 받습니다."
+
+msgid "A store of open source apps only."
+msgstr "오픈 소스 앱만 모은 스토어입니다."
+
+msgid "Epic's games and those of its partners."
+msgstr "Epic의 게임과 제휴 게임을 받습니다."
+
+msgid "Huawei's app store."
+msgstr "Huawei의 앱 스토어입니다."
+
+msgid "A store for games, with many from China and the rest of Asia."
+msgstr "게임 중심의 스토어입니다. 중국과 아시아의 게임이 많습니다."
+
+msgid "Games from Japan and the rest of Asia."
+msgstr "일본과 아시아의 게임을 모은 스토어입니다."
+
+msgid "Another way to browse F-Droid's apps."
+msgstr "F-Droid의 앱을 다른 화면으로 보는 앱입니다."
+
+msgid "Gets and updates apps straight from their developers' release pages, such as on GitHub."
+msgstr "GitHub 같은 개발자의 배포 페이지에서 앱을 바로 받고 업데이트합니다."
+
+msgid "A small store that puts security first."
+msgstr "보안을 우선하는 작은 스토어입니다."
+
+msgid "Apps and older versions from many countries. They may not have been uploaded by their developers."
+msgstr "여러 나라의 앱과 이전 버전을 받습니다. 개발자가 직접 올린 것이 아닐 수 있습니다."
+
+msgid "Many Android apps contain only ARM code for phones. To run them on this PC, a translator is needed."
+msgstr "Android 앱 중에는 휴대폰용 ARM 코드만 든 것이 많습니다. 이 PC에서 돌리려면 번역기가 필요합니다."
+
+msgid "Default translator"
+msgstr "기본 번역기"
+
+msgid "Default translator ({0})"
+msgstr "기본 번역기 ({0})"
+
+msgid "The open source translator that comes with DSA. Nothing is downloaded."
+msgstr "DSA에 들어 있는 오픈 소스 번역기입니다. 받을 것이 없습니다."
+
+msgid "Google's translator"
+msgstr "Google 번역기"
+
+msgid "Downloaded from Google's servers. It is a highly compatible translator; choose it when an app does not work with the default one."
+msgstr "Google의 서버에서 받습니다. 호환성이 높은 번역기로, 기본 번역기로 안 되는 앱이 있을 때 고르세요."
+
+msgid "A translator you have"
+msgstr "가지고 있는 번역기"
+
+msgid "You choose the translator's folder."
+msgstr "번역기 폴더를 직접 고릅니다."
+
+msgid "Choose folder"
+msgstr "폴더 고르기"
+
+msgid "Choose the translator's folder to go on."
+msgstr "계속하려면 번역기 폴더를 고르세요."
+
+msgid "Off"
+msgstr "끄기"
+
+msgid "Only apps with code for PCs can be installed."
+msgstr "PC용 코드가 든 앱만 설치됩니다."
+
+msgid "Video services"
+msgstr "영상 서비스"
+
+msgid "Video apps such as Netflix need copy protection (Widevine) to play. It is downloaded from Google's servers. Each app decides the picture quality and may keep it low."
+msgstr "넷플릭스 같은 영상 앱은 저작권 보호 기능(Widevine)이 있어야 재생됩니다. Google의 서버에서 받습니다. 화질은 앱이 정하며 낮게 제한될 수 있습니다."
+
+msgid "Not needed if you use no video apps."
+msgstr "영상 앱을 쓰지 않으면 필요 없습니다."
+
+msgid "Together with your PC"
+msgstr "PC와 함께 쓰기"
+
+msgid "Choose the folders of this PC that Android apps can open, and what happens when you sign in to Linux."
+msgstr "Android 앱에서 열 수 있는 PC의 폴더와, Linux에 로그인할 때의 동작을 정합니다."
+
+msgid "Start ahead when you sign in to Linux"
+msgstr "Linux에 로그인하면 미리 시작"
+
+msgid "The first app opens faster. It uses a little memory even while you use no app."
+msgstr "첫 앱이 더 빨리 열립니다. 쓰지 않는 동안에도 메모리를 조금 씁니다."
+
+msgid "Everything you chose is downloaded at once, and Android starts again only once at the end. App windows open at that time close."
+msgstr "고른 것을 한 번에 받고, Android는 마지막에 한 번만 다시 시작합니다. 그때 열려 있는 앱 창은 닫힙니다."
+
+msgid "What is downloaded"
+msgstr "받을 것"
+
+msgid "From {0}, {1} MB"
+msgstr "{0}에서 받음, {1}MB"
+
+msgid "From {0}"
+msgstr "{0}에서 받음"
+
+msgid "Read the terms"
+msgstr "약관 보기"
+
+msgid "By going on you accept the terms of what is downloaded from Google."
+msgstr "계속하면 Google에서 받는 것의 약관에 동의하게 됩니다."
+
+msgid "Start Android again"
+msgstr "Android 다시 시작"
+
+msgid "Waiting"
+msgstr "기다리는 중"
+
+msgid "In progress"
+msgstr "하는 중"
+
+msgid "In progress, {0}%"
+msgstr "하는 중, {0}%"
+
+msgid "Done"
+msgstr "끝남"
+
+msgid "Not done: {0}"
+msgstr "하지 못함: {0}"
+
+msgid "Canceled"
+msgstr "취소함"
+
+msgid "Everything is done."
+msgstr "모두 끝났습니다."
+
+msgid "Some parts were not done; the others are in place. Try again to do only what is missing, or do it later in the settings."
+msgstr "일부를 하지 못했습니다. 나머지는 적용했습니다. 다시 시도하면 못 한 것만 하고, 나중에 설정에서 할 수도 있습니다."
+
+msgid "Canceled. What was done stays, and Android uses it from its next start. Try again to go on with the rest."
+msgstr "취소했습니다. 끝난 것은 그대로 남고, Android를 다음에 시작할 때부터 쓰입니다. 다시 시도하면 나머지를 이어서 합니다."
+
+msgid "Current step"
+msgstr "지금 단계"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
+msgstr "microG는 스토어가 아닙니다. 많은 앱이 알림과 위치에 Google 서비스를 쓰는데, microG가 그 자리를 대신해 Google Play 없이도 앱을 쓸 수 있게 합니다. 일부 앱은 되지 않습니다. 설치하면 Android를 다음에 시작할 때부터 Android의 일부가 됩니다. Google Play와는 같은 패키지 이름을 쓰므로 함께 설치할 수 없습니다."
+
+msgid "Remove microG"
+msgstr "microG 제거"
+
+msgid "Remove microG?"
+msgstr "microG를 제거할까요?"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+msgstr "microG에 넣은 계정과 데이터가 지워집니다.\n\nAndroid를 다음에 시작할 때부터 적용됩니다."
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+msgstr "microG에 넣은 계정과 데이터가 지워집니다.\n\n곧바로 적용됩니다."
+
+msgid "Installed as an app. Going through with this makes it part of Android; its data stays."
+msgstr "앱으로 설치되어 있습니다. 적용하면 Android의 일부가 되고 데이터는 그대로 남습니다."
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "많은 Android 앱이 로그인, 알림, 지도에 Google 서비스를 씁니다. 둘은 같은 패키지 이름을 쓰므로 함께 설치할 수 없습니다. DSA에는 들어 있지 않고, 고르면 각 배포처에서 받습니다."
+
+msgid "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+msgstr "다른 쪽이 Android에 있습니다. 둘은 같은 패키지 이름을 씁니다. 바꾸려면 먼저 설정에서 제거하고 Android를 다시 시작하세요. 이때 그 계정과 데이터가 지워집니다."

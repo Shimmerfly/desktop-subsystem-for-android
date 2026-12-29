@@ -305,6 +305,9 @@ public struct SettingsInfo: Equatable, Sendable {
     /// Whether Android starts when the user signs in. On by default; off, the window manager and
     /// the menu bar item still start, and Android starts when an app opens or from Start.
     public var startAtSignIn = true
+    /// Whether the first setup is to be shown by itself now: after a new installation, until the
+    /// user finished it or put it off.
+    public var firstSetupDue = false
     /// Whether Android trusts, as system certificates, the root certificates a user or an
     /// administrator added to this Mac. On by default; a change applies at once.
     public var hostCertificates = true

@@ -640,6 +640,22 @@ static unsigned long device_bytes(unsigned long address, void *kernel, unsigned 
 	return now;
 }
 
+/*
+ * Fills the new page at `kernel` with the program's own one at `address` (hosted_page_filled()). False, with
+ * nothing done, where that is not in the program's own memory, or not there.
+ */
+static bool fills_at_once(unsigned long address, void *kernel)
+{
+	struct held page;
+	bool done;
+
+	if (offset_in_page(address) || !hold_page(&page, address, false, false))
+		return false;
+	done = page.elsewhere && hosted_page_filled(kernel, page.at);
+	let_go(&page);
+	return done;
+}
+
 /* Returns how many bytes were not done. */
 static unsigned long user_bytes(unsigned long address, void *kernel, unsigned long count,
 				int what)
@@ -667,9 +683,15 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 	 * whole page that fills a new one of the program's: its process copies that in its own memory
 	 * (hosted_page_filled()), and what the kernel copied would have to be moved there afterwards.
 	 */
-	direct = what == FROM_USER && hosted_page_fills(kernel, count) ?
-			 0 :
-			 inside_bytes(address, kernel, count, what);
+	if (what == FROM_USER && hosted_page_fills(kernel, count)) {
+		if (fills_at_once(address, kernel))
+			return 0;
+		/* The kernel is to write to it after all, if only zeros. */
+		hosted_page_here(kernel);
+		direct = 0;
+	} else {
+		direct = inside_bytes(address, kernel, count, what);
+	}
 	way.direct = direct;
 	address += direct;
 	kernel += direct;

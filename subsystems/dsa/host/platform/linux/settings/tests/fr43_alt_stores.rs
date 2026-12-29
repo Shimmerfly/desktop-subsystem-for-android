@@ -89,8 +89,36 @@ fn fr43_each_row_says_where_its_store_stands() {
             .iter()
             .map(|s| s.id.as_str())
             .collect::<Vec<_>>(),
-        ["onestore", "aurora", "fdroid", "microg"]
+        [
+            "microg",
+            "onestore",
+            "aurora",
+            "fdroid",
+            "epic",
+            "appgallery",
+            "taptap",
+            "qooapp",
+            "apkpure",
+            "droidify",
+            "neostore",
+            "obtainium",
+            "accrescent"
+        ]
     );
+}
+
+#[test]
+fn fr43_microg_is_told_apart_from_the_stores() {
+    let of = |json: serde_json::Value| AltStore::read_all(&json);
+    for stores in [
+        AltStore::defaults(),
+        of(json!({"stores": [
+            {"id": "microg", "role": "foundation"}, {"id": "fdroid", "role": "store"},
+        ]})),
+    ] {
+        assert!(stores[0].foundation && stores[0].id == "microg");
+        assert!(stores[1..].iter().all(|store| !store.foundation));
+    }
 }
 
 #[test]
@@ -107,7 +135,7 @@ fn fr43_microg_and_google_play_exclude_each_other() {
     assert!(!stores[1].can_install(false));
     assert_eq!(
         view::alt_store_status(&stores[1], false, None),
-        "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
+        "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
     );
     // microG installed: Google Play's Install is off and the item says why.
     let gapps = |blocked_by: serde_json::Value| {
@@ -123,12 +151,49 @@ fn fr43_microg_and_google_play_exclude_each_other() {
     assert!(!blocked.can_install(false));
     assert_eq!(
         view::gapps_blocked_text(&blocked),
-        "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
+        "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
     );
     let free = gapps(serde_json::Value::Null);
     assert!(!free.blocked());
     assert!(free.can_install(false));
     assert_eq!(view::gapps_blocked_text(&free), "");
+}
+
+#[test]
+fn fr43_microg_waits_for_a_restart_and_is_removed_from_its_row() {
+    let microg = |installed: bool, version: &str, waits: bool, user_app: bool| {
+        AltStore::read_all(&json!({"stores": [
+            {"id": "microg", "role": "foundation", "name": "microG",
+             "package": "com.google.android.gms",
+             "homepage": "https://microg.org/", "installed": installed, "version": version,
+             "restart_needed": waits, "user_app": user_app, "blocked_by": null},
+        ]}))
+        .remove(0)
+    };
+    let says = |store: &AltStore| view::alt_store_status(store, false, None);
+    // An app of the user's goes on working, and Install makes it a part of the system.
+    let app = microg(true, "0.3.18", false, true);
+    assert!(says(&app).starts_with("Installed as an app, version 0.3.18."));
+    assert!(app.can_install(false) && app.can_open(false) && app.can_remove(false));
+    let waiting = microg(true, "0.3.19", true, false);
+    assert_eq!(
+        says(&waiting),
+        "Installed, version 0.3.19. Restart Android to apply this."
+    );
+    assert!(!waiting.can_install(false) && !waiting.can_open(false));
+    assert!(waiting.can_remove(false) && !waiting.can_remove(true));
+    let leaving = microg(false, "", true, false);
+    assert_eq!(says(&leaving), "Removed. Restart Android to apply this.");
+    assert!(!leaving.can_remove(false));
+    // A store is removed from the app list.
+    assert!(!AltStore::read_all(&answer(true))[1].can_remove(false));
+
+    let (fake, client) = client(answer(false));
+    client.remove_microg().unwrap();
+    assert_eq!(
+        fake.calls.lock().unwrap()[0],
+        ["stores", "remove", "microg", "--json"]
+    );
 }
 
 fn crate_dir() -> PathBuf {
@@ -156,16 +221,25 @@ fn catalogue(path: &Path) -> BTreeMap<String, String> {
 fn fr43_alternative_store_strings_exist_in_every_language() {
     let texts = [
         "Alternative stores",
+        "Replacement for Google services",
+        "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names.",
+        "Remove microG",
+        "Remove microG?",
+        "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android.",
+        "The accounts and data you put into microG are deleted.\n\nThis applies at once.",
         "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there.",
         "Installed, version {0}",
+        "Installed, version {0}. Restart Android to apply this.",
+        "Removed. Restart Android to apply this.",
+        "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays.",
         "Downloading and installing\u{2026}",
         "Not installed: {0}",
         "Not installed",
         "Installed",
         "Install",
         "Open",
-        "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first.",
-        "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first.",
+        "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data.",
+        "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data.",
     ];
     let linguas = std::fs::read_to_string(crate_dir().join("po/LINGUAS")).unwrap();
     for language in linguas.split_whitespace().filter(|l| !l.starts_with('#')) {

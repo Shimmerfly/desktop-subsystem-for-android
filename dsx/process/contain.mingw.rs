@@ -9,10 +9,13 @@ pub(crate) mod guests;
 mod open;
 #[path = "contain/reach.mingw.rs"]
 mod reach;
+#[path = "contain/uses.mingw.rs"]
+mod uses;
 
 use super::{Start, Use};
 use crate::above::host::{Above, Handed};
 use crate::child::{pipe, Attributes, Child};
+use crate::pipe::Allowed;
 use crate::tie::host::Tie;
 use dsx_base::user::{current_user_sid, text_of_sid, token_user_sid, user_token, OwnedHandle};
 use std::ffi::{c_void, OsString};
@@ -22,7 +25,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED,
@@ -132,6 +135,8 @@ pub(crate) struct Container {
     kernel: Option<guests::Kernel>,
     /// Who programs inside run as, where that is not this process's user.
     user: Option<User>,
+    /// What this program needs of it, beside others that run programs in the same container.
+    uses: uses::Uses,
 }
 
 /// Another user, for this process's own session.
@@ -235,11 +240,28 @@ fn failed(result: i32) -> Error {
 /// their programs are in, and one would write the list back without what the other had changed.
 struct Turn(HANDLE);
 
+/// Whom an object is open to that programs know each other by: this program's user, with or without the
+/// rights of an administrator, and the host's services. What an administrator's program makes is closed by
+/// itself to the same user's others, which would then have no container at all.
+fn of_this_user() -> Result<Allowed> {
+    // Once: it stays the same, and a thread that acts for somebody else may not ask.
+    static USER: OnceLock<String> = OnceLock::new();
+    let user = match USER.get() {
+        Some(user) => user,
+        None => {
+            let user = current_user_sid()?;
+            USER.get_or_init(|| user)
+        }
+    };
+    Allowed::new(&format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{user})"))
+}
+
 impl Turn {
     fn take() -> Result<Self> {
         let name = wide("Local\\dsx.rights-to-folders".as_ref());
-        // SAFETY: the name ends with a zero, and no attributes are given.
-        let turn = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+        let allowed = of_this_user()?;
+        // SAFETY: the name ends with a zero, and the attributes outlive the call.
+        let turn = unsafe { CreateMutexW(&allowed.attributes(), 0, name.as_ptr()) };
         if turn.is_null() {
             return Err(Error::last_os_error());
         }
@@ -308,11 +330,15 @@ impl Container {
 
     pub(crate) fn open_with(name: &str, uses: &[Use]) -> Result<Self> {
         let granted = capabilities(uses)?;
+        let uses = uses::Uses::default();
+        // Before it is looked for, so that nobody has the host forget it from here on.
+        uses.begin_container(&Self::identity(name)?)?;
         Ok(Self {
             this: Self::profile(name)?,
             granted,
             kernel: None,
             user: None,
+            uses,
         })
     }
 
@@ -324,8 +350,13 @@ impl Container {
         // The host keeps containers for each user apart. A start finds the container among those
         // of the user who starts the program, and the program's own folders are in the one of
         // the user it runs as.
-        user.act(|| Self::open(name))??;
+        //
+        // The user has it made and nothing else: who uses it is this program, and what says so is open to
+        // no user that a service runs programs for. It is said first, so that nobody has the host forget it.
         let mut container = Self::open(name)?;
+        let theirs = user.act(|| Self::profile(name))??;
+        // SAFETY: the identifier was made above, and nothing else holds it.
+        unsafe { FreeSid(theirs) };
         container.user = Some(user);
         Ok(container)
     }
@@ -434,6 +465,22 @@ impl Container {
         }
     }
 
+    /// [`Container::remove`], unless another program uses the container `name`, which this is.
+    pub(crate) fn leave(&self, name: &str) -> Result<()> {
+        (self.uses).end_container(&self.sid()?, || Self::remove(name))
+    }
+
+    /// Takes back what [`Container::admit`] gave, unless another program needs it.
+    pub(crate) fn dismiss(&self, folder: &Path) -> Result<()> {
+        (self.uses).end_folder(&self.sid()?, folder, || self.set(folder, Right::None))
+    }
+
+    /// The folder's list is one for all of them.
+    pub(crate) fn expel(&self, folder: &Path) -> Result<()> {
+        self.uses.forget_folder(folder);
+        self.set(folder, Right::None)
+    }
+
     /// The capabilities of a program that [`Container::start`] starts.
     fn own(&self) -> Vec<SID_AND_ATTRIBUTES> {
         listed((self.granted.iter()).chain(self.kernel.as_ref().map(|kernel| &kernel.own)))
@@ -469,6 +516,12 @@ impl Container {
     }
 
     pub(crate) fn admit(&self, folder: &Path, right: Right) -> Result<()> {
+        // Before the look, so that nobody takes back what is found there.
+        self.uses.begin_folder(&self.sid()?, folder)?;
+        self.set(folder, right)
+    }
+
+    fn set(&self, folder: &Path, right: Right) -> Result<()> {
         // Windows changes the access list of a link, and not of the folder it leads to.
         let led_to;
         let folder = match folder.symlink_metadata()?.is_symlink() {
@@ -530,7 +583,8 @@ impl Container {
         self.admit(folder, Right::Write)
     }
 
-    pub(crate) fn let_out_now(&self, _folder: &Path) -> Result<()> {
+    pub(crate) fn let_out_now(&self, folder: &Path) -> Result<()> {
+        self.uses.forget_folder(folder);
         Ok(())
     }
 

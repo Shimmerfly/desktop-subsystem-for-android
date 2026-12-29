@@ -59,8 +59,8 @@ pub struct Guest {
     /// the kernel's memory, and once it last held none of the files it reads.
     rested: AtomicU64,
     rested_files: AtomicU64,
-    /// How far its own memory was put away.
-    away: Mutex<Away>,
+    /// How much the process had worked before all of its own memory was last put away.
+    away: Mutex<Option<u64>>,
     /// Counts the process among those the kernel let go of from when this goes until it ended.
     _left: Option<LetGo>,
     /// The process lives while this does: it ends when the kernel's side drops it, and when
@@ -73,6 +73,8 @@ pub struct Guest {
     _bell: Bell,
     /// The process's end, and the channels of its threads that it closes.
     watch: Watch,
+    /// The channel of a thread that ended and is to be the process's next one.
+    waits: Mutex<Option<Arc<Channel>>>,
     /// How long each step of its start took ([`crate::guests::Process::start_steps`]).
     steps: String,
 }
@@ -124,16 +126,6 @@ impl Ending {
 
 /// The kernel's hold on a process, for the count of those it let go of.
 struct LetGo(Arc<Ending>);
-
-/// How far a process's own memory was put away.
-#[derive(Default)]
-struct Away {
-    /// Where to go on, 0 to begin.
-    at: u64,
-    /// What it had worked as the round that is under way began, and as the last whole one did.
-    began: Option<u64>,
-    worked: Option<u64>,
-}
 
 impl Drop for LetGo {
     fn drop(&mut self) {
@@ -564,6 +556,7 @@ impl Waiting {
             pieces: Mutex::new(pieces),
             rested: AtomicU64::new(0),
             rested_files: AtomicU64::new(0),
+            waits: Mutex::default(),
             away: Mutex::default(),
             _left: None,
             _tie: self.tie,
@@ -833,6 +826,42 @@ impl crate::guests::Process for Guest {
         Guest::thread(self)
     }
 
+    fn waits_on(&self, thread: &Arc<Channel>) -> bool {
+        let mut waits = locked(&self.waits);
+        // One that waited for long is gone, and only its channel is here still.
+        let one = waits.as_ref().is_some_and(|it| !it.closed());
+        if one || thread.closed() || self.control.is_over() {
+            return false;
+        }
+        *waits = Some(thread.clone());
+        true
+    }
+
+    fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
+        let channel = locked(&self.waits).take()?;
+        // It says so as soon as it is done with the thread that ended. `None` when it went, or the process.
+        let said = channel.next()?;
+        let Request::Start { place } = said else {
+            let said = said.told();
+            crate::guests::Process::end(
+                self,
+                &format!("a thread was told to be the next one, and said {said}"),
+            );
+            return None;
+        };
+        // What the last one ran at the end is not the next one's.
+        channel.ran();
+        #[cfg(feature = "settle-dump")]
+        channel.counts_anew();
+        Some((channel, place))
+    }
+
+    fn none_waits(&self) {
+        if let Some((channel, _)) = self.waiting() {
+            channel.reply(Reply::End);
+        }
+    }
+
     fn settle(&self) -> bool {
         Guest::settle(self)
     }
@@ -1030,22 +1059,18 @@ impl crate::guests::Process for Guest {
         self.peer.worked()
     }
 
-    fn put_away(&self, most: u64) -> Result<u64> {
+    fn put_away(&self, goes_on: &dyn Fn() -> bool) -> Result<(u64, bool)> {
         let worked = self.peer.worked();
         let mut away = self.away.lock().unwrap_or_else(|held| held.into_inner());
-        if away.at == 0 {
-            if worked.is_some() && worked == away.worked {
-                return Ok(0);
-            }
-            away.began = worked;
+        if worked.is_some() && worked == *away {
+            return Ok((0, true));
         }
-        let (gone, next) = self.peer.put_away(away.at, most)?;
-        away.at = next.unwrap_or(0);
-        if next.is_none() {
+        let (gone, whole) = self.peer.put_all_away(goes_on)?;
+        if whole {
             // What it had worked as this began: it may have touched some of it again meanwhile.
-            away.worked = away.began;
+            *away = worked;
         }
-        Ok(gone)
+        Ok((gone, whole))
     }
 
     fn let_go(&self) -> bool {

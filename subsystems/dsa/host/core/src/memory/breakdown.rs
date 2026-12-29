@@ -336,9 +336,15 @@ impl<'a> Grouping<'a> {
         }
     }
 
+    /// Whether microG is what has Google Play services' package here: its launcher icon has its
+    /// name, and Google's services have no icon.
+    fn has_microg(&self) -> bool {
+        (self.labels.get(GOOGLE_PLAY)).is_some_and(|label| label.starts_with("microG"))
+    }
+
     fn row(&self, of: &Of) -> MemoryRow {
         match of {
-            Of::App(package) if package == GOOGLE_PLAY => MemoryRow {
+            Of::App(package) if package == GOOGLE_PLAY && !self.has_microg() => MemoryRow {
                 about: "google_play".into(),
                 package_name: package.clone(),
                 ..MemoryRow::default()

@@ -326,6 +326,11 @@ int hosted_signal_frame(struct ksignal *signal, struct pt_regs *regs);
 
 /* Make every register of `task`, the current one or one that is stopped, what its thread holds. */
 void hosted_regs_whole(struct task_struct *task);
+/*
+ * For the current task, the general registers alone, its stack pointer and its program's place among them. The
+ * kernel's code in the program's compartment has them all, and does not leave it for them.
+ */
+void hosted_regs_general(void);
 /* The same, and the thread will run on with what the caller writes to them. */
 void hosted_regs_change(struct task_struct *task);
 /* Where a task goes to run its guest process's code, and stays until the process ends. */

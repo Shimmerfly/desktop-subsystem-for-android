@@ -32,7 +32,7 @@ class SequenceWaitPatchTests(unittest.TestCase):
         self.assertIn("    res->getSequenceNumberPtr()->end();", added)
 
     def test_nfr5_the_host_fetch_applies_the_wait_patch(self):
-        self.assertIn(" 0061 0062 0063;", (RENDERER / "fetch.sh").read_text(encoding="utf-8"))
+        self.assertIn(" 0061 0062 0063", (RENDERER / "fetch.sh").read_text(encoding="utf-8"))
         script = (RENDERER / "fetch.ps1").read_text(encoding="utf-8")
         self.assertLess(script.index('"0061-*.patch"'), script.index('"0062-*.patch"'))
 

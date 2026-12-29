@@ -35,6 +35,8 @@ public partial class App : Application
     internal static DeviceIdentityViewModel DeviceIdentity => _deviceIdentity ??= new(Cli, Service, Text);
     internal static BackgroundViewModel Background => _background ??= new(Service, Text);
     internal static GamesViewModel Games => _games ??= new(Service, Text, Cli);
+    /// <summary>A first setup from its start: what there is to choose is read anew each time.</summary>
+    internal static SetupGuide NewSetupGuide() => new(Service, Cli, Text);
     internal static AndroidVersionViewModel AndroidVersion => _androidVersion ??= new(Cli, Text);
 
     /// <summary>The argument that names an APK to install. Earlier releases associated APK files

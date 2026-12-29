@@ -1273,7 +1273,20 @@ pub fn alt_store_status(store: &AltStore, installing: bool, failure: Option<&Fai
         );
     }
     if store.blocked_by_google_play() {
-        return tr("Not available while Google Play is installed: microG takes the same package names. Remove Google Play first.");
+        return tr("Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data.");
+    }
+    if store.restart_needed {
+        return if store.installed {
+            trf(
+                "Installed, version {0}. Restart Android to apply this.",
+                &[&store.version],
+            )
+        } else {
+            tr("Removed. Restart Android to apply this.")
+        };
+    }
+    if store.user_app {
+        return trf("Installed as an app, version {0}. Install it again to make it part of Android. Its data stays.", &[&store.version]);
     }
     match (store.installed, store.version.is_empty()) {
         (true, false) => trf("Installed, version {0}", &[&store.version]),
@@ -1285,7 +1298,7 @@ pub fn alt_store_status(store: &AltStore, installing: bool, failure: Option<&Fai
 /// Why Google Play cannot be installed now, or nothing when it can.
 pub fn gapps_blocked_text(gapps: &Gapps) -> String {
     if gapps.blocked() {
-        tr("Not available while microG is installed: Google Play takes the same package names. Uninstall microG first.")
+        tr("Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data.")
     } else {
         String::new()
     }

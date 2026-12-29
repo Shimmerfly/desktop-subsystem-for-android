@@ -199,7 +199,10 @@ public sealed partial class DsaService
         json.TryGetProperty("network", out var network) && network.ValueKind == JsonValueKind.Object
             ? ReadNetwork(network)
             : null,
-        Bool(json, "cellular", missing: true));
+        Bool(json, "cellular", missing: true))
+    {
+        FirstSetupDue = Bool(json, "first_setup_due"),
+    };
 
     /// <summary>The network as the settings print it. A connection this app does not know, as a
     /// newer service may name, is unknown.</summary>

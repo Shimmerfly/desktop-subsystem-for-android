@@ -77,7 +77,10 @@ class TrimWakeTests(unittest.TestCase):
 
     def test_nfr3_the_serving_thread_waits_on_its_channel_with_no_time_limit(self):
         backend = read(BACKEND)
-        serve = function(backend, "extern \"C\" DSX_GFX_EXPORT int dsx_gfx_serve_stream(")
+        # The one function both entry points serve a stream by, where there are two of them.
+        own = "static int serve_guest_stream("
+        serve = function(backend, own if own in backend else
+                         "extern \"C\" DSX_GFX_EXPORT int dsx_gfx_serve_stream(")
         self.assertNotIn("readBefore", serve)
         self.assertNotIn("kWaitUs", serve)
         self.assertNotIn("getUnixTimeUs", serve)

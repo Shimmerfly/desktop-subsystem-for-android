@@ -494,7 +494,7 @@ mod tests {
                 may(&kernel, FILE_GENERIC_READ),
                 may(&guests, FILE_GENERIC_READ),
             ]);
-            made.1.admit(&folder, super::super::Right::None).unwrap();
+            made.1.dismiss(&folder).unwrap();
         }
         let closed = !may(&kernel, FILE_GENERIC_READ);
         std::fs::remove_dir_all(&folder).unwrap();
@@ -635,7 +635,7 @@ mod tests {
         let writes = FILE_GENERIC_READ | FILE_GENERIC_WRITE;
         let may = || open::may(&token, &folder.join("file"), writes).unwrap();
         let admitted = may();
-        made.1.admit(&folder, super::super::Right::None).unwrap();
+        made.1.dismiss(&folder).unwrap();
         let dismissed = !may();
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(admitted && dismissed);

@@ -23,6 +23,7 @@ final class AppModel: ObservableObject {
     let identity: DeviceIdentityViewModel
     let android: AndroidVersionViewModel
     let logs: LogViewModel
+    let guide: SetupGuide
     /// The one `dsa status --watch` the menu bar item and the pages follow.
     let status: StatusFollower
 
@@ -55,6 +56,7 @@ final class AppModel: ObservableObject {
         identity = DeviceIdentityViewModel(service: service, text: appText)
         android = AndroidVersionViewModel(cli: cli, text: appText)
         logs = LogViewModel(stream: cli, service: service, text: appText)
+        guide = SetupGuide(service: service, work: cli, text: appText)
         // The menu bar item shows Android's state while the app runs, as the watch of the
         // status says it at each change; nothing is asked on a timer.
         let status = StatusFollower(stream: cli)

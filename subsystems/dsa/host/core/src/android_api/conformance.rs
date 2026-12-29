@@ -1975,6 +1975,7 @@ fn old_gapps_record(zip: &[u8]) -> gapps::GappsPackage {
         md5: md5_of(zip),
         image_format: 0,
         services: None,
+        permissions: String::new(),
     }
 }
 
@@ -2164,6 +2165,341 @@ pub fn refused_gapps_leave_nothing(make: MakeLocal<'_>, scratch: &std::path::Pat
     }
     assert_eq!(store.gapps(&user).unwrap(), None);
     assert!(disks(&user).unwrap().contents().is_empty());
+}
+
+/// What `code` of microG is in the running Android: both packages, signed by microG's own key.
+fn microg_packages(code: i64) -> Vec<(String, InstalledPackage)> {
+    let signer: Vec<u8> = (0..32)
+        .map(|i| {
+            let hex = &crate::alt_stores::MICROG_CERTIFICATE_SHA256[i * 2..i * 2 + 2];
+            u8::from_str_radix(hex, 16).unwrap()
+        })
+        .collect();
+    [
+        crate::alt_stores::PLAY_SERVICES_PACKAGE,
+        crate::alt_stores::PLAY_STORE_PACKAGE,
+    ]
+    .into_iter()
+    .map(|package| {
+        (
+            package.to_string(),
+            InstalledPackage {
+                version_code: code,
+                version_name: format!("0.3.{code}"),
+                signer_sha256: vec![signer.clone()],
+            },
+        )
+    })
+    .collect()
+}
+
+/// A service whose file host has microG's release `release` beside LiteGapps' builds, with microG
+/// signed by the tests' key.
+fn microg_service(
+    androids: Arc<FakeAndroids>,
+    store: Arc<MemorySettings>,
+    release: Vec<(String, Vec<u8>)>,
+    name: &str,
+    scratch: &std::path::Path,
+    disks: AddonDiskSource,
+    updates_at_start: bool,
+) -> (HostApiService, Arc<Mutex<Vec<String>>>) {
+    let zip = gapps::package::fixture::sample();
+    let mut lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
+    lite.0.extend(release);
+    let asked = lite.asked();
+    let work = scratch.join(format!(
+        "dsa-conformance-gapps-{name}-{}",
+        std::process::id()
+    ));
+    let mut source = gapps::Source::new(Arc::new(lite), work)
+        .with_project(FAKE_PROJECT)
+        .with_microg(gapps::microg::fixture::store());
+    if updates_at_start {
+        source = source.with_microg_updates_at_start();
+    }
+    let service = HostApiService::new(androids, "test service")
+        .with_android_part::<FakeAndroid>()
+        .with_settings(store, facts())
+        .with_gapps(source)
+        .with_addon_disks(disks);
+    (service, asked)
+}
+
+/// microG goes on the add-on disk as Google Play does, waits for a restart, excludes Google Play
+/// from then on, and is removed with a restart; what an update left in Android's data goes at the
+/// first start without the image, so that Google Play can follow.
+pub fn microg_becomes_a_part_of_the_system(make: MakeLocal<'_>, scratch: &std::path::Path) {
+    use crate::alt_stores::{microg_state, PlayPackages, State};
+    use gapps::Kind;
+    let (listener, mut connector, user) = make();
+    let store = Arc::new(MemorySettings::default());
+    let androids = Arc::new(FakeAndroids::default());
+    let disks = gapps_disks("microg-system", scratch);
+    let (service, asked) = microg_service(
+        androids.clone(),
+        store.clone(),
+        gapps::microg::fixture::release(19),
+        "microg-system",
+        scratch,
+        disks.clone(),
+        false,
+    );
+    let changed = crate::queue::Bell::new();
+    service.ring_on_gapps_rebuild(&changed);
+    let _service = RunningService::start_service(listener, service);
+    let mut client = connect(&mut *connector);
+    client.start().unwrap();
+    let android = androids.of(&user).unwrap();
+
+    let installed = connect(&mut *connector)
+        .install_gapps_kind(Kind::Microg, &mut |_| {})
+        .expect("installing microG");
+    let package = installed.package.clone().expect("microG is recorded");
+    assert_eq!(
+        (package.kind(), &*package.version),
+        (Kind::Microg, "0.3.19")
+    );
+    let nothing = PlayPackages::default();
+    assert_eq!(
+        microg_state(&nothing, &installed.microg()),
+        State::WaitsForRestart {
+            version: "0.3.19".into()
+        }
+    );
+    // Google Play's own item does not take it for Google Play.
+    let google = installed.of(Kind::GooglePlay);
+    assert_eq!(google.package, None);
+    assert!(!google.restart_needed);
+    let disk = disks(&user).unwrap();
+    let files = crate::erofs::read::files(&disk.image(Addon::Gapps).unwrap());
+    assert!(files.contains_key(gapps::microg::SERVICES_APK));
+    assert!(gapps::bootconfig_for(&*store, &user, &[Addon::Gapps])
+        .starts_with(gapps::BOOTCONFIG_MICROG));
+    assert!(android.installs.lock().unwrap().is_empty(), "no user's app");
+
+    // Google Play is refused while microG only waits, before anything is downloaded.
+    let before = asked.lock().unwrap().len();
+    match connect(&mut *connector).install_gapps(&mut |_| {}) {
+        Err(ClientError::Service { detail, .. }) => {
+            assert!(detail.contains("dsa stores remove microg"), "{detail}")
+        }
+        other => panic!("expected Google Play to be refused, got {other:?}"),
+    }
+    assert_eq!(asked.lock().unwrap().len(), before);
+    // Removing Google Play leaves microG alone.
+    client.remove_gapps().unwrap();
+    assert!(store.gapps(&user).unwrap().is_some());
+
+    // The next start has it.
+    client.stop().unwrap();
+    *android.gapps_active.lock().unwrap() = true;
+    *android.other_packages.lock().unwrap() = microg_packages(19);
+    client.start().unwrap();
+    let running = client.gapps().unwrap();
+    assert!(running.microg().active && !running.restart_needed);
+
+    // Removed: until the restart it stays, and so does its claim on the names.
+    let removed = client.remove_gapps_kind(Kind::Microg).unwrap();
+    assert_eq!(removed.package, None);
+    assert!(removed.microg().active && removed.microg().restart_needed);
+    assert!(!disk.holds(Addon::Gapps));
+    assert!(connect(&mut *connector).install_gapps(&mut |_| {}).is_err());
+
+    // At the first start without the image, the update Android kept as a user's app goes.
+    client.stop().unwrap();
+    *android.gapps_active.lock().unwrap() = false;
+    client.start().unwrap();
+    assert!(
+        eventually(&changed, || store.gapps_removed(&user).unwrap().is_none()),
+        "what microG left was not uninstalled"
+    );
+    assert!(client.gapps().unwrap().package.is_none());
+}
+
+/// microG is refused beside Google Play that only waits for its restart.
+pub fn microg_is_refused_beside_google_play(make: MakeLocal<'_>, scratch: &std::path::Path) {
+    let (listener, mut connector, user) = make();
+    let store = Arc::new(MemorySettings::default());
+    let androids = Arc::new(FakeAndroids::default());
+    let (service, asked) = microg_service(
+        androids,
+        store.clone(),
+        gapps::microg::fixture::release(19),
+        "microg-beside",
+        scratch,
+        gapps_disks("microg-beside", scratch),
+        false,
+    );
+    let _service = RunningService::start_service(listener, service);
+    connect(&mut *connector).start().unwrap();
+    // The computer's install policy counts for microG as for any APK the host installs, though no
+    // installer of Android's sees it.
+    use crate::install_policy::{AllowEntry, InstallPolicy, Mode};
+    let policy = |allowlist| InstallPolicy {
+        mode: Mode::Allowlist,
+        allowlist,
+    };
+    store.set_install_policy(&policy(Vec::new())).unwrap();
+    match connect(&mut *connector).install_gapps_kind(gapps::Kind::Microg, &mut |_| {}) {
+        Err(ClientError::Service { code, detail }) => {
+            assert_eq!(code, ErrorCode::NotAllowed);
+            assert!(detail.contains("allowlist"), "{detail}");
+        }
+        other => panic!("expected the install policy to refuse microG, got {other:?}"),
+    }
+    assert!(asked.lock().unwrap().is_empty(), "nothing was downloaded");
+    let microg = AllowEntry::parse(crate::alt_stores::MICROG_CERTIFICATE_SHA256).unwrap();
+    store.set_install_policy(&policy(vec![microg])).unwrap();
+    connect(&mut *connector)
+        .install_gapps(&mut |_| {})
+        .expect("installing Google Play");
+    let before = asked.lock().unwrap().len();
+    match connect(&mut *connector).install_gapps_kind(gapps::Kind::Microg, &mut |_| {}) {
+        Err(ClientError::Service { code, detail }) => {
+            assert_eq!(code, ErrorCode::InstallRefused);
+            assert!(detail.contains("dsa gapps remove"), "{detail}");
+        }
+        other => panic!("expected microG to be refused, got {other:?}"),
+    }
+    assert_eq!(
+        asked.lock().unwrap().len(),
+        before,
+        "nothing was downloaded"
+    );
+    let kept = store.gapps(&user).unwrap().unwrap();
+    assert_eq!(kept.kind(), gapps::Kind::GooglePlay);
+}
+
+/// A newer microG is installed over the one in the running Android, without a restart, and the
+/// image is made again only for a release that asks for other permissions. Nothing looks for it
+/// before the user installs microG again.
+pub fn microg_is_updated_without_a_restart(make: MakeLocal<'_>, scratch: &std::path::Path) {
+    microg_is_updated(make, scratch, false);
+}
+
+/// The same with a source that looks for a newer microG at each start of Android, where nobody asks
+/// for it. Android starts again at once here, and the second boot is looked after all the same.
+pub fn microg_is_updated_at_a_start(make: MakeLocal<'_>, scratch: &std::path::Path) {
+    microg_is_updated(make, scratch, true);
+}
+
+fn microg_is_updated(make: MakeLocal<'_>, scratch: &std::path::Path, at_start: bool) {
+    use gapps::microg::fixture;
+    let mut more = fixture::SERVICES_PERMISSIONS.to_vec();
+    more.push("android.permission.BACKUP");
+    let is_release = |url: &&String| *url == crate::alt_stores::MICROG_RELEASES;
+    for (name, release, remade) in [
+        ("microg-newer", fixture::release(20), false),
+        ("microg-asks-more", fixture::release_asking(20, &more), true),
+    ] {
+        let name = &format!("{name}{}", if at_start { "-at-start" } else { "" });
+        let (listener, mut connector, user) = make();
+        let store = Arc::new(MemorySettings::default());
+        let androids = Arc::new(FakeAndroids::default());
+        let disks = gapps_disks(name, scratch);
+        // The user has 0.3.19, as an earlier install left it.
+        let first = scratch.join(format!(
+            "dsa-conformance-{name}-first-{}",
+            std::process::id()
+        ));
+        let target = gapps::Target::for_guest(36, "x86_64").unwrap();
+        let served = FakeLiteGapps(
+            fixture::release(19).into_iter().collect(),
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+        );
+        let source = gapps::Source::new(Arc::new(served), &first).with_microg(fixture::store());
+        let downloaded = source
+            .download_microg(&user, &target, &|| true, &mut |_| {})
+            .unwrap();
+        let prepared = source.rebuild_with(&user, downloaded).unwrap();
+        let mut image = std::fs::File::open(&prepared.image).unwrap();
+        disks(&user)
+            .unwrap()
+            .install(Addon::Gapps, prepared.size, None, &mut image)
+            .unwrap();
+        store.set_gapps(&user, Some(&prepared.package)).unwrap();
+        drop((image, prepared));
+
+        let (service, asked) = microg_service(
+            androids.clone(),
+            store.clone(),
+            release,
+            name,
+            scratch,
+            disks.clone(),
+            at_start,
+        );
+        let changed = crate::queue::Bell::new();
+        service.ring_on_gapps_rebuild(&changed);
+        let _service = RunningService::start_service(listener, service);
+        let mut client = connect(&mut *connector);
+        let android = {
+            client.start().unwrap();
+            client.stop().unwrap();
+            androids.of(&user).unwrap()
+        };
+        *android.gapps_active.lock().unwrap() = true;
+        *android.other_packages.lock().unwrap() = microg_packages(19);
+        client.start().unwrap();
+        if !at_start {
+            connect(&mut *connector)
+                .install_gapps_kind(gapps::Kind::Microg, &mut |_| {})
+                .expect("installing microG again");
+            // The install alone asked for the release: no start of Android did.
+            let looked = asked.lock().unwrap().iter().filter(is_release).count();
+            assert_eq!(looked, 1, "{name}");
+        }
+        let names = || -> Vec<String> {
+            android
+                .installs
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect()
+        };
+        assert!(
+            eventually(&changed, || names().len() >= 2),
+            "{name}: {:?} of {:?}",
+            names(),
+            asked.lock().unwrap()
+        );
+        assert_eq!(
+            names()[..2],
+            ["com.google.android.gms.apk", "com.android.vending.apk"]
+        );
+        // With the guest's own native code, whatever an ARM translator adds.
+        assert!(android
+            .install_abis
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|abi| abi.as_deref() == Some("x86_64")));
+        *android.other_packages.lock().unwrap() = microg_packages(20);
+        assert!(
+            eventually(&changed, || client.gapps().unwrap().restart_needed
+                == remade),
+            "{name}"
+        );
+        let recorded = store.gapps(&user).unwrap().unwrap();
+        assert_eq!(recorded.version, if remade { "0.3.20" } else { "0.3.19" });
+
+        // The first boot's look may have met the second boot, which then looks again, and this fake
+        // Android goes on naming the old version until it is told: only an install that somebody
+        // asked for has a count.
+        if at_start {
+            continue;
+        }
+        // Asked for again, there is nothing newer to install.
+        connect(&mut *connector)
+            .install_gapps_kind(gapps::Kind::Microg, &mut |_| {})
+            .expect("installing microG again");
+        assert_eq!(names().len(), 2);
+    }
 }
 
 /// Google Play is refused while microG is installed, with the reason, before anything is
@@ -2722,6 +3058,31 @@ macro_rules! android_api_conformance {
         #[test]
         fn fr43_microg_and_google_play_exclude_each_other() {
             $crate::android_api::conformance::gapps_are_refused_beside_microg(
+                &mut || $make,
+                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            );
+            $crate::android_api::conformance::microg_is_refused_beside_google_play(
+                &mut || $make,
+                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            );
+        }
+        #[test]
+        fn fr43_microg_is_a_part_of_the_system_from_the_next_start() {
+            $crate::android_api::conformance::microg_becomes_a_part_of_the_system(
+                &mut || $make,
+                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            );
+        }
+        #[test]
+        fn fr43_a_newer_microg_needs_no_restart() {
+            $crate::android_api::conformance::microg_is_updated_without_a_restart(
+                &mut || $make,
+                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+            );
+        }
+        #[test]
+        fn fr43_a_source_that_looks_at_each_start_brings_a_newer_microg_by_itself() {
+            $crate::android_api::conformance::microg_is_updated_at_a_start(
                 &mut || $make,
                 ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
             );

@@ -52,6 +52,7 @@
 //!   terminal is the guest's.
 //! - `registers`: a guest thread's registers on the processor this is built for, as the kernel
 //!   keeps them and as its compartment, or its own host process, does.
+//! - [`service_rest`]: what that service gives back of its own once the guest rests.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
 //!   from one to the next.
 //! - `shell_client`: a subsystem's command line at one end of a shell in the guest.
@@ -308,6 +309,8 @@ mod registers;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "service_pipe.mingw.rs"]
 mod service_pipe;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod service_rest;
 pub mod session;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod shell_client;

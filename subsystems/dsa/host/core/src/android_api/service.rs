@@ -25,7 +25,7 @@ use crate::apk::{self, InstallPart, InstalledPackage};
 use crate::arm_translation::{self, GuestArmTranslation, Package};
 use crate::data_reset::{UserDataReset, RESET_STOP_WAIT};
 use crate::device_identity::{ComputerSource, DeviceIdentityStore};
-use crate::gapps::{self, GappsPackage, GuestGapps};
+use crate::gapps::{self, GappsPackage, GuestGapps, Kind};
 use crate::host_api::{
     error, installed_of, not_a_package, now_stamp, on_off, GuestApi, GuestSettingsWire,
     HostApiService, HostLogs, ImageBuildSource, LogReaders, PolicyFollower, UserAndroid,
@@ -40,8 +40,8 @@ use crate::tasks::TaskRequestError;
 use crate::widevine::{self, WidevineStatus};
 
 use super::wire::{
-    gapps_progress_to_wire, package_from_wire, widevine_package_from_wire, widevine_to_wire,
-    ArmTranslationStatus, GappsStatus,
+    gapps_progress_to_wire, kind_from_wire, package_from_wire, widevine_package_from_wire,
+    widevine_to_wire, ArmTranslationStatus, GappsStatus,
 };
 use super::{AndroidParts, AndroidUser, InstallError, LeftImage};
 
@@ -76,7 +76,7 @@ pub struct AndroidApi {
     /// not be ([`GAPPS_RETRY`]).
     gapps_retry: Duration,
     /// The users whose Google apps image is being made again on a thread of its own
-    /// ([`start_gapps_rebuild`](Self::start_gapps_rebuild)), so a later boot does not start a
+    /// ([`start_gapps_work`](Self::start_gapps_work)), so a later boot does not start a
     /// second one.
     gapps_rebuilding: Mutex<HashSet<String>>,
     /// Rung once a try at making a user's Google apps image again is recorded (a download
@@ -414,8 +414,9 @@ impl GuestApi<dyn UserAndroid> for AndroidApi {
                 self.install_arm_translation(service, connection, peer, id, install);
                 return None;
             }
-            Some(request::Body::InstallGapps(_)) => {
-                self.install_gapps(service, connection, peer, id);
+            Some(request::Body::InstallGapps(install)) => {
+                let kind = kind_from_wire(install.kind);
+                self.install_gapps(service, connection, peer, id, kind);
                 return None;
             }
             Some(request::Body::InstallWidevine(install)) => {
@@ -460,8 +461,23 @@ impl GuestApi<dyn UserAndroid> for AndroidApi {
             Some(request::Body::RemoveArmTranslation(_)) => {
                 self.remove_arm_translation(service, peer)
             }
+            Some(request::Body::GetFirstSetup(_)) => match service.settings_store() {
+                Some((store, _)) => response::Body::FirstSetup(types::FirstSetup {
+                    due: crate::first_setup::due(&**store, &peer.user),
+                }),
+                None => HostApiService::no_settings(),
+            },
+            Some(request::Body::FinishFirstSetup(_)) => match service.settings_store() {
+                Some((store, _)) => match crate::first_setup::seen(&**store, &peer.user) {
+                    Ok(()) => response::Body::Done(types::Done {}),
+                    Err(why) => error(ErrorCode::Unavailable, why),
+                },
+                None => HostApiService::no_settings(),
+            },
             Some(request::Body::GetGapps(_)) => self.get_gapps(service, peer),
-            Some(request::Body::RemoveGapps(_)) => self.remove_gapps(service, peer),
+            Some(request::Body::RemoveGapps(remove)) => {
+                self.remove_gapps(service, peer, kind_from_wire(remove.kind))
+            }
             Some(request::Body::GetWidevine(_)) => self.get_widevine(service, peer),
             Some(request::Body::RemoveWidevine(_)) => self.remove_widevine(service, peer),
             Some(request::Body::GetPackage(get)) => {
@@ -1756,6 +1772,18 @@ impl AndroidApi {
                 installed: on_disk,
                 ..guest
             });
+        // Which of Google Play and microG runs: what waits for the next start does not say it.
+        let active = guest.as_ref().filter(|guest| guest.active).map(|_| {
+            let play = service
+                .guests()
+                .guest(&peer.user)
+                .ok()
+                .and_then(|android| play_packages(self.android_parts.of(&*android)).ok());
+            gapps::active_kind(package.as_ref(), play.as_ref())
+        });
+        let changed = active
+            .zip(package.as_ref())
+            .is_some_and(|(active, package)| active != package.kind());
         // Whether the image cannot be made again now: this service cannot download, or tried
         // and could not (it tries again later).
         let not_made = self.gapps.is_none()
@@ -1770,7 +1798,9 @@ impl AndroidApi {
             && self.gapps_replaced_in_this_boot(service, &peer.user)
             && package.as_ref().is_some_and(|package| !package.outdated());
         Ok(GappsStatus {
-            restart_needed: gapps::restart_needed(package.as_ref(), guest.as_ref()) || replaced,
+            restart_needed: gapps::restart_needed(package.as_ref(), guest.as_ref())
+                || replaced
+                || changed,
             reinstall_needed: gapps::reinstall_needed(
                 package.as_ref(),
                 on_disk,
@@ -1781,6 +1811,7 @@ impl AndroidApi {
                 .as_ref()
                 .is_some_and(GappsPackage::services_update_needed),
             package,
+            active,
             guest,
         })
     }
@@ -1838,7 +1869,7 @@ impl AndroidApi {
     /// Android disk onto the add-on disk, removes an image of no more use from the Android disk,
     /// and starts making an image that is of an older format, lost, or holds Google Play services
     /// that do not work again, from the newest builds downloaded again, on a thread of its own
-    /// ([`start_gapps_rebuild`](Self::start_gapps_rebuild)). `false` when it is to be tried
+    /// ([`start_gapps_work`](Self::start_gapps_work)). `false` when it is to be tried
     /// again: another change is being made, or the guest has not said yet where its Google apps
     /// stand.
     fn gapps_upkeep(&self, service: &Arc<HostApiService>, user: &str) -> bool {
@@ -1864,6 +1895,9 @@ impl AndroidApi {
                 return true;
             }
         };
+        if !self.remove_left_packages(&*android, user, &**store, &guest) {
+            return false;
+        }
         let disk = self.addon_disk(user);
         let on_disk = disk.as_ref().is_ok_and(|disk| disk.holds(Addon::Gapps));
         // Nothing is kept once an image is made: making it again downloads the newest builds
@@ -1890,11 +1924,23 @@ impl AndroidApi {
                      Google Play again"
                 );
             } else if let (Some(package), Ok(target), Ok(_)) = (&installed, &target, &disk) {
-                self.start_gapps_rebuild(service, user, package.clone(), *target);
+                self.start_gapps_work(service, user, package.clone(), *target, false);
             }
         };
         match gapps::upkeep(installed.as_ref(), &guest, on_disk, can_rebuild) {
-            gapps::Upkeep::Nothing => {}
+            gapps::Upkeep::Nothing => {
+                // microG has no Play Store that keeps it up to date. Where the source says so, each
+                // start of Android asks its release for a newer one.
+                if let (Some(package), Ok(target), true) = (&installed, &target, guest.active) {
+                    let looks = self
+                        .gapps
+                        .as_ref()
+                        .is_some_and(|source| source.microg_updates_at_start());
+                    if package.kind() == Kind::Microg && looks {
+                        self.start_gapps_work(service, user, package.clone(), *target, true);
+                    }
+                }
+            }
             gapps::Upkeep::RemoveImage => remove_left(),
             gapps::Upkeep::MoveImage => match &disk {
                 Ok(disk) => {
@@ -1923,6 +1969,57 @@ impl AndroidApi {
                 remove_left();
             }
         }
+        true
+    }
+
+    /// Uninstalls what a removed Google Play or microG left in `user`'s Android as their own apps
+    /// ([`gapps::left_behind`]), at the first boot without its image. `false` when Android could not
+    /// say what it has, and it is to be tried again.
+    fn remove_left_packages(
+        &self,
+        android: &dyn UserAndroid,
+        user: &str,
+        store: &dyn SettingsStore,
+        guest: &GuestGapps,
+    ) -> bool {
+        let Ok(Some(removed)) = store.gapps_removed(user) else {
+            return true;
+        };
+        if guest.active {
+            // Still laid over, until Android starts again.
+            return true;
+        }
+        let Ok(play) = play_packages(self.android_parts.of(android)) else {
+            return false;
+        };
+        for package in gapps::left_behind(removed, &play) {
+            match android.uninstall_app(package) {
+                Ok(outcome) if outcome.status == crate::apps::UninstallStatus::NotInstalled => {}
+                Ok(outcome) if outcome.uninstalled() => eprintln!(
+                    "gapps: uninstalled {package} from {user}'s Android, an update {} left there \
+                     when it was removed",
+                    removed.name()
+                ),
+                Ok(outcome) => {
+                    eprintln!(
+                        "gapps: {package}, which {} left in {user}'s Android, stays until the \
+                         next start: {:?} {}",
+                        removed.name(),
+                        outcome.status,
+                        outcome.message
+                    );
+                    return true;
+                }
+                Err(why) => {
+                    eprintln!("gapps: {package} is still in {user}'s Android: {why:?}");
+                    return false;
+                }
+            }
+        }
+        if let Err(why) = store.set_gapps_removed(user, None) {
+            eprintln!("gapps: {user}'s removed Google apps are still recorded: {why}");
+        }
+        self.gapps_rebuild_told.ring();
         true
     }
 
@@ -2030,13 +2127,15 @@ impl AndroidApi {
     /// again. That takes minutes, so it never runs on the thread that looks after every user's
     /// add-ons, and it holds no lock while it downloads: other users' upkeep, installs and
     /// removals go on meanwhile. How it ends is noted for the status and later boots
-    /// ([`gapps_rebuild_failed`](Self::gapps_rebuild_failed)).
-    fn start_gapps_rebuild(
+    /// ([`gapps_rebuild_failed`](Self::gapps_rebuild_failed)). With `update`, the image is good, and
+    /// the thread looks for a newer microG instead ([`update_microg_apart`]).
+    fn start_gapps_work(
         &self,
         service: &Arc<HostApiService>,
         user: &str,
         package: GappsPackage,
         target: gapps::Target,
+        update: bool,
     ) {
         let started = self
             .gapps_rebuilding
@@ -2053,7 +2152,11 @@ impl AndroidApi {
             .name("dsa-gapps-rebuild".into())
             .spawn(move || {
                 let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    rebuild_gapps_apart(&service, &who, &package, target)
+                    if update {
+                        update_microg_apart(&service, &who, &package, target)
+                    } else {
+                        rebuild_gapps_apart(&service, &who, &package, target)
+                    }
                 }))
                 .unwrap_or_else(|_| {
                     eprintln!("gapps: making {who}'s Google apps image again failed unexpectedly");
@@ -2144,6 +2247,15 @@ impl AndroidApi {
                     ),
                     None => String::new(),
                 };
+                if package.kind() == Kind::Microg {
+                    eprintln!(
+                        "gapps: {user}'s image is made of microG {} ({} permissions allowlisted); \
+                         what was downloaded is deleted, and Android lays it over from its next \
+                         start",
+                        package.version, prepared.built.allowlisted
+                    );
+                    return true;
+                }
                 eprintln!(
                     "gapps: {user}'s Google apps image is made again from LiteGapps {} {} for \
                      Android {}, downloaded again ({} privileged permissions allowlisted\
@@ -2176,17 +2288,31 @@ impl AndroidApi {
         }
     }
 
-    /// Removes the caller's Google apps: from their settings and their add-on disk, so no later
+    /// Removes the caller's Google apps, or microG (`kind`; the other one stays as it is): from their settings and their add-on disk, so no later
     /// boot lays them over the system, then, when a DSA from before the add-on disk left the
     /// image on their Android's disk, from there too while Android runs and answers. An Android
     /// that is stopped, still starting, or cannot finish starting (as one whose Google apps stop
     /// it at every boot) loses that copy at its next boot that reaches the desktop
     /// ([`gapps::Upkeep::RemoveImage`]).
-    fn remove_gapps(&self, service: &HostApiService, peer: &Peer) -> response::Body {
+    fn remove_gapps(&self, service: &HostApiService, peer: &Peer, kind: Kind) -> response::Body {
         let Some((store, _)) = service.settings_store() else {
             return HostApiService::no_settings();
         };
         let _change = self.addon_change.begin();
+        // Which one it is counts, also while the organization's policy hides it.
+        let recorded = match store.gapps_recorded(&peer.user) {
+            Ok(recorded) => recorded.map(|package| package.kind()),
+            // A record that does not read is what a removal mends.
+            Err(_) => Some(kind),
+        };
+        if recorded.is_some_and(|recorded| recorded != kind) {
+            return self.get_gapps(service, peer);
+        }
+        if recorded.is_some() {
+            if let Err(why) = store.set_gapps_removed(&peer.user, Some(kind)) {
+                return error(ErrorCode::Unavailable, why);
+            }
+        }
         if let Err(why) = store.set_gapps(&peer.user, None) {
             return error(ErrorCode::Unavailable, why);
         }
@@ -2199,7 +2325,7 @@ impl AndroidApi {
                 return error(ErrorCode::Unavailable, why);
             }
         }
-        eprintln!("gapps: {} removed Google Play", peer.user);
+        eprintln!("gapps: {} removed {}", peer.user, kind.name());
         if let Ok(android) = service.guests().guest(&peer.user) {
             let state = android.state();
             if !matches!(
@@ -2210,8 +2336,9 @@ impl AndroidApi {
                     | SessionState::Stopped
             ) {
                 eprintln!(
-                    "gapps: {}'s Android is {state}; its next start goes without Google's apps",
-                    peer.user
+                    "gapps: {}'s Android is {state}; its next start goes without {}",
+                    peer.user,
+                    kind.name()
                 );
             }
         }
@@ -2230,27 +2357,33 @@ impl AndroidApi {
         }
     }
 
-    /// Answers an InstallGapps request: finds the build for the Android the caller runs,
+    /// Answers an InstallGapps request for Google Play or microG (`kind`), by the same steps: finds the build for the Android the caller runs,
     /// downloads and checks it, makes its image and puts that on the caller's add-on disk,
     /// answering with GappsProgress on the way. Once the disk has the image the build is
     /// recorded with the caller's settings, and the last answer says where Google Play stands.
     /// A build that is refused leaves the settings as they were. The connection ends with the
-    /// install.
+    /// install. Where the running Android has microG as a part of its system, a newer release is
+    /// installed over it at once, and the image is made again only when that release asks for other
+    /// permissions.
     fn install_gapps(
         &self,
         service: &HostApiService,
         mut connection: Box<dyn Connection>,
         peer: &Peer,
         id: u64,
+        kind: Kind,
     ) {
+        // Whether the caller is still there: one who closed the connection stopped the install.
+        let waits = std::cell::Cell::new(true);
         let answer = |connection: &mut dyn Connection, body: response::Body| {
-            let _ = send(
+            let sent = send(
                 connection,
                 Body::Response(Response {
                     id,
                     body: Some(body),
                 }),
             );
+            waits.set(waits.get() && sent.is_ok());
         };
         let refuse = |mut connection: Box<dyn Connection>, body: response::Body| {
             answer(&mut *connection, body);
@@ -2260,13 +2393,26 @@ impl AndroidApi {
             return refuse(connection, HostApiService::no_settings());
         };
         // The organization's policy is checked first, as every host orders it
-        // (`alt_stores::google_play_install_blocked`); microG is checked once Android runs.
-        if !store.locks().google_play_allowed() {
-            let why = alt_stores::Block::OrganizationGooglePlay.reason();
-            return refuse(connection, error(ErrorCode::NotAllowed, why));
+        // (`alt_stores::google_play_install_blocked`); the rival is checked once Android runs.
+        let block = match kind {
+            Kind::GooglePlay => (!store.locks().google_play_allowed())
+                .then_some(alt_stores::Block::OrganizationGooglePlay),
+            Kind::Microg => (!store.locks().alternative_stores_allowed())
+                .then_some(alt_stores::Block::OrganizationStores),
+        };
+        if let Some(block) = block {
+            return refuse(connection, error(ErrorCode::NotAllowed, block.reason()));
+        }
+        // No installer of Android's sees an app that goes into the system, so the computer's
+        // install policy is asked here, as Android asks it of every other install.
+        if kind == Kind::Microg {
+            if let Err(why) = microg_admitted(&**store) {
+                eprintln!("gapps: refused microG for {}: {why}", peer.user);
+                return refuse(connection, error(ErrorCode::NotAllowed, why));
+            }
         }
         let Some(source) = &self.gapps else {
-            let why = "this service cannot download Google Play; update DSA".to_string();
+            let why = format!("this service cannot download {}; update DSA", kind.name());
             return refuse(connection, error(ErrorCode::Unavailable, why));
         };
         let disk = match self.addon_disk(&peer.user) {
@@ -2282,10 +2428,13 @@ impl AndroidApi {
             state,
             SessionState::Active | SessionState::Dozing | SessionState::Frozen
         ) {
-            let why = format!("Android is {state}; start it and install Google Play again");
+            let why = format!(
+                "Android is {state}; start it and install {} again",
+                kind.name()
+            );
             return refuse(connection, error(ErrorCode::NotRunning, why));
         }
-        // microG takes Google Play's package names, so Google Play is not installed beside it.
+        // microG takes Google Play's package names, so neither is installed beside the other.
         // The agent sees each package's own signature, which tells microG from Google's apps.
         let play = match play_packages(self.android_parts.of(&*android)) {
             Ok(play) => play,
@@ -2296,9 +2445,27 @@ impl AndroidApi {
                 return refuse(connection, error(ErrorCode::Unavailable, why))
             }
         };
-        if let Some(block) = alt_stores::google_play_install_blocked(true, &play) {
+        // Checked with the change begun, so that the other one is not being installed meanwhile.
+        let _change = self.addon_change.begin();
+        let installed = match store.gapps(&peer.user) {
+            Ok(installed) => installed,
+            Err(why) => return refuse(connection, error(ErrorCode::Unavailable, why)),
+        };
+        let chosen = installed.as_ref().map(GappsPackage::kind);
+        let block = match kind {
+            Kind::GooglePlay => {
+                alt_stores::google_play_install_blocked(true, chosen == Some(Kind::Microg), &play)
+            }
+            Kind::Microg => alt_stores::store_install_blocked(
+                alt_stores::StoreId::MicroG,
+                true,
+                chosen == Some(Kind::GooglePlay),
+                &play,
+            ),
+        };
+        if let Some(block) = block {
             let why = block.reason();
-            eprintln!("gapps: refused Google Play for {}: {why}", peer.user);
+            eprintln!("gapps: refused {} for {}: {why}", kind.name(), peer.user);
             return refuse(connection, error(ErrorCode::InstallRefused, why));
         }
         let Some(guest) = self.android_parts.of(&*android).gapps() else {
@@ -2312,18 +2479,51 @@ impl AndroidApi {
             Err(why) => return refuse(connection, error(ErrorCode::InstallRefused, why)),
         };
         eprintln!(
-            "gapps: {} is installing Google Play for {} Android at API level {}",
-            peer.user, target.arch, target.sdk
+            "gapps: {} is installing {} for {} Android at API level {}",
+            peer.user,
+            kind.name(),
+            target.arch,
+            target.sdk
         );
-        let _change = self.addon_change.begin();
-        let prepared = source.prepare(&peer.user, &target, &mut |progress| {
+        let wanted = || waits.get();
+        let mut tell = |progress| {
             answer(
                 &mut *connection,
                 response::Body::GappsProgress(gapps_progress_to_wire(progress)),
             )
-        });
+        };
+        let prepared = match kind {
+            Kind::GooglePlay => source
+                .prepare_while(&peer.user, kind, &target, &wanted, &mut tell)
+                .map(Some),
+            Kind::Microg => source
+                .download_microg(&peer.user, &target, &wanted, &mut tell)
+                .and_then(|downloaded| {
+                    let recorded = installed
+                        .as_ref()
+                        .filter(|package| guest.active && play.microg() && !package.outdated());
+                    if let Some(recorded) = recorded {
+                        let android = self.android_parts.of(&*android);
+                        install_microg_over(android, &peer.user, &downloaded, &play, &guest.abi)?;
+                        if downloaded.package().permissions == recorded.permissions
+                            && disk.holds(Addon::Gapps)
+                        {
+                            return Ok(None);
+                        }
+                    }
+                    source.rebuild_with(&peer.user, downloaded).map(Some)
+                }),
+        };
         let prepared = match prepared {
-            Ok(prepared) => prepared,
+            Ok(Some(prepared)) => prepared,
+            Ok(None) => {
+                // Up to date in the running Android; the image stays as it is.
+                let body = match self.gapps_status(service, peer, &**store, None) {
+                    Ok(status) => response::Body::Gapps(status.to_wire()),
+                    Err(why) => error(ErrorCode::Unavailable, why),
+                };
+                return refuse(connection, body);
+            }
             Err(why) => {
                 eprintln!("gapps: refused the build for {}: {why}", peer.user);
                 return refuse(connection, error(ErrorCode::InstallRefused, why));
@@ -2362,6 +2562,12 @@ impl AndroidApi {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&peer.user);
+                    // What an earlier one of the same kind left is what this one updates.
+                    if store.gapps_removed(&peer.user) == Ok(Some(kind)) {
+                        if let Err(why) = store.set_gapps_removed(&peer.user, None) {
+                            eprintln!("gapps: {}'s removal is still recorded: {why}", peer.user);
+                        }
+                    }
                     let package = &prepared.package;
                     let (files, allowlisted) = (prepared.built.files, prepared.built.allowlisted);
                     let services = match &package.services {
@@ -2375,10 +2581,14 @@ impl AndroidApi {
                         None => String::new(),
                     };
                     eprintln!(
-                        "gapps: {} installed LiteGapps {} {} for Android {}{services} ({files} \
-                         files, {allowlisted} privileged permissions allowlisted beside \
-                         LiteGapps' own lists); what was downloaded is deleted",
-                        peer.user, package.variant, package.version, package.android_version
+                        "gapps: {} installed {} {} {} for Android {}{services} ({files} files, \
+                         {allowlisted} permissions allowlisted beside the build's own lists); \
+                         what was downloaded is deleted",
+                        peer.user,
+                        kind.name(),
+                        package.variant,
+                        package.version,
+                        package.android_version
                     );
                     // A copy an older DSA left on the Android disk is of no more use.
                     if guest.left_on_data {
@@ -2418,6 +2628,65 @@ fn play_packages(android: &dyn AndroidUser) -> Result<PlayPackages, TaskRequestE
         services: android.package_state(alt_stores::PLAY_SERVICES_PACKAGE)?,
         store: android.package_state(alt_stores::PLAY_STORE_PACKAGE)?,
     })
+}
+
+/// Whether the computer's install policy lets the host install both of microG's apps, which are
+/// signed by the certificate recorded for it.
+fn microg_admitted(store: &dyn SettingsStore) -> Result<(), String> {
+    let (policy, locks) = (store.install_policy()?, store.locks().install_locks());
+    let microg = alt_stores::StoreId::MicroG.store();
+    let signers = [microg.certificate_sha256.to_string()];
+    for package in microg.packages() {
+        let request = crate::install_policy::InstallRequest {
+            package: package.to_string(),
+            label: microg.name.to_string(),
+            signers: signers.to_vec(),
+            installer: crate::install_policy::host_installer(),
+        };
+        if let crate::install_policy::Verdict::Refused(why) =
+            crate::install_policy::decide(&policy, locks, &request)
+        {
+            return Err(why);
+        }
+    }
+    Ok(())
+}
+
+/// Installs `downloaded`, microG's newest release, over the microG `android` has as a part of its
+/// system (`play`), where it is newer. That is an update like any app's: Android checks the
+/// certificate against the installed one's and the computer's install policy decides it, the data
+/// stays, and no restart is needed. `abi` is the guest's own.
+fn install_microg_over(
+    android: &dyn AndroidUser,
+    user: &str,
+    downloaded: &gapps::Downloaded,
+    play: &PlayPackages,
+    abi: &str,
+) -> Result<(), String> {
+    let apks = downloaded.microg().map_or(&[][..], |release| &release.apks);
+    for apk in apks {
+        if !gapps::microg::newer_than(play, &apk.package, apk.version_code) {
+            continue;
+        }
+        let name = format!("{}.apk", apk.package);
+        let unread = |e: io::Error| format!("{name} cannot be read: {e}");
+        let mut file = std::fs::File::open(&apk.path).map_err(unread)?;
+        let size = file.metadata().map_err(unread)?.len();
+        let outcome = android
+            .install_apk_for(&name, size, Some(abi), &mut file)
+            .map_err(|(InstallError::NotRunning(why) | InstallError::Refused(why))| why)?;
+        if !outcome.installed() {
+            return Err(format!(
+                "Android did not install the newer {}: {:?} {}",
+                apk.package, outcome.status, outcome.message
+            ));
+        }
+        eprintln!(
+            "gapps: installed {} {} over the one in {user}'s Android; no restart is needed",
+            apk.package, apk.version_code
+        );
+    }
+    Ok(())
 }
 
 /// How many times one boot's upkeep is tried while the guest has not said where its add-ons
@@ -2466,7 +2735,7 @@ enum GappsRebuildEnd {
 }
 
 /// Makes `user`'s Google apps image again for their installed `package`, on a thread of its
-/// own ([`AndroidApi::start_gapps_rebuild`]). Nothing is kept once an image is made, so
+/// own ([`AndroidApi::start_gapps_work`]). Nothing is kept once an image is made, so
 /// first, without holding the service or any lock, it downloads the newest builds for `target`
 /// (the guest's API level and architecture) again. Then, holding the lock on add-on changes, it
 /// makes the image of them, unless the user changed or removed Google Play meanwhile, and the
@@ -2478,7 +2747,13 @@ fn rebuild_gapps_apart(
     package: &GappsPackage,
     target: gapps::Target,
 ) -> GappsRebuildEnd {
-    if package.outdated() || !package.services_update_needed() {
+    if package.kind() == Kind::Microg {
+        eprintln!(
+            "gapps: {user}'s image of microG {} is of an older format or lost; DSA keeps no \
+             download, so it downloads microG's newest release again to make it again",
+            package.version
+        );
+    } else if package.outdated() || !package.services_update_needed() {
         eprintln!(
             "gapps: {user}'s Google apps image (LiteGapps {} {}) is of an older format or lost; \
              DSA keeps no build, so it downloads LiteGapps' newest builds for {} Android at API \
@@ -2502,7 +2777,7 @@ fn rebuild_gapps_apart(
             return GappsRebuildEnd::Left;
         };
         // This logs what it downloads, and that it is deleted once the image is made.
-        let downloaded = source.download_again(user, &target, &mut |_| {});
+        let downloaded = source.download_again(user, package.kind(), &target, &mut |_| {});
         let Some(running) = service.upgrade() else {
             return GappsRebuildEnd::Left;
         };
@@ -2570,6 +2845,89 @@ fn rebuild_gapps_apart(
     }
 }
 
+/// Looks for a newer microG than `user`'s Android has, on a thread of its own, once in each boot
+/// that has microG as a part of its system ([`AndroidApi::start_gapps_work`]). It reads the
+/// description of microG's newest release alone, and downloads the release only when it is newer.
+/// That is installed over the one in Android, and the image is made of it when it asks for
+/// permissions the image's list does not name, which it then has from the next start. Without
+/// a connection nothing is done until the next start of Android, or until the user installs microG
+/// again: what they have goes on working.
+fn update_microg_apart(
+    service: &std::sync::Weak<HostApiService>,
+    user: &str,
+    package: &GappsPackage,
+    target: gapps::Target,
+) -> GappsRebuildEnd {
+    /// The service, its Android part and `user`'s running guest, for one step.
+    fn running(
+        service: &std::sync::Weak<HostApiService>,
+        user: &str,
+    ) -> Option<(Arc<HostApiService>, Arc<dyn UserAndroid>)> {
+        let service = service.upgrade()?;
+        let guest = service.guests().guest(user).ok()?;
+        Some((service, guest))
+    }
+    let looked = running(service, user).and_then(|(service, guest)| {
+        let android = service.guest::<AndroidApi>()?;
+        let play = play_packages(android.android_parts.of(&*guest)).ok()?;
+        Some((android.gapps.clone()?, play))
+    });
+    let Some((source, play)) = looked.filter(|(_, play)| play.microg()) else {
+        return GappsRebuildEnd::Left;
+    };
+    let downloaded = source.microg_is_newer(&play).and_then(|newer| {
+        newer
+            .then(|| source.download_again(user, Kind::Microg, &target, &mut |_| {}))
+            .transpose()
+    });
+    let downloaded = match downloaded {
+        Ok(Some(downloaded)) => downloaded,
+        Ok(None) => return GappsRebuildEnd::Left,
+        Err(why) => {
+            eprintln!(
+                "gapps: a newer microG for {user}'s Android could not be looked for ({why}); the \
+                 one it has stays, and DSA looks again at its next start"
+            );
+            return GappsRebuildEnd::Left;
+        }
+    };
+    let Some((service, guest)) = running(service, user) else {
+        return GappsRebuildEnd::Left;
+    };
+    let (Some(android), Some((store, _))) =
+        (service.guest::<AndroidApi>(), service.settings_store())
+    else {
+        return GappsRebuildEnd::Left;
+    };
+    let _change = android.addon_change.begin();
+    // The user may have removed it, or installed it again, meanwhile.
+    if store.gapps(user).ok().flatten().as_ref() != Some(package) {
+        return GappsRebuildEnd::Left;
+    }
+    let part = android.android_parts.of(&*guest);
+    let (Ok(play), Some(facts)) = (play_packages(part), part.gapps()) else {
+        return GappsRebuildEnd::Left;
+    };
+    if !facts.active || !play.microg() {
+        return GappsRebuildEnd::Left;
+    }
+    if let Err(why) = install_microg_over(part, user, &downloaded, &play, &facts.abi) {
+        eprintln!("gapps: the newer microG is not in {user}'s Android: {why}");
+        return GappsRebuildEnd::Left;
+    }
+    if downloaded.package().permissions == package.permissions {
+        return GappsRebuildEnd::Left;
+    }
+    match android.addon_disk(user) {
+        Ok(disk) if android.rebuild_gapps(&service, user, &**store, &source, &disk, downloaded) => {
+            GappsRebuildEnd::Made
+        }
+        // The image Android has goes on working: the new version only goes without the new
+        // permissions.
+        _ => GappsRebuildEnd::Left,
+    }
+}
+
 /// Waits `wait` before the next try at downloading the builds for `user`'s image, looking at each
 /// change to an add-on whether there is still something to try for. `false` when there is not: the service is
 /// gone, or the user installed or removed Google Play meanwhile, so their record is no longer
@@ -2622,12 +2980,13 @@ impl Drop for CloseOnDrop {
 }
 
 /// Runs each boot's upkeep of the add-ons ([`AndroidApi::addon_upkeep`]) once that boot
-/// reaches its desktop, until `stop` is set or the service is gone. A user's boot counts as new
-/// again once their Android leaves the running states. It sleeps until a user's Android is made,
-/// changes its state or says late where its add-ons stand, or a change to an add-on ends.
+/// reaches its desktop, until `stop` is set or the service is gone. Boots are told apart by their
+/// number, so one that follows another before this looks again gets its own upkeep. It sleeps until
+/// a user's Android is made, changes its state or says late where its add-ons stand, or a change to
+/// an add-on ends.
 fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
-    let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut tries: HashMap<String, u32> = HashMap::new();
+    // Each user's boot this has looked after, how many times, and whether that is done.
+    let mut boots: HashMap<String, (Option<u64>, u32, bool)> = HashMap::new();
     let changed = crate::queue::Bell::new();
     let _stopping = stop.close_on_stop(changed.closer());
     match service.upgrade() {
@@ -2657,20 +3016,29 @@ fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
                     )
             })
         };
-        done.retain(|user| up(user));
-        tries.retain(|user, _| up(user));
+        boots.retain(|user, _| up(user));
         for (user, state) in &users {
-            if *state != SessionState::Active || done.contains(user) {
+            if *state != SessionState::Active {
+                continue;
+            }
+            // Read before the upkeep: when Android starts again meanwhile, that boot is another.
+            let boot = android.running_boot(&running, user);
+            let (_, tried, done) = boots
+                .entry(user.clone())
+                .and_modify(|seen| {
+                    if seen.0 != boot {
+                        *seen = (boot, 0, false);
+                    }
+                })
+                .or_insert((boot, 0, false));
+            if *done {
                 continue;
             }
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 android.addon_upkeep(&running, user)
             }));
-            let tried = tries.entry(user.clone()).or_insert(0);
             *tried += 1;
-            if caught.unwrap_or(true) || *tried >= ADDON_UPKEEP_TRIES {
-                done.insert(user.clone());
-            }
+            *done = caught.unwrap_or(true) || *tried >= ADDON_UPKEEP_TRIES;
         }
         drop(running);
         if !changed.wait(&mut seen) {

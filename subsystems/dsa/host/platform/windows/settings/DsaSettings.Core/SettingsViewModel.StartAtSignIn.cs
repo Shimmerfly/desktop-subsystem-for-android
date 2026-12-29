@@ -10,6 +10,10 @@ public sealed partial class SettingsViewModel
     /// from <c>dsa start</c>.</summary>
     public bool StartAtSignIn => _settings?.StartAtSignIn ?? true;
 
+    /// <summary>Whether the first setup is to be shown by itself now, as the settings read last
+    /// say.</summary>
+    public bool FirstSetupDue => _settings?.FirstSetupDue ?? false;
+
     public Task SetStartAtSignInAsync(bool on) =>
         on == StartAtSignIn && Loaded
             ? Task.CompletedTask

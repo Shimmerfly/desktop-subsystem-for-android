@@ -251,7 +251,13 @@ impl Installer {
         if package == AGENT_PACKAGE {
             return Installer::Host;
         }
-        if package == GOOGLE_PLAY_PACKAGE && facts.system {
+        // microG Companion is a system app under the Play Store's name too, and its certificate
+        // tells it: it is one of the alternative stores below.
+        let microg = facts
+            .signers
+            .iter()
+            .any(|signer| certificate_hex_is(signer, crate::alt_stores::MICROG_CERTIFICATE_SHA256));
+        if package == GOOGLE_PLAY_PACKAGE && facts.system && !microg {
             return Installer::Store("Google Play");
         }
         for id in crate::alt_stores::ALL {
@@ -690,6 +696,13 @@ mod tests {
                 signers: vec![microg_store.certificate_sha256.into()],
             };
             assert_eq!(Installer::of(&facts), Installer::Store("microG"));
+            // As a part of the system too: never taken for Google Play, whose updates the lock on
+            // the alternative stores lets through.
+            let system = InstallerFacts {
+                system: true,
+                ..facts.clone()
+            };
+            assert_eq!(Installer::of(&system), Installer::Store("microG"));
             let other = InstallerFacts {
                 signers: vec![OTHER_CERT.into()],
                 ..facts

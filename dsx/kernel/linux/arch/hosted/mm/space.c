@@ -35,6 +35,7 @@
 #include <linux/workqueue.h>
 
 #include <asm/ending.h>
+#include <asm/direct.h>
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/inside.h>
@@ -1338,8 +1339,30 @@ static bool settles_itself(struct mm_struct *mm)
 	WRITE_ONCE(door->owes, 1);
 	return true;
 }
+
+/*
+ * The same where another thread of the process runs, or the call goes on to use what it changed: this thread
+ * leaves the compartment here, has its process apply what is queued, which takes the threads that run out of
+ * their code until each has forgotten, and goes on behind that. Nobody else has to be woken for it, as it is to
+ * have the kernel's process ask.
+ *
+ * All that this address space is to lose is in the queue while that is open. False where it is not, or the
+ * thread left the compartment before it asked: then the host is asked as ever.
+ */
+static bool settles_here(struct mm_struct *mm)
+{
+	const struct hosted_queue *queue = (const struct hosted_queue *)mm->context.queue;
+
+	return hosted_is_inside() && mm == current->mm && READ_ONCE(queue->open) &&
+	       hosted_ring(HOSTED_RINGS_CHANGES);
+}
 #else
 static bool settles_itself(struct mm_struct *mm)
+{
+	return false;
+}
+
+static bool settles_here(struct mm_struct *mm)
 {
 	return false;
 }
@@ -1353,7 +1376,8 @@ static void settle(struct mm_struct *mm)
 	if (!mm->context.space || settles_itself(mm))
 		return;
 	since = hosted_spent_now();
-	hosted_host->space_settle(mm->context.space);
+	if (!settles_here(mm))
+		hosted_host->space_settle(mm->context.space);
 	hosted_spent_did(HOSTED_SPENT_SETTLED, since);
 }
 
@@ -1458,12 +1482,15 @@ static bool emptied(struct mm_struct *mm)
 	return true;
 }
 
-void hosted_gather_flush(struct mm_struct *mm, unsigned long start, unsigned long end)
+void hosted_gather_flush(struct mmu_gather *tlb, unsigned long start, unsigned long end)
 {
+	struct mm_struct *mm = tlb->mm;
+
 	if (emptied(mm))
 		return;
 	sync(mm, start, end, HOSTED_SPENT_FLUSH_RANGE, false);
 	hosted_gather_told(mm, start, end);
+	hosted_pages_leave(tlb);
 	settle(mm);
 }
 
@@ -1536,12 +1563,15 @@ static void tell_gathered(struct mm_struct *mm)
 	hosted_spent_told(HOSTED_SPENT_FLUSH_BESIDE, run.calls, run.told, run.passed);
 }
 
-void hosted_gather_flush_all(struct mm_struct *mm)
+void hosted_gather_flush_all(struct mmu_gather *tlb)
 {
+	struct mm_struct *mm = tlb->mm;
+
 	if (emptied(mm))
 		return;
 	tell_gathered(mm);
 	hosted_gather_told(mm, 0, ULONG_MAX);
+	hosted_pages_leave(tlb);
 	/* Also when nothing was left to say, as in take_away(). */
 	settle(mm);
 }

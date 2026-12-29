@@ -603,6 +603,11 @@ pub fn app_shortcuts_folder() -> Option<PathBuf> {
     recorded_folder(APP_SHORTCUTS_FOLDER_VALUE)
 }
 
+/// The program folder the installer recorded; `None` where DSA is not installed.
+pub fn install_folder() -> Option<PathBuf> {
+    recorded_folder("InstallFolder")
+}
+
 /// The Android image store the installer recorded, when it is not the data folder's `images`.
 pub fn images_folder() -> Option<PathBuf> {
     recorded_folder(IMAGES_FOLDER_VALUE)

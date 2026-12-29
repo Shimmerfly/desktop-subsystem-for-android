@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs before the installer puts DSA.app in place: notes that this installation updates one, which
+# the postinstall cannot see once the new DSA.app is there.
+#
+# $2 is where the package is installed (/Applications). INSTALLER_TEMP is the installation's own
+# temporary folder, which the postinstall gets too and the installer removes.
+
+if [ -n "$INSTALLER_TEMP" ] && [ -e "${2:-/Applications}/DSA.app" ]; then
+    : >"$INSTALLER_TEMP/dsa-was-installed"
+fi
+exit 0

@@ -192,6 +192,15 @@ impl Allowed {
         }
         Ok(Self(made))
     }
+
+    /// As the calls that make something take it, which read it while this is there.
+    pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0,
+            bInheritHandle: 0,
+        }
+    }
 }
 
 impl Drop for Allowed {

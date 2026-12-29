@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace Dsa.Settings.Core;
 
-/// <summary>One row of the alternative stores section: the store's plain name, one line on
+/// <summary>One row of microG's section or the alternative stores' below it: its plain name, one line on
 /// where it stands (or why it cannot be installed now), and which of its buttons work.</summary>
 public sealed record AltStoreRow(
     string Id,
@@ -12,19 +12,26 @@ public sealed record AltStoreRow(
     bool CanInstall,
     bool CanOpen,
     bool IsInstalling,
-    bool IsInstalled);
+    bool IsInstalled,
+    bool CanRemove = false,
+    bool RestartNeeded = false,
+    bool IsUserApp = false);
 
 /// <summary>The alternative stores section of the Advanced page, under Google Play: a button
 /// for each store that installs it, or opens it once it is installed. A store is removed from
-/// the app list like any other app.</summary>
+/// the app list like any other app; microG, a part of the system, is removed from its row.</summary>
 public sealed partial class SettingsViewModel
 {
     private IReadOnlyList<AltStoreInfo> _stores = DsaService.DefaultStores;
     private string? _installingStore;
     private readonly Dictionary<string, string> _storeErrors = new();
 
-    /// <summary>The rows, in the order the service lists the stores.</summary>
-    public IReadOnlyList<AltStoreRow> AltStores => _stores.Select(Row).ToList();
+    /// <summary>microG's row: it is no store but stands in for the Google services apps are
+    /// built on, so it has a section of its own above the stores.</summary>
+    public IReadOnlyList<AltStoreRow> Foundations => _stores.Where(s => s.IsFoundation).Select(Row).ToList();
+
+    /// <summary>The stores' rows, in the order the service lists them.</summary>
+    public IReadOnlyList<AltStoreRow> AltStores => _stores.Where(s => !s.IsFoundation).Select(Row).ToList();
 
     private AltStoreRow Row(AltStoreInfo store)
     {
@@ -46,6 +53,16 @@ public sealed partial class SettingsViewModel
         {
             status = _text.Get("AltStore_BlockedByGooglePlay");
         }
+        else if (store.RestartNeeded)
+        {
+            status = store.Installed
+                ? string.Format(CultureInfo.CurrentCulture, _text.Get("AltStore_WaitsForRestart"), store.Version)
+                : _text.Get("AltStore_RemovedAtRestart");
+        }
+        else if (store.UserApp)
+        {
+            status = string.Format(CultureInfo.CurrentCulture, _text.Get("AltStore_UserApp"), store.Version);
+        }
         else if (store.Installed)
         {
             status = store.Version.Length > 0
@@ -57,10 +74,13 @@ public sealed partial class SettingsViewModel
             status = _text.Get("AltStore_NotInstalled");
         }
         return new AltStoreRow(store.Id, store.Name, store.Package, status,
-            CanInstall: !_busy && !store.Installed && StoreBlock(store).Length == 0,
-            CanOpen: !_busy && store.Installed,
+            CanInstall: !_busy && (!store.Installed || store.UserApp) && StoreBlock(store).Length == 0,
+            CanOpen: !_busy && store.Installed && (!store.RestartNeeded || store.UserApp),
             IsInstalling: installing,
-            IsInstalled: store.Installed);
+            IsInstalled: store.Installed,
+            CanRemove: !_busy && store.IsFoundation && store.Installed,
+            RestartNeeded: store.RestartNeeded,
+            IsUserApp: store.UserApp);
     }
 
     /// <summary>What stands in the way of installing <paramref name="store"/>, in the order
@@ -88,19 +108,28 @@ public sealed partial class SettingsViewModel
         ChangedAll();
     }
 
-    public async Task InstallStoreAsync(string id)
+    public Task InstallStoreAsync(string id) =>
+        _stores.FirstOrDefault(s => s.Id == id) is { } store && StoreBlock(store).Length == 0
+            ? ChangeStoreAsync(id, () => _service.InstallStoreAsync(id), installing: true)
+            : Task.CompletedTask;
+
+    /// <summary>Removes microG, which Android's next start applies and which deletes its accounts and
+    /// data.</summary>
+    public Task RemoveMicrogAsync() => ChangeStoreAsync("microg", _service.RemoveMicrogAsync, installing: false);
+
+    private async Task ChangeStoreAsync(string id, Func<Task<IReadOnlyList<AltStoreInfo>>> change, bool installing)
     {
-        if (_busy || _stores.FirstOrDefault(s => s.Id == id) is not { } store || StoreBlock(store).Length > 0)
+        if (_busy)
         {
             return;
         }
         _busy = true;
-        _installingStore = id;
+        _installingStore = installing ? id : null;
         _storeErrors.Remove(id);
         ChangedAll();
         try
         {
-            _stores = await _service.InstallStoreAsync(id).ConfigureAwait(true);
+            _stores = await change().ConfigureAwait(true);
         }
         catch (Exception e)
         {
@@ -116,7 +145,7 @@ public sealed partial class SettingsViewModel
         if (id == "microg")
         {
             // microG and Google Play take the same package names: the Google Play item now
-            // says why it cannot be installed.
+            // says whether it can be installed.
             await LoadGappsAsync().ConfigureAwait(true);
         }
     }

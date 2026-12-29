@@ -1,7 +1,7 @@
-# Google Play, when the user installed it (dsa gapps install). The host adds
-# androidboot.dsa.gapps=on to the boot's bootconfig only while a Google apps image is
-# installed, with androidboot.dsa.gapps_image saying where the image is: "disk" when it is
-# gapps.img on the user's add-on disk, which dsa-addons.rc mounts at /mnt/dsa-addons before
+# Google Play, when the user installed it (dsa gapps install), or microG (dsa stores install
+# microg), whose image is laid over in the same way. The host adds androidboot.dsa.gapps=on, or
+# =microg, to the boot's bootconfig only while such an image is installed, with
+# androidboot.dsa.gapps_image saying where the image is: "disk" when it is gapps.img on the user's add-on disk, which dsa-addons.rc mounts at /mnt/dsa-addons before
 # this runs, and "data" for one boot after an update from a DSA that sent the image to the
 # user's disk, /data/vendor/dsa/gapps/system.img. In that boot the host moves the image onto the
 # add-on disk and has dsa-channeld delete it from /data, so the next boot mounts it from the
@@ -40,7 +40,7 @@
 #
 # init runs the actions of one trigger in the order this file gives them, so the image is
 # mounted, from wherever it is, before it is laid over.
-on post-fs-data && property:ro.boot.dsa.gapps=on && property:ro.boot.dsa.gapps_image=disk
+on post-fs-data && property:ro.boot.dsa.gapps=* && property:ro.boot.dsa.gapps_image=disk
     mkdir /mnt/dsa-gapps 0755 root root
     mount erofs /mnt/dsa-addons/gapps.img /mnt/dsa-gapps ro nodev nosuid directio,fscontext=u:object_r:dsa_gapps_fs:s0,context=u:object_r:system_file:s0
 
@@ -48,15 +48,15 @@ on post-fs-data && property:ro.boot.dsa.gapps=on && property:ro.boot.dsa.gapps_i
 # partition table also names the image's own bytes on it (dsa_gapps). erofs mounts that
 # partition as a block device with dax=always, so it maps each file of the image from the host
 # and keeps no page cache of it; mounted from the file, its pages would be cached as before.
-on post-fs-data && property:ro.boot.dsa.gapps=on && property:ro.boot.dsa.gapps_image=dax
+on post-fs-data && property:ro.boot.dsa.gapps=* && property:ro.boot.dsa.gapps_image=dax
     mkdir /mnt/dsa-gapps 0755 root root
     mount erofs /dev/block/by-name/dsa_gapps /mnt/dsa-gapps ro nodev nosuid dax=always,fscontext=u:object_r:dsa_gapps_fs:s0,context=u:object_r:system_file:s0
 
-on post-fs-data && property:ro.boot.dsa.gapps=on && property:ro.boot.dsa.gapps_image=data
+on post-fs-data && property:ro.boot.dsa.gapps=* && property:ro.boot.dsa.gapps_image=data
     mkdir /mnt/dsa-gapps 0755 root root
     mount erofs /data/vendor/dsa/gapps/system.img /mnt/dsa-gapps ro nodev nosuid directio,fscontext=u:object_r:dsa_gapps_fs:s0,context=u:object_r:system_file:s0
 
-on post-fs-data && property:ro.boot.dsa.gapps=on
+on post-fs-data && property:ro.boot.dsa.gapps=*
     mount overlay overlay /product/app ro nodev lowerdir=/mnt/dsa-gapps/product/app:/product/app
     mount overlay overlay /product/priv-app ro nodev lowerdir=/mnt/dsa-gapps/product/priv-app:/product/priv-app
     mount overlay overlay /product/framework ro nodev lowerdir=/mnt/dsa-gapps/product/framework:/product/framework
@@ -98,14 +98,14 @@ service dsa_gapps_compile /system/bin/sh /system/etc/dsa/gapps-compile.sh
     oneshot
     disabled
 
-on post-fs-data && property:ro.boot.dsa.gapps=on
+on post-fs-data && property:ro.boot.dsa.gapps=*
     setprop vendor.dsa.gapps.appimageformat ${dalvik.vm.appimageformat}
 
-on property:sys.boot_completed=1 && property:ro.boot.dsa.gapps=on
+on property:sys.boot_completed=1 && property:ro.boot.dsa.gapps=*
     setprop dalvik.vm.appimageformat ""
     start dsa_gapps_compile
 
-on property:vendor.dsa.gapps.compile=* && property:ro.boot.dsa.gapps=on
+on property:vendor.dsa.gapps.compile=* && property:ro.boot.dsa.gapps=*
     setprop dalvik.vm.appimageformat ""
     start dsa_gapps_compile
 

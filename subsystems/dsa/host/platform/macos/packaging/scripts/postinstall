@@ -10,6 +10,10 @@
 # agents an earlier version left in ~/Library/LaunchAgents, and writes legacy agents again only
 # if the registration fails. A failure here leaves the installation as it is.
 #
+# A first installation then opens DSA.app, its settings, for that user. An update (which preinstall
+# noted) does not, and neither does an installation from the command line, which the installer
+# marks with COMMAND_LINE_INSTALL.
+#
 # $2 is where the package was installed (/Applications).
 
 app="${2:-/Applications}/DSA.app"
@@ -23,4 +27,7 @@ esac
 uid="$(id -u "$user" 2>/dev/null)" || exit 0
 
 /bin/launchctl asuser "$uid" /usr/bin/sudo -u "$user" "$hostd" install-agent || true
+if [ -z "$COMMAND_LINE_INSTALL" ] && [ ! -e "$INSTALLER_TEMP/dsa-was-installed" ]; then
+    /bin/launchctl asuser "$uid" /usr/bin/sudo -u "$user" /usr/bin/open "$app" || true
+fi
 exit 0

@@ -16,6 +16,7 @@ obj-$(CONFIG_HOSTED_LOCK_WAIT) += queue.o
 endif
 obj-$(CONFIG_HOSTED_ARM64) += code_arm64.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += aside_test.o away_test.o folio_test.o lists_test.o records_test.o report_test.o
+obj-$(CONFIG_HOSTED_TEST_SHORTAGE) += shortage_look.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += refused_test.o small_test.o stacks_test.o shortage_test.o table_test.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += end_test.o leave_test.o move_test.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += own_test.o iter_test.o entered_test.o

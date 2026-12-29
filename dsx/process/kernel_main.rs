@@ -631,7 +631,8 @@ fn inside(
         .iter()
         .map(|folder| container.dismiss(folder))
         .collect();
-    let removed = Container::remove(name);
+    // Another kernel may run in the same container.
+    let removed = container.leave(name);
     let ended = ended?;
     // The kernel's process says why it ends itself, and nothing when the host ends it.
     if let Some(why) = crate::ended::by_the_host(ended) {
@@ -906,7 +907,7 @@ fn take_orders(guests: &'static crate::guests::Guests) {
         match Order::parse(&line) {
             Some(Order::Rest) => dsx_kernel::start::ask_freeze(true),
             Some(Order::GoOn) => dsx_kernel::start::ask_freeze(false),
-            Some(Order::LetGo) => guests.rest(dsx_kernel::start::ask_let_go),
+            Some(Order::LetGo(quiet)) => guests.rest(quiet, dsx_kernel::start::ask_let_go),
             Some(Order::Work(speed)) => guests.work(speed),
             Some(Order::Opens(name)) => guests.opens(name.as_deref()),
             Some(Order::PowerOff) => dsx_kernel::start::ask_power_off(),

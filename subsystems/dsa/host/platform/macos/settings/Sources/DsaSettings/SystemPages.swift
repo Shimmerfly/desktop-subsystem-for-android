@@ -19,6 +19,7 @@ func pressStart(_ vm: GeneralViewModel) {
 struct GeneralPage: View {
     @ObservedObject var vm: GeneralViewModel
     @ObservedObject var settings: SettingsViewModel
+    let guide: SetupGuide
     let status: StatusFollower
 
     var body: some View {
@@ -63,6 +64,13 @@ struct GeneralPage: View {
                 }
                 LinkRow(title: T("ServiceLogsCard.Header"), detail: T("ServiceLogsCard.Description")) {
                     Shell.open(folder: Shell.serviceLogFolder(settings.logDir))
+                }
+                LinkRow(title: T("Guide_Again"), detail: T("Guide_Again_Description")) {
+                    Task {
+                        if let problem = await guide.open() {
+                            Shell.tell(T("FirstSetup_Title"), problem)
+                        }
+                    }
                 }
                 LinkRow(title: T("RefreshCard.Header"), detail: T("RefreshCard.Description")) {
                     Task { await vm.refresh() }

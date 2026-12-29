@@ -79,13 +79,16 @@ impl ArmTranslationStatus {
     }
 }
 
-/// Where Google Play stands for a user.
+/// Where Google Play, or microG in its place, stands for a user. [`GappsStatus::of`] says where one
+/// of the two does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GappsStatus {
     /// The build the user installed, if any.
     pub package: Option<GappsPackage>,
     /// What the user's running Android says; `None` when it is not running.
     pub guest: Option<GuestGapps>,
+    /// What the image laid over the running Android holds, while one is.
+    pub active: Option<gapps::Kind>,
     /// What is installed applies only once Android starts again.
     pub restart_needed: bool,
     /// The installed package's image was made by an older DSA or is lost, so Android starts
@@ -100,6 +103,38 @@ pub struct GappsStatus {
 }
 
 impl GappsStatus {
+    /// Where `kind` alone stands: the other one, chosen or running, is none of its own.
+    pub fn of(&self, kind: gapps::Kind) -> GappsStatus {
+        let package = self
+            .package
+            .clone()
+            .filter(|package| package.kind() == kind);
+        let active = self.active.filter(|active| *active == kind);
+        let chosen = package.is_some();
+        GappsStatus {
+            guest: self.guest.clone().map(|guest| GuestGapps {
+                installed: guest.installed && chosen,
+                active: guest.active && active.is_some(),
+                ..guest
+            }),
+            restart_needed: self.restart_needed && (chosen || active.is_some()),
+            reinstall_needed: self.reinstall_needed && chosen,
+            services_update_needed: self.services_update_needed && chosen,
+            package,
+            active,
+        }
+    }
+
+    /// Where microG stands as a part of the system.
+    pub fn microg(&self) -> crate::alt_stores::MicrogSystem {
+        let status = self.of(gapps::Kind::Microg);
+        crate::alt_stores::MicrogSystem {
+            chosen: status.package.map(|package| package.version),
+            active: status.active.is_some(),
+            restart_needed: status.restart_needed,
+        }
+    }
+
     pub(crate) fn to_wire(&self) -> types::Gapps {
         let guest = self.guest.clone().unwrap_or_default();
         types::Gapps {
@@ -137,11 +172,18 @@ impl GappsStatus {
             abilist: guest.abilist,
             device_id: guest.device_id,
             restart_needed: self.restart_needed,
+            active_kind: self
+                .active
+                .map_or(types::GappsKind::Unspecified, kind_to_wire)
+                as i32,
         }
     }
 
     pub(crate) fn from_wire(status: types::Gapps) -> GappsStatus {
         GappsStatus {
+            active: status
+                .guest_active
+                .then(|| kind_from_wire(status.active_kind)),
             package: status.package.map(|package| GappsPackage {
                 variant: package.variant,
                 version: package.version,
@@ -161,6 +203,8 @@ impl GappsStatus {
                     md5: services.md5,
                     services_version: services.services_version,
                 }),
+                // The service's own, which no client needs.
+                permissions: String::new(),
             }),
             guest: status.guest_known.then_some(GuestGapps {
                 installed: status.guest_installed,
@@ -175,6 +219,21 @@ impl GappsStatus {
             reinstall_needed: status.reinstall_needed,
             services_update_needed: status.services_update_needed,
         }
+    }
+}
+
+pub(crate) fn kind_to_wire(kind: gapps::Kind) -> types::GappsKind {
+    match kind {
+        gapps::Kind::GooglePlay => types::GappsKind::GooglePlay,
+        gapps::Kind::Microg => types::GappsKind::Microg,
+    }
+}
+
+/// What a request or an answer names; Google Play when it names none.
+pub(crate) fn kind_from_wire(kind: i32) -> gapps::Kind {
+    match types::GappsKind::try_from(kind) {
+        Ok(types::GappsKind::Microg) => gapps::Kind::Microg,
+        _ => gapps::Kind::GooglePlay,
     }
 }
 

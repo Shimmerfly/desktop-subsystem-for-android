@@ -7,6 +7,7 @@
 use std::time::{Duration, Instant};
 
 use dsa_protocol::auth::BootSecret;
+use dsx_process::orders::Quiet;
 
 use crate::session::{GuestExit, GuestLauncher, GuestStall, PrerequisiteChange};
 
@@ -103,7 +104,9 @@ pub trait TestGuest: Send + 'static {
         let _ = changed;
     }
 
-    fn let_go_of_unused(&mut self) {}
+    fn let_go_of_unused(&mut self, quiet: Quiet) {
+        let _ = quiet;
+    }
 
     fn starts_again(&mut self, _was_up: bool) -> bool {
         false
@@ -209,8 +212,8 @@ impl<T: TestGuest> GuestLauncher for T {
         TestGuest::watch_disk_volume(self, changed)
     }
 
-    fn let_go_of_unused(&mut self) {
-        TestGuest::let_go_of_unused(self)
+    fn let_go_of_unused(&mut self, quiet: Quiet) {
+        TestGuest::let_go_of_unused(self, quiet)
     }
 
     fn app_opens(&mut self, package: &str) {

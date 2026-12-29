@@ -130,6 +130,10 @@ public sealed record SettingsInfo(
     NetworkInfo? Network = null,
     bool Cellular = true)
 {
+    /// <summary>Whether the first setup is to be shown by itself now: after a new installation, until
+    /// the user finished it or put it off.</summary>
+    public bool FirstSetupDue { get; init; }
+
     /// <summary>The allowlist's entries, each "&lt;sha256&gt;" or "&lt;sha256&gt; &lt;package&gt;";
     /// none from a service that does not report it.</summary>
     public IReadOnlyList<string> Allowlist => InstallAllowlist ?? Array.Empty<string>();
