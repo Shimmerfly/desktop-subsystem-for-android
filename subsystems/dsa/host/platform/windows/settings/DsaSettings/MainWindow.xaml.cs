@@ -76,8 +76,24 @@ public partial class MainWindow : FluentWindow
             Navigation.Navigate(StartPage());
             MakePaneScroll();
             NameTitleBarButtons();
+            App.Settings.PropertyChanged += OfferFirstSetup;
             _ = App.Settings.LoadAsync();
         };
+    }
+
+    /// <summary>Shows the first setup once by itself, after a new installation: as soon as the
+    /// settings were read, while the rest of the pages is still being asked for.</summary>
+    private async void OfferFirstSetup(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (!App.Settings.Loaded)
+        {
+            return;
+        }
+        App.Settings.PropertyChanged -= OfferFirstSetup;
+        if (App.Settings.FirstSetupDue)
+        {
+            await GuideWindow.OpenAsync(this);
+        }
     }
 
     private double _pageSide;
