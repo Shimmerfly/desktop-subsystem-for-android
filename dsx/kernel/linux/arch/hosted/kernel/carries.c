@@ -186,11 +186,15 @@ bool hosted_idles_inside(void)
 	/* It returns here as the thread is woken, or in the kernel's process for anything else. */
 	hosted_direct_waits(door->words);
 	barrier();
-	/* The host may not have had the door to read it. What the thread leaves for next is no wait. */
-	WRITE_ONCE(door->clock, 0);
-	/* Whoever took mappings away since then did not wait for this thread. */
-	if (hosted_is_inside())
+	/*
+	 * Only here is the task sure to be there still. Whoever took mappings away since then did not wait for this
+	 * thread, and the host may not have had the door to read the word above: what the thread leaves for next is
+	 * no wait. In the kernel's process hosted_carried_own() saw to that.
+	 */
+	if (hosted_is_inside()) {
+		WRITE_ONCE(door->clock, 0);
 		hosted_shown_visit();
+	}
 over:
 	/* The interrupts are taken as the idle task turns them on, which reads the word after this. */
 	xchg(sleeps, 0);
@@ -241,6 +245,7 @@ bool hosted_carried_own(unsigned long ip, unsigned long sp)
 	WRITE_ONCE(end[-HOSTED_STACK_IRQS_ON], 0);
 
 	/* The task is as one that left in the middle of its call: it slept there. */
+	WRITE_ONCE(door->clock, 0);
 	hosted_door_rest(thread, door->words);
 	thread->whole = true;
 	thread->changed = true;
