@@ -46,7 +46,7 @@ class SecureDisplayPatchTests(unittest.TestCase):
                         present.index("Slot& slot = display.slots[index];"))
 
     def test_fr45_the_fetch_applies_0063_after_0062(self):
-        self.assertIn(" 0061 0062 0063;", read(RENDERER / "fetch.sh"))
+        self.assertIn(" 0061 0062 0063", read(RENDERER / "fetch.sh"))
         fetch = read(RENDERER / "fetch.ps1")
         self.assertLess(fetch.index('"0062-*.patch"'), fetch.index('"0063-*.patch"'))
 
