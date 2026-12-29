@@ -87,7 +87,8 @@ enum { READ = 0, WRITE = 1, MREMAP = 25, MMAP = 9, MPROTECT = 10, MUNMAP = 11, G
        PRLIMIT = 302, SETITIMER = 38, NANOSLEEP = 35, MOUNT = 165, UMOUNT = 166, CLOSE = 3,
        GETITIMER = 36, TIMES = 100, TIMER_CREATE = 222, TIMER_SETTIME = 223, TIMER_GETTIME = 224,
        SOCKET = 41, SENDTO = 44, RECVFROM = 45, SENDMSG = 46, GETUID = 102, PPOLL = 271,
-       PREAD = 17, PWRITE = 18, MEMFD = 319, MADVISE = 28, MINCORE = 27 };
+       PREAD = 17, PWRITE = 18, MEMFD = 319, MADVISE = 28, MINCORE = 27,
+       IOCTL = 16, USERFAULTFD = 323 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -257,7 +258,8 @@ enum { READ = 63, WRITE = 64, MREMAP = 216, MMAP = 222, MPROTECT = 226, MUNMAP =
        PRLIMIT = 261, SETITIMER = 103, NANOSLEEP = 101, MOUNT = 40, UMOUNT = 39, CLOSE = 57,
        GETITIMER = 102, TIMES = 153, TIMER_CREATE = 107, TIMER_SETTIME = 110, TIMER_GETTIME = 108,
        SOCKET = 198, SENDTO = 206, RECVFROM = 207, SENDMSG = 211, GETUID = 174, PPOLL = 73,
-       PREAD = 67, PWRITE = 68, MEMFD = 279, MADVISE = 233, MINCORE = 232 };
+       PREAD = 67, PWRITE = 68, MEMFD = 279, MADVISE = 233, MINCORE = 232,
+       IOCTL = 29, USERFAULTFD = 282 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -3181,6 +3183,47 @@ static void time_changes(const char *const *what)
 	unmap(second, CHANGED);
 }
 
+#define UFFD_USER_ONLY 1
+#define UFFDIO_API 0xc018aa3fUL
+#define UFFDIO_REGISTER 0xc020aa00UL
+#define UFFDIO_COPY 0xc028aa03UL
+#define ENOSYS 38
+
+/* Has new pages filled with others of the program's, `at_once` in a call, as a collector of garbage does. */
+static void time_fills(const char *what, word at_once)
+{
+	char *to = map(CHANGED, READ_WRITE), *from_pages = map(CHANGED, READ_WRITE);
+	word begin[3] = { 0xaa, 0, 0 }, range[4] = { (word)to, CHANGED * PAGE, 1, 0 };
+	word round, at, page, from, rounds = change_rounds / 5;
+	long file = call(USERFAULTFD, UFFD_USER_ONLY, 0, 0, 0, 0, 0);
+
+	if (file == -ENOSYS)
+		return;
+	must(file, "userfaultfd");
+	must(call(IOCTL, file, UFFDIO_API, (long)begin, 0, 0, 0), "UFFDIO_API");
+	must(call(IOCTL, file, UFFDIO_REGISTER, (long)range, 0, 0, 0), "UFFDIO_REGISTER");
+	for (round = 0; round < rounds; round++) {
+		for (at = 0; at < CHANGED; at++)
+			*(volatile word *)(from_pages + at * PAGE) = round * CHANGED + at + 1;
+		from = counter();
+		for (at = 0; at < CHANGED; at += at_once) {
+			word copy[5] = { (word)(to + at * PAGE), (word)(from_pages + at * PAGE),
+					 at_once * PAGE, 0, 0 };
+
+			must(call(IOCTL, file, UFFDIO_COPY, (long)copy, 0, 0, 0), "UFFDIO_COPY");
+			for (page = at; page < at + at_once; page++)
+				if (*(volatile word *)(to + page * PAGE) != round * CHANGED + page + 1)
+					must(-1, "a page that was filled has other bytes");
+		}
+		took[round] = (counter() - from) / CHANGED;
+		not_needed(to, CHANGED);
+	}
+	tell(what, rounds, 10000);
+	must(call(CLOSE, file, 0, 0, 0, 0, 0), "close");
+	unmap(to, CHANGED);
+	unmap(from_pages, CHANGED);
+}
+
 static void changes_memory(void)
 {
 	static const char *const alone_is[] = {
@@ -3202,6 +3245,8 @@ static void changes_memory(void)
 	word at, from;
 
 	time_changes(alone_is);
+	time_fills("UFFDIO_COPY of a page, and its touch", 1);
+	time_fills("UFFDIO_COPY of 64 pages, for each page", 64);
 	/* On the same stack each time: the one before is done with it once it only ends. */
 	others_do = says_it_began;
 	for (at = 0; at < change_rounds; at++) {
@@ -3222,6 +3267,7 @@ static void changes_memory(void)
 	while (__atomic_load_n(&begun, __ATOMIC_SEQ_CST) != THREADS - 1)
 		steps(1000);
 	time_changes(beside_is);
+	time_fills("beside 3 that run: UFFDIO_COPY of a page", 1);
 	leave(ANSWER);
 }
 
