@@ -850,7 +850,10 @@ impl Container {
             (handles.into_iter())
                 .filter_map(|(which, it)| it.filter(|it| !it.is_empty()).map(|it| (which, it))),
         );
-        let attributes = Attributes::new(&about)?;
+        let attributes = match kernel {
+            Some(_) => Attributes::of_kernel(&about)?,
+            None => Attributes::new(&about)?,
+        };
         let mut start = STARTUPINFOEXW::default();
         start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;

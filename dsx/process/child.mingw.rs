@@ -482,9 +482,18 @@ impl<'a> Attributes<'a> {
 
     /// Those of a guest process, which is refused what it has no use for ([`limits`]).
     fn of_guest(about: &[(u32, &'a [HANDLE])]) -> Result<Self> {
-        let made = Self::with_room(about, limits::ENTRIES)?;
+        Self::limited(about, &limits::OF_A_GUEST)
+    }
+
+    /// Those of the kernel's process, which is refused what it has no use for.
+    pub(crate) fn of_kernel(about: &[(u32, &'a [HANDLE])]) -> Result<Self> {
+        Self::limited(about, &limits::OF_THE_KERNEL)
+    }
+
+    fn limited(about: &[(u32, &'a [HANDLE])], limits: &[limits::Limit]) -> Result<Self> {
+        let made = Self::with_room(about, limits.len() as u32)?;
         // SAFETY: the list was made with room for these.
-        unsafe { limits::add(made.at()) }?;
+        unsafe { limits::add(made.at(), limits) }?;
         Ok(made)
     }
 

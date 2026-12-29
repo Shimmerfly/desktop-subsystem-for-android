@@ -408,10 +408,12 @@ mod tests {
     };
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
-        CreateProcessAsUserW, TerminateProcess, CREATE_SUSPENDED, DETACHED_PROCESS,
-        PROCESS_CREATE_PROCESS, PROCESS_DUP_HANDLE, PROCESS_INFORMATION,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, STARTUPINFOW, THREAD_QUERY_INFORMATION,
-        THREAD_SET_INFORMATION, THREAD_SUSPEND_RESUME,
+        CreateProcessAsUserW, GetProcessMitigationPolicy, ProcessChildProcessPolicy,
+        ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy,
+        TerminateProcess, CREATE_SUSPENDED, DETACHED_PROCESS, PROCESS_CREATE_PROCESS,
+        PROCESS_DUP_HANDLE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_VM_READ, STARTUPINFOW, THREAD_QUERY_INFORMATION, THREAD_SET_INFORMATION,
+        THREAD_SUSPEND_RESUME,
     };
 
     /// A program of the system's that reads its input to the end.
@@ -597,6 +599,34 @@ mod tests {
         ];
         assert_eq!(made.may(started.handle(), rights), [[true, false]; 3]);
         let _ = kept.write_all(b"a\r\n");
+        drop((input, kept));
+        assert_eq!(started.wait().unwrap(), 0);
+    }
+
+    #[test]
+    fn x_fr2_the_kernels_process_is_refused_from_its_start_what_it_has_no_use_for() {
+        let made = Made::new("limits");
+        let (input, kept) = crate::child::pipe().unwrap();
+        let input = std::fs::File::from(input);
+        let nowhere = std::fs::File::options().write(true).open("NUL").unwrap();
+        let started = made
+            .1
+            .start(&reader(), &[], Some((&input, &nowhere)))
+            .unwrap();
+        let policy = |which| {
+            let mut word = 0u32;
+            // SAFETY: each policy asked for is one word of flags, and the process is open.
+            let told = unsafe {
+                GetProcessMitigationPolicy(started.handle(), which, (&raw mut word).cast(), 4)
+            };
+            assert_ne!(told, 0, "{which}: {}", Error::last_os_error());
+            word
+        };
+        assert_eq!(policy(ProcessExtensionPointDisablePolicy) & 1, 1);
+        assert_eq!(policy(ProcessImageLoadPolicy) & 3, 3);
+        // What it needs: it starts the guest processes and makes code of the guest's filters.
+        assert_eq!(policy(ProcessChildProcessPolicy) & 1, 0);
+        assert_eq!(policy(ProcessDynamicCodePolicy) & 1, 0);
         drop((input, kept));
         assert_eq!(started.wait().unwrap(), 0);
     }
