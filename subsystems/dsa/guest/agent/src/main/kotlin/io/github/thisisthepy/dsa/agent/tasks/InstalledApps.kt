@@ -94,6 +94,17 @@ class AppList(
             .associate { it.packageName to unlistedIcon(it.packageName) }
 }
 
+/**
+ * Whether the list of installed apps may be another once [components] of the app [packageName]
+ * were turned on or off, as Android's broadcast names them: when the app itself was, which goes by
+ * the package's name, or an activity ([isActivity]). Libraries turn receivers and services of their
+ * apps on and off as those start, and the list says nothing of them. True when it is not said what.
+ */
+fun changesAppList(packageName: String?, components: List<String>?, isActivity: (String) -> Boolean): Boolean {
+    if (packageName.isNullOrEmpty() || components.isNullOrEmpty()) return true
+    return components.any { it == packageName || isActivity(it) }
+}
+
 /** The installed apps a launcher lists, and word of every change to them. */
 interface LauncherApps {
     /** The apps installed now, or null when they cannot be read, so nothing is reported. */

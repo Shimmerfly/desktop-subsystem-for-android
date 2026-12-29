@@ -111,6 +111,22 @@ class ChannelClient(
     }
 
     /**
+     * Sends a frame from any thread, for one that the daemon takes long over: it answers a
+     * report of the memory only once it has read the mappings of the largest processes, which took
+     * 0.6 to 1.1 s. False as [send] says. A daemon that died is heard of by the scheduler's thread.
+     */
+    fun sendAside(frame: ByteArray): Boolean {
+        val current = endpoint ?: return false
+        return try {
+            current.send(frame)
+            true
+        } catch (e: Exception) {
+            log.warn("the control daemon did not take a frame", e)
+            false
+        }
+    }
+
+    /**
      * Gives the daemon's key map touchscreen one contact; false when there is no connection.
      * Throws when the daemon did not take it, which the caller says once. Called on the input
      * thread: a daemon that died is heard of by the scheduler's thread, as for [send].

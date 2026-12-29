@@ -21,6 +21,13 @@ fun interface AppInfoSource {
     /** The details of [packageName], or null when the package is not installed. */
     fun appInfo(packageName: String): AppDetails?
 
+    /**
+     * The details of [packageName] where they are there without drawing anything, for a caller
+     * that others wait behind; null when they have to be read with [appInfo], as always from a
+     * source that keeps none.
+     */
+    fun atHand(packageName: String): AppDetails? = null
+
     companion object {
         /** Knows no app, so no app's details are sent. */
         val NONE = AppInfoSource { null }

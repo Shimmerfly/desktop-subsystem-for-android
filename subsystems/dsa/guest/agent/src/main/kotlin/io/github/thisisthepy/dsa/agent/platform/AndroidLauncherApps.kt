@@ -1,6 +1,7 @@
 package io.github.thisisthepy.dsa.agent.platform
 
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -12,9 +13,11 @@ import android.os.UserManager
 import android.os.storage.StorageManager
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.agent.tasks.AppList
+import io.github.thisisthepy.dsa.agent.tasks.KeptDrawings
 import io.github.thisisthepy.dsa.agent.tasks.LauncherApp
 import io.github.thisisthepy.dsa.agent.tasks.LauncherApps
 import io.github.thisisthepy.dsa.agent.tasks.UnlistedApp
+import io.github.thisisthepy.dsa.agent.tasks.changesAppList
 
 /**
  * The installed apps a launcher lists: those with an activity in the launcher category, from
@@ -25,10 +28,15 @@ import io.github.thisisthepy.dsa.agent.tasks.UnlistedApp
  *
  * The package manager's broadcasts say when a package is added, replaced, changed (an
  * activity turned on or off) or removed; a change of language renames apps, so it counts too.
+ *
+ * Each icon is drawn once and kept in [kept]: the whole list is read each time any app changes.
+ * [forget] is told of the apps that are installed whenever that could be read whole.
  */
 class AndroidLauncherApps(
     private val context: Context,
     private val log: Log,
+    private val kept: KeptDrawings,
+    private val forget: (installed: Set<String>) -> Unit,
 ) : LauncherApps {
     override fun list(): AppList {
         val pm = context.packageManager
@@ -42,17 +50,27 @@ class AndroidLauncherApps(
             val packageName = activity.activityInfo?.packageName ?: continue
             if (packageName in apps) continue
             val label = activity.loadLabel(pm).toString().ifEmpty { packageName }
-            val icon = try {
+            val icon = drawnOnce(pm, packageName, "${activity.activityInfo.name} ${activity.iconResource}") {
                 val iconRes = if (activity.resolvePackageName == null) activity.iconResource else 0
                 sharpIconPng(pm, activity.activityInfo.applicationInfo, iconRes) { activity.loadIcon(pm) }
-            } catch (e: Exception) {
-                log.warn("could not draw the icon of $packageName", e)
-                ByteArray(0)
             }
             apps[packageName] = details(pm, packageName, label, icon)
         }
-        return AppList(apps.values.toList(), unlisted(pm, apps.keys), complete) { icon(pm, it) }
+        val unlisted = unlisted(pm, apps.keys)
+        if (complete) forget(apps.keys + unlisted.map { it.packageName })
+        return AppList(apps.values.toList(), unlisted, complete) { icon(pm, it) }
     }
+
+    /** The icon [draw] makes of [what] of the app, or the one it made before; empty when it cannot. */
+    private fun drawnOnce(pm: PackageManager, packageName: String, what: String, draw: () -> ByteArray): ByteArray =
+        try {
+            val info = pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(ALL))
+            val stamp = drawingStamp(context, info, what)
+            kept.read(packageName, stamp) ?: draw().also { kept.keep(packageName, stamp, it) }
+        } catch (e: Exception) {
+            log.warn("could not draw the icon of $packageName", e)
+            ByteArray(0)
+        }
 
     /**
      * The installed apps that are not among [listed], those the user turned off too: they are
@@ -84,8 +102,13 @@ class AndroidLauncherApps(
     private fun icon(pm: PackageManager, packageName: String): ByteArray =
         try {
             val application = pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(ALL))
-            if (application.icon == 0) ByteArray(0)
-            else sharpIconPng(pm, application, application.icon) { application.loadIcon(pm) }
+            if (application.icon == 0) {
+                ByteArray(0)
+            } else {
+                drawnOnce(pm, packageName, "${application.icon}") {
+                    sharpIconPng(pm, application, application.icon) { application.loadIcon(pm) }
+                }
+            }
         } catch (e: Exception) {
             log.warn("could not draw the icon of $packageName", e)
             ByteArray(0)
@@ -160,7 +183,9 @@ class AndroidLauncherApps(
 
     override fun listen(onChange: () -> Unit) {
         val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) = onChange()
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != Intent.ACTION_PACKAGE_CHANGED || changesList(context.packageManager, intent)) onChange()
+            }
         }
         val packages = IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -178,6 +203,20 @@ class AndroidLauncherApps(
         // Only the system sends these, so no other app can make the agent read the list.
         context.registerReceiver(receiver, packages, Context.RECEIVER_NOT_EXPORTED)
         context.registerReceiver(receiver, system, Context.RECEIVER_NOT_EXPORTED)
+    }
+
+    /** Whether the list may say something else after what [changed] tells was turned on or off. */
+    private fun changesList(pm: PackageManager, changed: Intent): Boolean {
+        val packageName = changed.data?.schemeSpecificPart
+        val components = changed.getStringArrayExtra(Intent.EXTRA_CHANGED_COMPONENT_NAME_LIST)
+        return changesAppList(packageName, components?.asList()) { name ->
+            try {
+                pm.getActivityInfo(ComponentName(packageName.orEmpty(), name), PackageManager.ComponentInfoFlags.of(ALL))
+                true
+            } catch (e: PackageManager.NameNotFoundException) {
+                false
+            }
+        }
     }
 
     private companion object {

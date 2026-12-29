@@ -88,6 +88,7 @@ import io.github.thisisthepy.dsa.agent.settings.SystemSettingsPort
 import io.github.thisisthepy.dsa.agent.settings.SystemSettingsSync
 import io.github.thisisthepy.dsa.agent.storage.AppData
 import io.github.thisisthepy.dsa.agent.storage.DataCheck
+import io.github.thisisthepy.dsa.agent.tasks.AppDetails
 import io.github.thisisthepy.dsa.agent.tasks.AppInfoSource
 import io.github.thisisthepy.dsa.agent.tasks.AppList
 import io.github.thisisthepy.dsa.agent.tasks.BackStacks
@@ -289,6 +290,11 @@ class Agent(
      * The fakes' default runs the read at once.
      */
     private val reads: (() -> Unit) -> Unit = { work -> work() },
+    /**
+     * Runs the reading of an app's name and icon off the scheduler's thread, apart from [reads]:
+     * the app's window waits for it, and those can take seconds. The fakes' default runs it at once.
+     */
+    private val appInfoReads: (() -> Unit) -> Unit = { work -> work() },
     /** Android's side of the install verifier, which the host's install policy is applied through. */
     installPolicy: io.github.thisisthepy.dsa.agent.install.InstallPolicyPort =
         io.github.thisisthepy.dsa.agent.install.InstallPolicyPort.NONE,
@@ -313,7 +319,7 @@ class Agent(
         intercept = ::interceptFrame,
         onLost = ::onLost,
     )
-    private val reporter = TaskReporter(ownPackage, apps) { frame -> channel.send(frame) }
+    private val reporter = TaskReporter(ownPackage, apps, aside = ::readAppInfo) { frame -> channel.send(frame) }
     private val requests = HostRequests(
         ownPackage,
         actions,
@@ -513,7 +519,7 @@ class Agent(
             scheduler,
             log,
             isConnected = { channel.connected },
-            send = { frame -> channel.send(frame) },
+            send = { frame -> channel.sendAside(frame) },
             background = reads,
         )
     }
@@ -1091,6 +1097,23 @@ class Agent(
             false
         }
         if (!started) appsReading = false
+    }
+
+    /**
+     * Has [read] give an app's name and icon off the scheduler's thread, and [then] take them on
+     * it: drawing an icon took up to 2.5 s, with a new window's title bar and size and every
+     * request of the host's waiting behind it.
+     */
+    private fun readAppInfo(read: () -> AppDetails?, then: (AppDetails?) -> Unit) {
+        try {
+            appInfoReads {
+                val details = read()
+                scheduler.post { then(details) }
+            }
+        } catch (e: Exception) {
+            log.warn("could not start reading an app's name and icon", e)
+            then(read())
+        }
     }
 
     /** What [refreshApps] reads. */

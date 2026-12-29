@@ -6,6 +6,7 @@ import android.os.Process
 import io.github.thisisthepy.dsa.agent.Agent
 import io.github.thisisthepy.dsa.agent.OnFirstUse
 import io.github.thisisthepy.dsa.agent.R
+import io.github.thisisthepy.dsa.agent.tasks.KeptDrawings
 import io.github.thisisthepy.dsa.agent.tasks.TaskTokens
 import io.github.thisisthepy.dsa.agent.trace.FrameStatsTrace
 import io.github.thisisthepy.dsa.agent.trace.InputTrace
@@ -57,6 +58,24 @@ class AgentApplication : Application() {
             java.util.concurrent.TimeUnit.SECONDS,
             java.util.concurrent.LinkedBlockingQueue(),
         ) { work -> Thread(work, "dsa-agent-reads") }
+        // The name and icon an app's window waits for are read on another, so they wait behind none
+        // of those. It ends the same way.
+        val appInfoReads = java.util.concurrent.ThreadPoolExecutor(
+            0,
+            1,
+            SLOW_READS_IDLE_SECONDS,
+            java.util.concurrent.TimeUnit.SECONDS,
+            java.util.concurrent.LinkedBlockingQueue(),
+        ) { work ->
+            Thread({
+                Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+                work.run()
+            }, "dsa-app-info")
+        }
+        // The icons as the windows have them, and as the list of installed apps has them.
+        val drawings = java.io.File(cacheDir, "app-drawings")
+        val windowDrawings = KeptDrawings(java.io.File(drawings, "windows"), log)
+        val listDrawings = KeptDrawings(java.io.File(drawings, "list"), log)
         val dragCatcher = AndroidDragCatcher(this, log)
         val installer = AndroidPackageInstaller(this, log)
         val uninstaller = AndroidPackageUninstaller(this, log)
@@ -71,7 +90,7 @@ class AgentApplication : Application() {
             pointerCaptureWindows = AndroidPointerCapture(this, log),
             scheduler = HandlerScheduler(thread.looper),
             log = log,
-            apps = AndroidAppInfoSource(this, log),
+            apps = AndroidAppInfoSource(this, log, windowDrawings),
             editor = { HostInputMethod.connection },
             editorFocused = { HostInputMethod.editorFocused },
             gestureExclusion = AndroidGestureExclusion(log),
@@ -85,7 +104,10 @@ class AgentApplication : Application() {
             trace = io.github.thisisthepy.dsa.agent.trace.ResizeTrace(log, detailed = {
                 android.util.Log.isLoggable("DsaResizeTrace", android.util.Log.DEBUG)
             }),
-            launcherApps = AndroidLauncherApps(this, log),
+            launcherApps = AndroidLauncherApps(this, log, listDrawings) { installed ->
+                windowDrawings.only(installed)
+                listDrawings.only(installed)
+            },
             shortcuts = AndroidShortcuts(this, log),
             memory = AndroidMemorySource(this),
             inputScheduler = HandlerScheduler(input.looper),
@@ -166,6 +188,7 @@ class AgentApplication : Application() {
             // which ends after a short idle time: each read took most of a second, and the
             // agent's thread answers the host's sizes and requests meanwhile.
             reads = { work -> slowReads.execute(work) },
+            appInfoReads = { work -> appInfoReads.execute(work) },
         )
         AgentApplication.agent = agent
         HostInputMethod.onCursor = { rect -> agent.cursorMoved(rect.left, rect.top, rect.right, rect.bottom) }

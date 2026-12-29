@@ -210,6 +210,31 @@ Hugepagesize:       2048 kB
     }
 
     @Test
+    fun fr4_sending_the_guest_memory_does_not_hold_the_agents_thread() {
+        // The control daemon reads the largest processes' mappings before it answers: the agent's
+        // thread was held 0.6 to 1.1 s by that, with a new window's title bar and size behind it.
+        val reads = mutableListOf<() -> Unit>()
+        locator.up = daemon
+        Agent(
+            AGENT, FakeTasks(), FakeActions(), locator, FakeWindowing(), FakeInjector(), scheduler, log,
+            memory = memory,
+            reads = { work -> reads += work },
+        ).start()
+        scheduler.runDue()
+        reads.removeAt(0)()
+        scheduler.runDue()
+        daemon.deliver(Envelope.newBuilder().setRequestGuestMemory(RequestGuestMemory.getDefaultInstance()).build().toByteArray())
+        scheduler.runDue()
+        assertTrue(memoryReports().isEmpty())
+
+        // Sent where it was read, with nothing of the agent's thread run since.
+        reads.removeAt(0)()
+        assertEquals(1, memoryReports().size)
+        scheduler.runDue()
+        assertEquals(1, memoryReports().size)
+    }
+
+    @Test
     fun nfr3_the_agent_reports_memory_once_after_connecting_and_then_only_on_a_change() {
         started()
         assertEquals(0, memoryReports().size)
