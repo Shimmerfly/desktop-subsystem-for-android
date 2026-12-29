@@ -1480,6 +1480,21 @@ on early-init
             self.assertEqual(len(found), 1, found)
             self.assertIn("keeps the guest from suspending", found[0])
 
+    def test_fr44_the_work_behind_an_app_has_less_of_the_processors_than_the_app(self):
+        # Every group of Android's has all processors, so its share is what tells it from the others.
+        rc = (Path(__file__).parent / "dsa-processors.rc").read_text()
+        commands = [line for line in rc.splitlines() if line.strip() and not line.startswith("#")]
+        self.assertEqual(commands[0], "on init")
+        shares = dict(re.fullmatch(r"    write /dev/cpuctl/([a-z-]+)/cpu\.shares (\d+)", line).groups()
+                      for line in commands[1:])
+        self.assertEqual(shares, {"background": "52"})
+        # The kernel takes 2 at the least, and the others have 1024. It goes on however busy the rest is.
+        self.assertTrue(2 < int(shares["background"]) < 1024)
+        self.assertEqual(make_image.PROCESSORS_RC, "SYSTEM/etc/init/dsa-processors.rc")
+        self.assertIn("system/etc/init/dsa-processors.rc 0 0 644 capabilities=0x0", make_image.TRACE_FS_CONFIG)
+        hosted = Path(__file__).resolve().parents[4] / "dsx" / "kernel" / "linux" / "arch" / "hosted" / "configs"
+        self.assertIn("CONFIG_FAIR_GROUP_SCHED=y", (hosted / "hosted.config").read_text().splitlines())
+
     def test_fr5_audioserver_never_waits_for_a_parameter_parser_the_image_lacks(self):
         # It waits without end while the property is true, and no app has sound meanwhile.
         self.assertIn(make_image.AUDIO_EXTENSION_PROPERTY, make_image.DROPPED_PROPS)

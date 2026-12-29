@@ -4771,6 +4771,8 @@ POWER_OFF_RC = "SYSTEM/etc/init/dsa-power-off.rc"
 # script, because only init itself may write it.
 STAY_AWAKE_RC = "SYSTEM/etc/init/dsa-stay-awake.rc"
 STAY_AWAKE_COMMAND = "write /sys/power/wake_lock dsa_stay_awake"
+# Gives the work behind the app in front a smaller share of the processors than that app has.
+PROCESSORS_RC = "SYSTEM/etc/init/dsa-processors.rc"
 # Writes the user's adb public key, which the host passes at each boot, into a file of its own
 # before adbd can start. A system script, because only init itself may write /data/misc/adb.
 ADB_RC = "SYSTEM/etc/init/dsa-adb.rc"
@@ -4825,6 +4827,7 @@ TRACE_FS_CONFIG = [
     "system/etc/init/dsa-console.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-power-off.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-stay-awake.rc 0 0 644 capabilities=0x0",
+    "system/etc/init/dsa-processors.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-adb.rc 0 0 644 capabilities=0x0",
     "system/etc/init/dsa-language.rc 0 0 644 capabilities=0x0",
 ]
@@ -9454,6 +9457,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         zout.writestr(CONSOLE_RC, (HERE / "dsa-console.rc").read_bytes())
         zout.writestr(POWER_OFF_RC, (HERE / "dsa-power-off.rc").read_bytes())
         zout.writestr(STAY_AWAKE_RC, (HERE / "dsa-stay-awake.rc").read_bytes())
+        zout.writestr(PROCESSORS_RC, (HERE / "dsa-processors.rc").read_bytes())
         zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())
         zout.writestr(link_entry(ADB_KEYS_LINK), ADB_KEYS_FILE)
         zout.writestr(LANGUAGE_RC, (HERE / "dsa-language.rc").read_bytes())

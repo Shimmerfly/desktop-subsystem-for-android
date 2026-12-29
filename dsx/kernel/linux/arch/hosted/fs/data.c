@@ -920,12 +920,18 @@ int data_commit(struct inode *inode)
 	return data_commit_how(inode, false);
 }
 
-/* ext4's journal has the host's file of the number `ino` on the host's disk. No lock of the file is held. */
+/*
+ * ext4's journal has the host's file of the number `ino` on the host's disk. No lock of the file is held.
+ *
+ * It is opened to be written alone. A host may look through a file that was written since it was last open
+ * before it lets anybody read it, which takes longer than all the rest here, and each file that comes this
+ * way was just written. Whoever syncs, and the journal, wait for one after the other.
+ */
 static int data_ordered(void *of, unsigned long ino)
 {
 	struct data_fs *fs = of;
 	struct hosted_about about;
-	long open = data_open_host(fs, ino, &about, false, HOSTED_READ | HOSTED_WRITE), answer;
+	long open = data_open_host(fs, ino, &about, false, HOSTED_WRITE), answer;
 
 	/* A file that was removed meanwhile, with nothing written. */
 	if (open <= 0)

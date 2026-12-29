@@ -884,9 +884,12 @@ pub trait Spaces: Sync {
 /// What a process is to the user of the guest, as the guest's own manager of its programs says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum State {
-    /// The user notices it: it shows a window, or plays what they hear. Each process begins so.
+    /// The user works with it. Each process begins so.
     #[default]
     Front,
+    /// The user notices it beside the one they work with: it shows another window, or plays what they
+    /// hear, or serves one that does.
+    Noticed,
     /// It works where the user does not notice it.
     Background,
     /// It does nothing, and is kept to start fast.
@@ -903,6 +906,7 @@ impl State {
             0 => State::Front,
             1 => State::Background,
             3 => State::Unseen,
+            4 => State::Noticed,
             _ => State::Cached,
         }
     }
