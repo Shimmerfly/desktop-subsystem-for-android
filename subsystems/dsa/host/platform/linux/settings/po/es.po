@@ -2234,3 +2234,15 @@ msgstr "Cambiado"
 
 msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
 msgstr "Las apps compatibles con PC ofrecen diseños para ratón y teclado, efectos al pasar el puntero y menús con clic derecho."
+
+msgid "Replacement for Google services"
+msgstr "Sustituto de los servicios de Google"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
+msgstr "microG no es una tienda. Muchas aplicaciones usan los servicios de Google para las notificaciones y la ubicación, y microG ocupa su lugar para que funcionen sin Google Play. Algunas aplicaciones no funcionan con él. DSA no lo incluye: lo descarga del sitio oficial de microG."
+
+msgid "Installed. It is used from the next start of Android."
+msgstr "Instalado. Se usará a partir del próximo inicio de Android."
+
+msgid "Removed. It leaves Android at its next start."
+msgstr "Eliminado. Desaparecerá en el próximo inicio de Android."

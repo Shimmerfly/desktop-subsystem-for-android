@@ -2870,6 +2870,18 @@ DSA не поставляет и не передаёт Widevine.</value>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
     <value>Недоступно, пока установлен microG: Google Play использует те же имена пакетов. Сначала удалите microG.</value>
   </data>
+  <data name="Foundation_Header" xml:space="preserve">
+    <value>Замена сервисов Google</value>
+  </data>
+  <data name="Foundation_Description" xml:space="preserve">
+    <value>microG не является магазином. Многим приложениям сервисы Google нужны для уведомлений и определения местоположения. microG заменяет их, и такие приложения работают без Google Play. Некоторые приложения с ним не работают. DSA не содержит microG и загружает его с официального сайта.</value>
+  </data>
+  <data name="AltStore_InstalledPending" xml:space="preserve">
+    <value>Установлено. Начнёт использоваться при следующем запуске Android.</value>
+  </data>
+  <data name="AltStore_RemovedPending" xml:space="preserve">
+    <value>Удалено. Исчезнет при следующем запуске Android.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Игры</value>
   </data>

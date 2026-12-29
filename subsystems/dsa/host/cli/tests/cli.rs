@@ -5950,16 +5950,52 @@ fn fr43_dsa_stores_json_lists_every_store_with_its_state() {
     ));
     let stores = json["stores"].as_array().unwrap();
     let ids: Vec<&str> = stores.iter().map(|s| s["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["onestore", "aurora", "fdroid", "microg"]);
-    assert_eq!(stores[0]["installed"], false);
-    assert_eq!(stores[1]["installed"], true);
-    assert_eq!(stores[1]["version"], "4.8.4");
-    assert_eq!(stores[2]["package"], "org.fdroid.fdroid");
-    assert_eq!(stores[3]["package"], "com.google.android.gms");
-    assert_eq!(stores[3]["homepage"], "https://microg.org/");
+    assert_eq!(ids, alt_stores::ALL.map(|id| id.code()));
+    let one = |id: &str| stores.iter().find(|s| s["id"] == id).unwrap();
+    assert_eq!(one("onestore")["installed"], false);
+    assert_eq!(one("aurora")["installed"], true);
+    assert_eq!(one("aurora")["version"], "4.8.4");
+    assert_eq!(one("fdroid")["package"], "org.fdroid.fdroid");
+    assert_eq!(one("microg")["package"], "com.google.android.gms");
+    assert_eq!(one("microg")["homepage"], "https://microg.org/");
     for store in stores {
         assert!(store["blocked_by"].is_null(), "{store}");
+        assert_eq!(store["restart_needed"], false, "{store}");
     }
+}
+
+#[test]
+fn fr43_dsa_stores_shows_microg_apart_from_the_stores() {
+    use dsa_host_core::alt_stores;
+    let mut rows = dsa_cli::store_rows(&[], true, false, &alt_stores::PlayPackages::default());
+    let json = dsa_cli::stores_json(&rows);
+    let stores = json["stores"].as_array().unwrap();
+    assert_eq!(stores[0]["id"], "microg");
+    assert_eq!(stores[0]["kind"], "foundation");
+    assert!(stores[1..].iter().all(|store| store["kind"] == "store"));
+    // Two headings, with microG alone under the first.
+    let text = dsa_cli::describe_stores(&rows);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[0].starts_with("Replacement for Google services"),
+        "{text}"
+    );
+    assert_eq!(lines[1], "  microG (microg): not installed");
+    assert!(lines[2].starts_with("Alternative stores"), "{text}");
+    // One that waits for Android to start again says so.
+    rows[0].state = alt_stores::State::Installed {
+        version: "1.0".into(),
+    };
+    rows[0].restart_needed = true;
+    assert_eq!(
+        dsa_cli::stores_json(&rows)["stores"][0]["restart_needed"],
+        true
+    );
+    let text = dsa_cli::describe_stores(&rows);
+    assert!(
+        text.contains("microG (microg): installed, 1.0, from the next start of Android"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -5969,13 +6005,13 @@ fn fr43_microg_and_google_play_exclude_each_other() {
     let rows = dsa_cli::store_rows(&[], true, true, &alt_stores::PlayPackages::default());
     let json = dsa_cli::stores_json(&rows);
     let stores = json["stores"].as_array().unwrap();
-    assert_eq!(stores[3]["id"], "microg");
-    assert_eq!(stores[3]["blocked_by"], "google_play");
-    assert!(stores[3]["blocked_reason"]
+    assert_eq!(stores[0]["id"], "microg");
+    assert_eq!(stores[0]["blocked_by"], "google_play");
+    assert!(stores[0]["blocked_reason"]
         .as_str()
         .unwrap()
         .contains("Google Play is installed"));
-    for store in &stores[..3] {
+    for store in &stores[1..] {
         assert!(store["blocked_by"].is_null(), "{store}");
     }
     let text = dsa_cli::describe_stores(&rows);
@@ -6013,7 +6049,7 @@ fn fr45_the_organization_lock_is_shown_before_the_microg_exclusion() {
     let rows = dsa_cli::store_rows(&[], false, true, &alt_stores::PlayPackages::default());
     let json = dsa_cli::stores_json(&rows);
     let stores = json["stores"].as_array().unwrap();
-    assert_eq!(stores.len(), 4);
+    assert_eq!(stores.len(), alt_stores::ALL.len());
     for store in stores {
         assert_eq!(store["blocked_by"], "organization", "{store}");
         assert!(store["blocked_reason"]

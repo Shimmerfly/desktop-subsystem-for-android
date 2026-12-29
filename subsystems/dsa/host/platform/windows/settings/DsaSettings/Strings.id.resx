@@ -2870,6 +2870,18 @@ DSA tidak menyertakan atau meneruskan Widevine.</value>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
     <value>Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Copot microG terlebih dahulu.</value>
   </data>
+  <data name="Foundation_Header" xml:space="preserve">
+    <value>Pengganti layanan Google</value>
+  </data>
+  <data name="Foundation_Description" xml:space="preserve">
+    <value>microG bukan toko. Banyak aplikasi memakai layanan Google untuk notifikasi dan lokasi, dan microG menggantikannya agar aplikasi itu berjalan tanpa Google Play. Sebagian aplikasi tidak berjalan dengannya. DSA tidak menyertakannya dan mengunduhnya dari situs resmi microG.</value>
+  </data>
+  <data name="AltStore_InstalledPending" xml:space="preserve">
+    <value>Terpasang. Dipakai mulai Android dinyalakan berikutnya.</value>
+  </data>
+  <data name="AltStore_RemovedPending" xml:space="preserve">
+    <value>Dihapus. Hilang saat Android dinyalakan berikutnya.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Game</value>
   </data>

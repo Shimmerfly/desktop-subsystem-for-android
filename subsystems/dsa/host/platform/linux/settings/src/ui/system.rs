@@ -1554,7 +1554,9 @@ fn google_play(
     reload
 }
 
-/// The alternative stores item, under Google Play: a row for each store with its plain name
+/// microG and the alternative stores, under Google Play. microG has a group of its own, since it
+/// is no store but stands in for the Google services apps are built on; the stores are in the
+/// next. Each has a row with its plain name
 /// (no logo, as each name is its owner's trademark), where it stands, and Install or Open.
 /// A store is removed from the app list like any other app. Install is off while the
 /// organization's policy forbids the stores and microG (each row shows the lock), and
@@ -1567,6 +1569,11 @@ fn alt_stores(
     reload_gapps: Rc<dyn Fn()>,
     followers: &Followers,
 ) -> Rc<dyn Fn()> {
+    let foundation_group = group(
+        &tr("Replacement for Google services"),
+        Some(&tr("microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it.")),
+    );
+    page.add(&foundation_group);
     let stores_group = group(
         &tr("Alternative stores"),
         Some(&tr("DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there.")),
@@ -1582,7 +1589,11 @@ fn alt_stores(
                 let open = item_button(&tr("Open"), &store.name);
                 open.set_visible(false);
                 row.add_suffix(&open);
-                stores_group.add(&row);
+                if store.foundation {
+                    foundation_group.add(&row);
+                } else {
+                    stores_group.add(&row);
+                }
                 let lock = Lock::new(&row);
                 (row, install, open, lock)
             })

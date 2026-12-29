@@ -89,7 +89,37 @@ fn fr43_each_row_says_where_its_store_stands() {
             .iter()
             .map(|s| s.id.as_str())
             .collect::<Vec<_>>(),
-        ["onestore", "aurora", "fdroid", "microg"]
+        ["microg", "onestore", "aurora", "fdroid"]
+    );
+}
+
+#[test]
+fn fr43_microg_is_told_apart_from_the_stores() {
+    let of = |json: serde_json::Value| AltStore::read_all(&json);
+    for stores in [
+        AltStore::defaults(),
+        of(json!({"stores": [
+            {"id": "microg", "kind": "foundation"}, {"id": "fdroid", "kind": "store"},
+        ]})),
+    ] {
+        assert!(stores[0].foundation && stores[0].id == "microg");
+        assert!(stores[1..].iter().all(|store| !store.foundation));
+    }
+    // What waits for the next start of Android says so.
+    let waiting = |installed: bool| {
+        of(json!({"stores": [
+            {"id": "microg", "installed": installed, "restart_needed": true},
+        ]}))
+        .remove(0)
+    };
+    assert_eq!(
+        view::alt_store_status(&waiting(true), false, None),
+        "Installed. It is used from the next start of Android."
+    );
+    assert!(!waiting(true).can_open(false));
+    assert_eq!(
+        view::alt_store_status(&waiting(false), false, None),
+        "Removed. It leaves Android at its next start."
     );
 }
 
@@ -156,6 +186,10 @@ fn catalogue(path: &Path) -> BTreeMap<String, String> {
 fn fr43_alternative_store_strings_exist_in_every_language() {
     let texts = [
         "Alternative stores",
+        "Replacement for Google services",
+        "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it.",
+        "Installed. It is used from the next start of Android.",
+        "Removed. It leaves Android at its next start.",
         "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there.",
         "Installed, version {0}",
         "Downloading and installing\u{2026}",

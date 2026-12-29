@@ -2870,6 +2870,18 @@ DSA 不會隨附或轉發 Widevine。</value>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
     <value>已安裝 microG 時無法使用：Google Play 使用相同的套件名稱。請先解除安裝 microG。</value>
   </data>
+  <data name="Foundation_Header" xml:space="preserve">
+    <value>取代 Google 服務的基礎元件</value>
+  </data>
+  <data name="Foundation_Description" xml:space="preserve">
+    <value>microG 不是應用程式商店。許多應用程式依靠 Google 服務來提供通知和位置資訊，microG 可以取代這些服務，讓應用程式在沒有 Google Play 的情況下也能使用。部分應用程式無法搭配使用。DSA 不內附 microG，而是從其官方發布處下載。</value>
+  </data>
+  <data name="AltStore_InstalledPending" xml:space="preserve">
+    <value>已安裝。下次啟動 Android 後生效。</value>
+  </data>
+  <data name="AltStore_RemovedPending" xml:space="preserve">
+    <value>已移除。下次啟動 Android 後消失。</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>遊戲</value>
   </data>

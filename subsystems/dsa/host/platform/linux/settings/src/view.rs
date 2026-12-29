@@ -1275,6 +1275,13 @@ pub fn alt_store_status(store: &AltStore, installing: bool, failure: Option<&Fai
     if store.blocked_by_google_play() {
         return tr("Not available while Google Play is installed: microG takes the same package names. Remove Google Play first.");
     }
+    if store.restart_needed {
+        return if store.installed {
+            tr("Installed. It is used from the next start of Android.")
+        } else {
+            tr("Removed. It leaves Android at its next start.")
+        };
+    }
     match (store.installed, store.version.is_empty()) {
         (true, false) => trf("Installed, version {0}", &[&store.version]),
         (true, true) => tr("Installed"),

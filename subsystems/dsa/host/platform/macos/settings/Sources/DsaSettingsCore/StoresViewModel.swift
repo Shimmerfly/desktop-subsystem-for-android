@@ -13,9 +13,14 @@ public struct AltStoreInfo: Equatable, Sendable {
     /// What stands in the way of installing it: `google_play` for microG while Google Play is
     /// installed, since both take the same package names; empty when nothing does.
     public var blockedBy: String
+    /// It is no store but what apps are built on (microG), and is shown apart.
+    public var isFoundation: Bool
+    /// It was installed or removed since Android started, and applies from the next start, as
+    /// the service says.
+    public var restartNeeded: Bool
 
     public init(id: String, name: String, package: String, homepage: String, installed: Bool, version: String,
-                blockedBy: String = "") {
+                blockedBy: String = "", isFoundation: Bool = false, restartNeeded: Bool = false) {
         self.id = id
         self.name = name
         self.package = package
@@ -23,19 +28,21 @@ public struct AltStoreInfo: Equatable, Sendable {
         self.installed = installed
         self.version = version
         self.blockedBy = blockedBy
+        self.isFoundation = isFoundation
+        self.restartNeeded = restartNeeded
     }
 
     /// The stores, as a service from before `dsa stores` would have listed them, so the item
     /// still shows its buttons when the service cannot say where they stand.
     public static let defaults: [AltStoreInfo] = [
+        AltStoreInfo(id: "microg", name: "microG", package: "com.google.android.gms",
+                     homepage: "https://microg.org/", installed: false, version: "", isFoundation: true),
         AltStoreInfo(id: "onestore", name: "ONE store", package: "com.skt.skaf.A000Z00040",
                      homepage: "https://m.onestore.co.kr/", installed: false, version: ""),
         AltStoreInfo(id: "aurora", name: "Aurora Store", package: "com.aurora.store",
                      homepage: "https://auroraoss.com/", installed: false, version: ""),
         AltStoreInfo(id: "fdroid", name: "F-Droid", package: "org.fdroid.fdroid",
                      homepage: "https://f-droid.org/", installed: false, version: ""),
-        AltStoreInfo(id: "microg", name: "microG", package: "com.google.android.gms",
-                     homepage: "https://microg.org/", installed: false, version: ""),
     ]
 }
 
@@ -50,7 +57,9 @@ public extension DsaService {
             guard !id.isEmpty else { return nil }
             return AltStoreInfo(id: id, name: s.string("name"), package: s.string("package"),
                                 homepage: s.string("homepage"), installed: s.bool("installed"),
-                                version: s.string("version"), blockedBy: s.string("blocked_by"))
+                                version: s.string("version"), blockedBy: s.string("blocked_by"),
+                                isFoundation: s.string("kind") == "foundation",
+                                restartNeeded: s.bool("restart_needed"))
         }
     }
 
@@ -93,6 +102,12 @@ public final class StoresViewModel: ObservableObject {
 
     public var isBusy: Bool { installing != nil }
 
+    /// microG, which is no store: it stands in for the Google services apps are built on, so it
+    /// has a section of its own above the stores.
+    public var foundations: [AltStoreInfo] { stores.filter(\.isFoundation) }
+    /// The stores, in the order the service lists them.
+    public var appStores: [AltStoreInfo] { stores.filter { !$0.isFoundation } }
+
     /// What stands in the way of installing `store`, in the order every host checks: the
     /// organization's policy (`organization`, shown as managed by the organization), then
     /// Google Play for microG (`google_play`); empty when nothing does. The policy (`allowed`)
@@ -108,7 +123,7 @@ public final class StoresViewModel: ObservableObject {
     public func canInstall(_ store: AltStoreInfo, allowed: Bool = true) -> Bool {
         !isBusy && !store.installed && block(store, allowed: allowed).isEmpty
     }
-    public func canOpen(_ store: AltStoreInfo) -> Bool { !isBusy && store.installed }
+    public func canOpen(_ store: AltStoreInfo) -> Bool { !isBusy && store.installed && !store.restartNeeded }
 
     /// One line on where the store stands.
     public func status(_ store: AltStoreInfo, allowed: Bool = true) -> String {
@@ -120,6 +135,9 @@ public final class StoresViewModel: ObservableObject {
         }
         if block(store, allowed: allowed) == "google_play" && !store.installed {
             return text.get("AltStore_BlockedByGooglePlay")
+        }
+        if store.restartNeeded {
+            return text.get(store.installed ? "AltStore_InstalledPending" : "AltStore_RemovedPending")
         }
         if store.installed {
             return store.version.isEmpty ? text.get("AltStore_Installed") : text.format("AltStore_InstalledVersion", store.version)

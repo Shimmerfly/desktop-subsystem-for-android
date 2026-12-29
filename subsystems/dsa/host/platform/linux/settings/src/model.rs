@@ -1436,6 +1436,11 @@ pub struct AltStore {
     /// microG while Google Play is installed, since both take the same package names; empty
     /// when nothing does.
     pub blocked_by: String,
+    /// It is no store but what apps are built on (microG), and is shown apart.
+    pub foundation: bool,
+    /// It was installed or removed since Android started, and applies from the next start, as
+    /// the service says.
+    pub restart_needed: bool,
 }
 
 impl AltStore {
@@ -1443,6 +1448,12 @@ impl AltStore {
     /// still shows its buttons when the service cannot say where they stand.
     pub fn defaults() -> Vec<AltStore> {
         [
+            (
+                "microg",
+                "microG",
+                "com.google.android.gms",
+                "https://microg.org/",
+            ),
             (
                 "onestore",
                 "ONE store",
@@ -1461,12 +1472,6 @@ impl AltStore {
                 "org.fdroid.fdroid",
                 "https://f-droid.org/",
             ),
-            (
-                "microg",
-                "microG",
-                "com.google.android.gms",
-                "https://microg.org/",
-            ),
         ]
         .into_iter()
         .map(|(id, name, package, homepage)| AltStore {
@@ -1477,6 +1482,8 @@ impl AltStore {
             installed: false,
             version: String::new(),
             blocked_by: String::new(),
+            foundation: id == "microg",
+            restart_needed: false,
         })
         .collect()
     }
@@ -1502,6 +1509,11 @@ impl AltStore {
                 installed: s.get("installed").and_then(Value::as_bool).unwrap_or(false),
                 version: text(s, "version"),
                 blocked_by: text(s, "blocked_by"),
+                foundation: text(s, "kind") == "foundation",
+                restart_needed: s
+                    .get("restart_needed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             })
             .filter(|s| !s.id.is_empty())
             .collect()
@@ -1537,7 +1549,7 @@ impl AltStore {
     }
 
     pub fn can_open(&self, busy: bool) -> bool {
-        !busy && self.installed
+        !busy && self.installed && !self.restart_needed
     }
 }
 

@@ -70244,6 +70244,362 @@
         }
       }
     },
+    "Foundation_Header": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ersatz für die Google-Dienste"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replacement for Google services"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sustituto de los servicios de Google"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remplacement des services Google"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pengganti layanan Google"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sostituto dei servizi Google"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google サービスの代わりになる基盤"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google 서비스를 대신하는 기반"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Substituto dos serviços do Google"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Замена сервисов Google"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Google hizmetlerinin yerine geçen altyapı"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nền tảng thay thế dịch vụ Google"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替代 Google 服务的基础组件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取代 Google 服務的基礎元件"
+          }
+        }
+      }
+    },
+    "Foundation_Description": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG ist kein Store. Viele Apps nutzen die Google-Dienste für Benachrichtigungen und den Standort. microG tritt an deren Stelle, damit diese Apps ohne Google Play funktionieren. Einige Apps funktionieren damit nicht. DSA liefert microG nicht mit, sondern lädt es von der offiziellen Quelle herunter."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG no es una tienda. Muchas aplicaciones usan los servicios de Google para las notificaciones y la ubicación, y microG ocupa su lugar para que funcionen sin Google Play. Algunas aplicaciones no funcionan con él. DSA no lo incluye: lo descarga del sitio oficial de microG."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG n'est pas une boutique. De nombreuses applications utilisent les services Google pour les notifications et la position ; microG les remplace pour qu'elles fonctionnent sans Google Play. Certaines applications ne fonctionnent pas avec lui. DSA ne le fournit pas et le télécharge depuis le site officiel de microG."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG bukan toko. Banyak aplikasi memakai layanan Google untuk notifikasi dan lokasi, dan microG menggantikannya agar aplikasi itu berjalan tanpa Google Play. Sebagian aplikasi tidak berjalan dengannya. DSA tidak menyertakannya dan mengunduhnya dari situs resmi microG."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG non è uno store. Molte app usano i servizi Google per le notifiche e la posizione, e microG li sostituisce perché funzionino senza Google Play. Alcune app non funzionano con microG. DSA non lo include e lo scarica dal sito ufficiale di microG."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG はストアではありません。多くのアプリは通知や位置情報に Google サービスを使います。microG はその代わりとなり、Google Play がなくてもアプリを使えるようにします。一部のアプリは動作しません。DSA には含まれておらず、microG の公式の配布元からダウンロードします。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG는 스토어가 아닙니다. 많은 앱이 알림과 위치에 Google 서비스를 쓰는데, microG가 그 자리를 대신해 Google Play 없이도 앱을 쓸 수 있게 합니다. 일부 앱은 되지 않습니다. DSA에는 들어 있지 않으며 microG의 공식 배포처에서 받습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O microG não é uma loja. Muitos aplicativos usam os serviços do Google para notificações e localização, e o microG assume esse papel para que eles funcionem sem o Google Play. Alguns aplicativos não funcionam com ele. O DSA não o inclui e o baixa do site oficial do microG."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG не является магазином. Многим приложениям сервисы Google нужны для уведомлений и определения местоположения. microG заменяет их, и такие приложения работают без Google Play. Некоторые приложения с ним не работают. DSA не содержит microG и загружает его с официального сайта."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG bir mağaza değildir. Birçok uygulama bildirimler ve konum için Google hizmetlerini kullanır; microG bunların yerini alarak uygulamaların Google Play olmadan çalışmasını sağlar. Bazı uygulamalar onunla çalışmaz. DSA microG'yi içermez, resmi sitesinden indirir."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG không phải là cửa hàng. Nhiều ứng dụng dùng dịch vụ Google cho thông báo và vị trí, và microG thay thế các dịch vụ đó để ứng dụng chạy được mà không cần Google Play. Một số ứng dụng không chạy được với microG. DSA không kèm sẵn mà tải từ trang chính thức của microG."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG 不是应用商店。许多应用依靠 Google 服务来提供通知和位置信息，microG 可以代替这些服务，让应用在没有 Google Play 的情况下也能使用。部分应用无法配合它使用。DSA 不附带 microG，而是从其官方发布处下载。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "microG 不是應用程式商店。許多應用程式依靠 Google 服務來提供通知和位置資訊，microG 可以取代這些服務，讓應用程式在沒有 Google Play 的情況下也能使用。部分應用程式無法搭配使用。DSA 不內附 microG，而是從其官方發布處下載。"
+          }
+        }
+      }
+    },
+    "AltStore_InstalledPending": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installiert. Wird ab dem nächsten Start von Android verwendet."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed. It is used from the next start of Android."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalado. Se usará a partir del próximo inicio de Android."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installé. Il sera utilisé au prochain démarrage d'Android."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terpasang. Dipakai mulai Android dinyalakan berikutnya."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installato. Sarà usato dal prossimo avvio di Android."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストール済み。次に Android を起動したときから使われます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설치됨. 다음에 Android를 시작할 때부터 쓰입니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalado. Será usado a partir do próximo início do Android."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установлено. Начнёт использоваться при следующем запуске Android."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yüklendi. Android'in bir sonraki başlatılışından itibaren kullanılır."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã cài đặt. Sẽ được dùng từ lần khởi động Android tiếp theo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装。下次启动 Android 后生效。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安裝。下次啟動 Android 後生效。"
+          }
+        }
+      }
+    },
+    "AltStore_RemovedPending": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entfernt. Verschwindet beim nächsten Start von Android."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed. It leaves Android at its next start."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminado. Desaparecerá en el próximo inicio de Android."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supprimé. Il disparaîtra au prochain démarrage d'Android."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dihapus. Hilang saat Android dinyalakan berikutnya."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rimosso. Scomparirà al prossimo avvio di Android."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除済み。次に Android を起動するとなくなります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "제거됨. 다음에 Android를 시작하면 사라집니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removido. Sai do Android no próximo início."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалено. Исчезнет при следующем запуске Android."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kaldırıldı. Android'in bir sonraki başlatılışında kaybolur."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã gỡ. Sẽ biến mất ở lần khởi động Android tiếp theo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除。下次启动 Android 后消失。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除。下次啟動 Android 後消失。"
+          }
+        }
+      }
+    },
     "GamesIntro.Text": {
       "extractionState": "manual",
       "localizations": {

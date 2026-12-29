@@ -2234,3 +2234,15 @@ msgstr "Đã thay đổi"
 
 msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
 msgstr "Ứng dụng hỗ trợ PC sẽ có bố cục cho chuột và bàn phím, hiệu ứng di chuột và menu chuột phải."
+
+msgid "Replacement for Google services"
+msgstr "Nền tảng thay thế dịch vụ Google"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
+msgstr "microG không phải là cửa hàng. Nhiều ứng dụng dùng dịch vụ Google cho thông báo và vị trí, và microG thay thế các dịch vụ đó để ứng dụng chạy được mà không cần Google Play. Một số ứng dụng không chạy được với microG. DSA không kèm sẵn mà tải từ trang chính thức của microG."
+
+msgid "Installed. It is used from the next start of Android."
+msgstr "Đã cài đặt. Sẽ được dùng từ lần khởi động Android tiếp theo."
+
+msgid "Removed. It leaves Android at its next start."
+msgstr "Đã gỡ. Sẽ biến mất ở lần khởi động Android tiếp theo."

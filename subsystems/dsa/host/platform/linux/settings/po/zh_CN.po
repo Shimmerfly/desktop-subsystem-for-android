@@ -2234,3 +2234,15 @@ msgstr "已更改"
 
 msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
 msgstr "支持 PC 的应用会提供适合鼠标和键盘的布局、悬停效果和右键菜单。"
+
+msgid "Replacement for Google services"
+msgstr "替代 Google 服务的基础组件"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
+msgstr "microG 不是应用商店。许多应用依靠 Google 服务来提供通知和位置信息，microG 可以代替这些服务，让应用在没有 Google Play 的情况下也能使用。部分应用无法配合它使用。DSA 不附带 microG，而是从其官方发布处下载。"
+
+msgid "Installed. It is used from the next start of Android."
+msgstr "已安装。下次启动 Android 后生效。"
+
+msgid "Removed. It leaves Android at its next start."
+msgstr "已移除。下次启动 Android 后消失。"

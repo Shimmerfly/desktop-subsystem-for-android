@@ -75,13 +75,34 @@ pub enum StoreId {
     MicroG,
 }
 
-/// Every store, in the order the settings apps show them.
+/// Every one of them, in the order the settings apps show them: what apps are built on first,
+/// then the stores.
 pub const ALL: [StoreId; 4] = [
+    StoreId::MicroG,
     StoreId::OneStore,
     StoreId::Aurora,
     StoreId::FDroid,
-    StoreId::MicroG,
 ];
+
+/// What one of them is to the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Not a store: it stands in for the Google services apps are built on, as Google Play
+    /// services do, and is shown apart from the stores.
+    Foundation,
+    /// A place to get apps from.
+    Store,
+}
+
+impl Kind {
+    /// The code the command line's JSON gives for it, which the settings apps group by.
+    pub fn code(self) -> &'static str {
+        match self {
+            Kind::Foundation => "foundation",
+            Kind::Store => "store",
+        }
+    }
+}
 
 /// How a store's newest APK is found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +124,7 @@ pub enum Source {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Store {
     pub id: StoreId,
+    pub kind: Kind,
     /// The store's name, a trademark of its owner, written plainly.
     pub name: &'static str,
     /// Its Android package: the one the settings apps open, and the first installed.
@@ -146,6 +168,7 @@ impl StoreId {
         match self {
             StoreId::OneStore => Store {
                 id: self,
+                kind: Kind::Store,
                 name: "ONE store",
                 package: "com.skt.skaf.A000Z00040",
                 companions: &[],
@@ -160,6 +183,7 @@ impl StoreId {
             },
             StoreId::Aurora => Store {
                 id: self,
+                kind: Kind::Store,
                 name: "Aurora Store",
                 package: "com.aurora.store",
                 companions: &[],
@@ -171,6 +195,7 @@ impl StoreId {
             },
             StoreId::FDroid => Store {
                 id: self,
+                kind: Kind::Store,
                 name: "F-Droid",
                 package: "org.fdroid.fdroid",
                 companions: &[],
@@ -185,6 +210,7 @@ impl StoreId {
             },
             StoreId::MicroG => Store {
                 id: self,
+                kind: Kind::Foundation,
                 name: "microG",
                 // microG Services, then microG Companion: microG's own instructions install
                 // them in this order.
@@ -739,6 +765,17 @@ mod tests {
     }
 
     #[test]
+    fn fr43_microg_is_a_foundation_shown_before_the_stores() {
+        assert_eq!(ALL[0], StoreId::MicroG);
+        assert_eq!(ALL[0].store().kind, Kind::Foundation);
+        assert_eq!(Kind::Foundation.code(), "foundation");
+        for id in &ALL[1..] {
+            assert_eq!(id.store().kind, Kind::Store, "{}", id.code());
+        }
+        assert_eq!(Kind::Store.code(), "store");
+    }
+
+    #[test]
     fn fr43_an_apk_from_another_signer_is_refused() {
         let store = StoreId::FDroid.store();
         let error = check(&store, &apk("org.fdroid.fdroid", b"someone else")).unwrap_err();
@@ -784,14 +821,15 @@ mod tests {
             states.iter().map(|(s, _)| s.id).collect::<Vec<_>>(),
             ALL.to_vec()
         );
-        assert_eq!(states[0].1, State::NotInstalled);
-        assert_eq!(states[1].1, State::NotInstalled);
-        assert_eq!(
-            states[2].1,
-            State::Installed {
-                version: "1.23.1".into()
-            }
-        );
+        for (store, state) in states {
+            let expected = match store.id {
+                StoreId::FDroid => State::Installed {
+                    version: "1.23.1".into(),
+                },
+                _ => State::NotInstalled,
+            };
+            assert_eq!(state, expected, "{}", store.name);
+        }
     }
 
     /// The certificate microG's releases are signed with ("NOGAPPS Project"), DER in hex, as
@@ -857,7 +895,6 @@ mod tests {
             crate::hex::encode(&Sha256::digest(&certificate)),
             microg.certificate_sha256
         );
-        assert_eq!(ALL.last(), Some(&StoreId::MicroG));
 
         // The plain APK of each package, never the Huawei build, the preview or a signature.
         assert_eq!(
@@ -1072,7 +1109,7 @@ mod tests {
         // Google's Play services are not microG, and do not block Google Play.
         assert!(!play.microg());
         assert_eq!(google_play_blocked(&play), None);
-        assert_eq!(states(&[], &play)[3].1, State::NotInstalled);
+        assert_eq!(states(&[], &play)[0].1, State::NotInstalled);
 
         // microG installed, either package: Google Play is refused, with the reason, and
         // microG shows as installed.
@@ -1092,7 +1129,7 @@ mod tests {
             );
             assert_eq!(microg_blocked(false, &installed), None);
             assert_eq!(
-                states(&[], &installed)[3].1,
+                states(&[], &installed)[0].1,
                 State::Installed {
                     version: "0.3.18.252432".into()
                 }

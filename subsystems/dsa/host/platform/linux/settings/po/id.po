@@ -2234,3 +2234,15 @@ msgstr "Diubah"
 
 msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
 msgstr "Aplikasi yang mendukung PC menawarkan tata letak mouse dan keyboard, efek arahkan kursor, dan menu klik kanan."
+
+msgid "Replacement for Google services"
+msgstr "Pengganti layanan Google"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
+msgstr "microG bukan toko. Banyak aplikasi memakai layanan Google untuk notifikasi dan lokasi, dan microG menggantikannya agar aplikasi itu berjalan tanpa Google Play. Sebagian aplikasi tidak berjalan dengannya. DSA tidak menyertakannya dan mengunduhnya dari situs resmi microG."
+
+msgid "Installed. It is used from the next start of Android."
+msgstr "Terpasang. Dipakai mulai Android dinyalakan berikutnya."
+
+msgid "Removed. It leaves Android at its next start."
+msgstr "Dihapus. Hilang saat Android dinyalakan berikutnya."

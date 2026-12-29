@@ -55,12 +55,15 @@ final class StoresViewModelTests: XCTestCase {
     func test_fr43_a_service_that_cannot_list_the_stores_still_offers_every_store() async {
         let (_, vm) = make()
         await vm.load()
-        XCTAssertEqual(vm.stores.map(\.id), ["onestore", "aurora", "fdroid", "microg"])
+        XCTAssertEqual(vm.stores.map(\.id), ["microg", "onestore", "aurora", "fdroid"])
+        // microG is no store: it has its own section.
+        XCTAssertEqual(vm.foundations.map(\.id), ["microg"])
+        XCTAssertEqual(vm.appStores.map(\.id), ["onestore", "aurora", "fdroid"])
     }
 
     private func microg(_ fields: String) -> String {
         #"{"stores":[{"id":"fdroid","name":"F-Droid","package":"org.fdroid.fdroid","homepage":"https://f-droid.org/","installed":false,"version":""},"#
-            + #"{"id":"microg","name":"microG","package":"com.google.android.gms","homepage":"https://microg.org/","#
+            + #"{"id":"microg","kind":"foundation","name":"microG","package":"com.google.android.gms","homepage":"https://microg.org/","#
             + fields + "}]}"
     }
 
@@ -107,6 +110,18 @@ final class StoresViewModelTests: XCTestCase {
         XCTAssertEqual(gappsVm.blockedText, "Gapps_BlockedByMicrog")
     }
 
+    func test_fr43_what_waits_for_the_next_start_of_android_says_so() async {
+        for (installed, status) in [("true", "AltStore_InstalledPending"), ("false", "AltStore_RemovedPending")] {
+            let (cli, vm) = make()
+            cli.answer("stores status --json",
+                       microg(#""installed":"# + installed + #","version":"","restart_needed":true,"blocked_by":null"#))
+            await vm.load()
+            let waiting = vm.foundations[0]
+            XCTAssertEqual(vm.status(waiting), status)
+            XCTAssertFalse(vm.canOpen(waiting))
+        }
+    }
+
     func test_fr45_the_organization_lock_is_shown_before_the_microg_exclusion() async {
         // The policy forbids the stores, microG and Google Play while Google Play stands in
         // microG's way and microG in Google Play's: nothing installs and neither names the other.
@@ -147,7 +162,8 @@ final class StoresViewModelTests: XCTestCase {
             .deletingLastPathComponent().appendingPathComponent("Resources/Localizable.xcstrings")
         let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let strings = try XCTUnwrap(root["strings"] as? [String: Any])
-        let keys = ["AltStoresHeader.Text", "AltStoresCard.Description", "AltStore_NotInstalled", "AltStore_Installed",
+        let keys = ["Foundation_Header", "Foundation_Description", "AltStore_InstalledPending",
+                    "AltStore_RemovedPending", "AltStoresHeader.Text", "AltStoresCard.Description", "AltStore_NotInstalled", "AltStore_Installed",
                     "AltStore_InstalledVersion", "AltStore_Installing", "AltStore_Failed",
                     "AltStoreInstallButton.Content", "AltStoreOpenButton.Content",
                     "AltStore_BlockedByGooglePlay", "Gapps_BlockedByMicrog"]

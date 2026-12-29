@@ -6438,12 +6438,16 @@ fn policy_allows(client: &mut HostApiClient) -> (bool, bool) {
     })
 }
 
-/// Where each alternative store stands: its state and what stands in the way of installing it.
-pub type StoreRow = (
-    alt_stores::Store,
-    alt_stores::State,
-    Option<alt_stores::Block>,
-);
+/// Where microG or an alternative store stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreRow {
+    pub store: alt_stores::Store,
+    pub state: alt_stores::State,
+    /// What stands in the way of installing it.
+    pub blocked: Option<alt_stores::Block>,
+    /// It was installed or removed since Android started, and applies from the next start.
+    pub restart_needed: bool,
+}
 
 /// Each store's row, from the apps installed in the user's Android, whether the organization's
 /// policy allows the alternative stores and microG (`stores_allowed`), whether the user
@@ -6463,30 +6467,40 @@ pub fn store_rows(
                 google_play_installed,
                 play,
             );
-            (store, state, blocked)
+            StoreRow {
+                store,
+                state,
+                blocked,
+                // The package installer of the running Android puts each of them in place.
+                restart_needed: false,
+            }
         })
         .collect()
 }
 
-/// Where each alternative store stands, as one JSON object: `stores`, in the order the settings
-/// apps show them, each with its `id`, `name`, `package`, `homepage`, whether it is
-/// `installed`, its `version`, and what stands in the way of installing it (`blocked_by`:
+/// Where microG and each alternative store stand, as one JSON object: `stores`, in the order the
+/// settings apps show them, each with its `id`, its `kind` (`foundation` for microG, which is no
+/// store, or `store`), its `name`, `package`, `homepage`, whether it is `installed`, its
+/// `version`, whether that applies only once Android starts again (`restart_needed`), and what stands in the way of installing it (`blocked_by`:
 /// `organization`, `google_play`, or null) and why (`blocked_reason`).
 pub fn stores_json(rows: &[StoreRow]) -> Value {
     let stores: Vec<Value> = rows
         .iter()
-        .map(|(store, state, blocked)| {
+        .map(|row| {
+            let (store, state, blocked) = (&row.store, &row.state, row.blocked);
             let version = match state {
                 alt_stores::State::Installed { version } => version.as_str(),
                 alt_stores::State::NotInstalled => "",
             };
             json!({
                 "id": store.id.code(),
+                "kind": store.kind.code(),
                 "name": store.name,
                 "package": store.package,
                 "homepage": store.homepage,
                 "installed": matches!(state, alt_stores::State::Installed { .. }),
                 "version": version,
+                "restart_needed": row.restart_needed,
                 "blocked_by": blocked.map(alt_stores::Block::code),
                 "blocked_reason": blocked.map(alt_stores::Block::reason),
             })
@@ -6495,10 +6509,23 @@ pub fn stores_json(rows: &[StoreRow]) -> Value {
     json!({ "stores": stores })
 }
 
-/// Where each alternative store stands, one line each.
+/// Where microG and each alternative store stand, one line each, microG apart from the stores.
 pub fn describe_stores(rows: &[StoreRow]) -> String {
-    let mut lines = vec!["Alternative stores (dsa stores install <store>):".to_string()];
-    for (store, state, blocked) in rows {
+    let mut lines = Vec::new();
+    let mut kind = None;
+    for row in rows {
+        let (store, state) = (&row.store, &row.state);
+        if kind.replace(store.kind) != Some(store.kind) {
+            lines.push(
+                match store.kind {
+                    alt_stores::Kind::Foundation => {
+                        "Replacement for Google services (dsa stores install microg):"
+                    }
+                    alt_stores::Kind::Store => "Alternative stores (dsa stores install <store>):",
+                }
+                .to_string(),
+            );
+        }
         let what = match state {
             alt_stores::State::Installed { version } if !version.is_empty() => {
                 format!("installed, {version}")
@@ -6506,8 +6533,17 @@ pub fn describe_stores(rows: &[StoreRow]) -> String {
             alt_stores::State::Installed { .. } => "installed".to_string(),
             alt_stores::State::NotInstalled => "not installed".to_string(),
         };
-        lines.push(format!("  {} ({}): {what}", store.name, store.id.code()));
-        if let Some(blocked) = blocked {
+        let when = if row.restart_needed {
+            ", from the next start of Android"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "  {} ({}): {what}{when}",
+            store.name,
+            store.id.code()
+        ));
+        if let Some(blocked) = row.blocked {
             lines.push(format!("    cannot be installed now: {}", blocked.reason()));
         }
     }
@@ -6591,10 +6627,10 @@ fn install_store(
     result?;
     let mut client = connect(connector, None, false, Duration::from_secs(10))?;
     let mut rows = current_store_rows(&mut client).unwrap_or_default();
-    if let Some((_, state, _)) = rows.iter_mut().find(|(row, _, _)| row.id == id) {
-        if *state == alt_stores::State::NotInstalled {
+    if let Some(row) = rows.iter_mut().find(|row| row.store.id == id) {
+        if row.state == alt_stores::State::NotInstalled {
             // The service's list may not have heard of the new app yet; it is installed.
-            *state = alt_stores::State::Installed {
+            row.state = alt_stores::State::Installed {
                 version: String::new(),
             };
         }

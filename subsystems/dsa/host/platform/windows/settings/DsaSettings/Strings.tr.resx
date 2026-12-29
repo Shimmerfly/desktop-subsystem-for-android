@@ -2870,6 +2870,18 @@ DSA, Widevine'ı dağıtmaz veya başkasına aktarmaz.</value>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
     <value>microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırın.</value>
   </data>
+  <data name="Foundation_Header" xml:space="preserve">
+    <value>Google hizmetlerinin yerine geçen altyapı</value>
+  </data>
+  <data name="Foundation_Description" xml:space="preserve">
+    <value>microG bir mağaza değildir. Birçok uygulama bildirimler ve konum için Google hizmetlerini kullanır; microG bunların yerini alarak uygulamaların Google Play olmadan çalışmasını sağlar. Bazı uygulamalar onunla çalışmaz. DSA microG'yi içermez, resmi sitesinden indirir.</value>
+  </data>
+  <data name="AltStore_InstalledPending" xml:space="preserve">
+    <value>Yüklendi. Android'in bir sonraki başlatılışından itibaren kullanılır.</value>
+  </data>
+  <data name="AltStore_RemovedPending" xml:space="preserve">
+    <value>Kaldırıldı. Android'in bir sonraki başlatılışında kaybolur.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Oyunlar</value>
   </data>

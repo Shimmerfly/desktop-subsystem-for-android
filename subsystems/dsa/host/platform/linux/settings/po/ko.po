@@ -2238,3 +2238,15 @@ msgstr "변경됨"
 
 msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
 msgstr "PC를 지원하는 앱이 마우스와 키보드용 배치, 마우스 올리기, 오른쪽 클릭 메뉴를 제공합니다."
+
+msgid "Replacement for Google services"
+msgstr "Google 서비스를 대신하는 기반"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
+msgstr "microG는 스토어가 아닙니다. 많은 앱이 알림과 위치에 Google 서비스를 쓰는데, microG가 그 자리를 대신해 Google Play 없이도 앱을 쓸 수 있게 합니다. 일부 앱은 되지 않습니다. DSA에는 들어 있지 않으며 microG의 공식 배포처에서 받습니다."
+
+msgid "Installed. It is used from the next start of Android."
+msgstr "설치됨. 다음에 Android를 시작할 때부터 쓰입니다."
+
+msgid "Removed. It leaves Android at its next start."
+msgstr "제거됨. 다음에 Android를 시작하면 사라집니다."

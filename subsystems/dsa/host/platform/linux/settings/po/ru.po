@@ -2234,3 +2234,15 @@ msgstr "Изменено"
 
 msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
 msgstr "Приложения с поддержкой ПК предлагают макеты для мыши и клавиатуры, наведение и контекстные меню по правому щелчку."
+
+msgid "Replacement for Google services"
+msgstr "Замена сервисов Google"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. DSA downloads it from microG's official site and does not ship it."
+msgstr "microG не является магазином. Многим приложениям сервисы Google нужны для уведомлений и определения местоположения. microG заменяет их, и такие приложения работают без Google Play. Некоторые приложения с ним не работают. DSA не содержит microG и загружает его с официального сайта."
+
+msgid "Installed. It is used from the next start of Android."
+msgstr "Установлено. Начнёт использоваться при следующем запуске Android."
+
+msgid "Removed. It leaves Android at its next start."
+msgstr "Удалено. Исчезнет при следующем запуске Android."

@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace Dsa.Settings.Core;
 
-/// <summary>One row of the alternative stores section: the store's plain name, one line on
+/// <summary>One row of microG's section or the alternative stores' below it: its plain name, one line on
 /// where it stands (or why it cannot be installed now), and which of its buttons work.</summary>
 public sealed record AltStoreRow(
     string Id,
@@ -23,8 +23,12 @@ public sealed partial class SettingsViewModel
     private string? _installingStore;
     private readonly Dictionary<string, string> _storeErrors = new();
 
-    /// <summary>The rows, in the order the service lists the stores.</summary>
-    public IReadOnlyList<AltStoreRow> AltStores => _stores.Select(Row).ToList();
+    /// <summary>microG's row: it is no store but stands in for the Google services apps are
+    /// built on, so it has a section of its own above the stores.</summary>
+    public IReadOnlyList<AltStoreRow> Foundations => _stores.Where(s => s.IsFoundation).Select(Row).ToList();
+
+    /// <summary>The stores' rows, in the order the service lists them.</summary>
+    public IReadOnlyList<AltStoreRow> AltStores => _stores.Where(s => !s.IsFoundation).Select(Row).ToList();
 
     private AltStoreRow Row(AltStoreInfo store)
     {
@@ -46,6 +50,10 @@ public sealed partial class SettingsViewModel
         {
             status = _text.Get("AltStore_BlockedByGooglePlay");
         }
+        else if (store.RestartNeeded)
+        {
+            status = _text.Get(store.Installed ? "AltStore_InstalledPending" : "AltStore_RemovedPending");
+        }
         else if (store.Installed)
         {
             status = store.Version.Length > 0
@@ -58,7 +66,7 @@ public sealed partial class SettingsViewModel
         }
         return new AltStoreRow(store.Id, store.Name, store.Package, status,
             CanInstall: !_busy && !store.Installed && StoreBlock(store).Length == 0,
-            CanOpen: !_busy && store.Installed,
+            CanOpen: !_busy && store.Installed && !store.RestartNeeded,
             IsInstalling: installing,
             IsInstalled: store.Installed);
     }

@@ -2870,6 +2870,18 @@ DSA ne fournit ni ne redistribue Widevine.</value>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
     <value>Indisponible tant que microG est installé : Google Play utilise les mêmes noms de paquets. Désinstallez d'abord microG.</value>
   </data>
+  <data name="Foundation_Header" xml:space="preserve">
+    <value>Remplacement des services Google</value>
+  </data>
+  <data name="Foundation_Description" xml:space="preserve">
+    <value>microG n'est pas une boutique. De nombreuses applications utilisent les services Google pour les notifications et la position ; microG les remplace pour qu'elles fonctionnent sans Google Play. Certaines applications ne fonctionnent pas avec lui. DSA ne le fournit pas et le télécharge depuis le site officiel de microG.</value>
+  </data>
+  <data name="AltStore_InstalledPending" xml:space="preserve">
+    <value>Installé. Il sera utilisé au prochain démarrage d'Android.</value>
+  </data>
+  <data name="AltStore_RemovedPending" xml:space="preserve">
+    <value>Supprimé. Il disparaîtra au prochain démarrage d'Android.</value>
+  </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Jeux</value>
   </data>

@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace Dsa.Settings.Core;
 
-/// <summary>The alternative stores: ONE store, Aurora Store, F-Droid and microG, which
+/// <summary>microG, which stands in for Google services, and the alternative stores, which
 /// <c>dsa stores</c> downloads from each project's official site, checks and installs on the
 /// user's request.</summary>
 public sealed partial class DsaService
@@ -11,14 +11,14 @@ public sealed partial class DsaService
     /// the section still shows its buttons when the service cannot say where they stand.</summary>
     public static readonly IReadOnlyList<AltStoreInfo> DefaultStores = new[]
     {
+        new AltStoreInfo("microg", "microG", "com.google.android.gms", "https://microg.org/", false, "") { IsFoundation = true },
         new AltStoreInfo("onestore", "ONE store", "com.skt.skaf.A000Z00040", "https://m.onestore.co.kr/", false, ""),
         new AltStoreInfo("aurora", "Aurora Store", "com.aurora.store", "https://auroraoss.com/", false, ""),
         new AltStoreInfo("fdroid", "F-Droid", "org.fdroid.fdroid", "https://f-droid.org/", false, ""),
-        new AltStoreInfo("microg", "microG", "com.google.android.gms", "https://microg.org/", false, ""),
     };
 
     /// <summary>Reads what <c>dsa stores ... --json</c> prints: <c>stores</c>, each with its
-    /// <c>id</c>, <c>name</c>, <c>package</c>, <c>homepage</c>, <c>installed</c>,
+    /// <c>id</c>, <c>kind</c> (<c>foundation</c> for microG, which is no store), <c>name</c>, <c>package</c>, <c>homepage</c>, <c>installed</c>,
     /// <c>version</c> and <c>blocked_by</c> (what stands in the way of installing it:
     /// <c>google_play</c> for microG while Google Play is installed).</summary>
     public static IReadOnlyList<AltStoreInfo> ReadStores(JsonElement json)
@@ -33,6 +33,8 @@ public sealed partial class DsaService
                 WebAddress(s, "homepage", ""), Bool(s, "installed"), String(s, "version"))
             {
                 BlockedBy = String(s, "blocked_by"),
+                IsFoundation = String(s, "kind") == "foundation",
+                RestartNeeded = Bool(s, "restart_needed"),
             })
             .Where(s => s.Id.Length > 0)
             .ToList();
@@ -74,4 +76,11 @@ public sealed record AltStoreInfo(
     /// Google Play is installed, since both take the same package names; empty when
     /// nothing does.</summary>
     public string BlockedBy { get; init; } = "";
+
+    /// <summary>It is no store but what apps are built on (microG), and is shown apart.</summary>
+    public bool IsFoundation { get; init; }
+
+    /// <summary>It was installed or removed since Android started, and applies from the next
+    /// start, as the service says.</summary>
+    public bool RestartNeeded { get; init; }
 }
