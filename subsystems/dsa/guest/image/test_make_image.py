@@ -4453,14 +4453,59 @@ class GuestMemoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp), channeld=True) as archive:
             contexts = archive.read("VENDOR/etc/selinux/vendor_property_contexts").decode().splitlines()
             self.assertIn("vendor.dsa.boot_completed u:object_r:dsa_boot_prop:s0 exact bool", contexts)
-            rc = archive.read("VENDOR/etc/init/dsa-channeld.rc").decode()
-            trigger = rc[rc.index("on property:sys.boot_completed=1\n"):]
-            self.assertIn("setprop vendor.dsa.boot_completed 1", trigger.split("\n\n")[0])
+            self.assertNotIn("setprop vendor.dsa.boot_completed",
+                             archive.read("VENDOR/etc/init/dsa-channeld.rc").decode())
             policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
             self.assertIn("(typeattributeset vendor_property_type (dsa_boot_prop))", policy)
             setters = re.findall(r"\(allow (\S+) dsa_boot_prop \(property_service \(set\)\)\)", policy)
-            self.assertEqual(setters, ["vendor_init"])
+            # init's own rule for every property is the platform policy's, and nobody else has one.
+            self.assertEqual(setters, [])
             self.assertIn("(allow dsa_channeld dsa_boot_prop (file (read open getattr map)))", policy)
+
+    # The first actions of each Android release's init.rc for a finished boot.
+    BOOTED_16 = """\
+on early-init
+    start ueventd
+
+# Once Android has booted.
+on property:sys.boot_completed=1
+    bootchart stop
+    exec - root root -- /bin/rm -rf /data/per_boot
+"""
+    BOOTED_17 = BOOTED_16.replace("# Once", """\
+on property:sys.boot_completed=1 && property:ro.config.batteryless=true
+    write /proc/sys/vm/dirty_expire_centisecs 200
+
+# Once""")
+
+    def test_nfr4_the_host_hears_of_a_finished_boot_before_init_s_other_work_for_it(self):
+        told = ("on property:sys.boot_completed=1", ["setprop vendor.dsa.boot_completed 1"])
+        for android, rc in {"16": self.BOOTED_16, "17": self.BOOTED_17}.items():
+            with self.subTest(android=android), tempfile.TemporaryDirectory() as tmp:
+                before = make_image.rc_sections(rc)
+                made = make_image.with_boot_told_first(rc)
+                # Nothing else of init.rc changes, and a second pass changes nothing.
+                self.assertEqual(make_image.rc_sections(made), [before[0], told, *before[1:]])
+                self.assertEqual(make_image.with_boot_told_first(made), made)
+
+                def problems(text, channeld=""):
+                    files = {make_image.INIT_RC: text.encode(), make_image.CHANNELD_RC: channeld.encode()}
+                    return make_image.boot_told_problems(list(files), files.__getitem__)
+
+                self.assertEqual(problems(made), [])
+                self.assertIn("first of all", problems(rc)[0])
+                late = rc + "\non property:sys.boot_completed=1\n    setprop vendor.dsa.boot_completed 1\n"
+                self.assertIn("first of all", problems(late)[0])
+                self.assertIn("said before", problems(made, "    setprop vendor.dsa.boot_completed 1\n")[0])
+        for daemon in (True, False):
+            with self.subTest(daemon=daemon), tempfile.TemporaryDirectory() as tmp:
+                extra = {make_image.INIT_RC: ArmTranslationImageTests.ANDROID_17_INIT_RC + self.BOOTED_17}
+                with self._modify(Path(tmp), channeld=daemon, extra=extra) as archive:
+                    names = archive.namelist()
+                    sections = make_image.rc_sections(archive.read(make_image.INIT_RC).decode())
+                    self.assertEqual(told in sections, daemon)
+                    if daemon:
+                        self.assertEqual(make_image.boot_told_problems(names, archive.read), [])
 
     def test_nfr1_apps_a_desktop_has_no_use_for_are_removed_and_the_ones_apps_need_are_kept(self):
         removed = ["Dialer", "Stk", "BasicDreams", "LiveWallpapersPicker", "QuickSearchBox",

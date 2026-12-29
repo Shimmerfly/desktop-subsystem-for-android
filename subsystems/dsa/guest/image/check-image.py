@@ -417,6 +417,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         problems += make_image.keymint_key_problems(names, z.read)
         # /data's disk, ready before /data is mounted.
         problems += make_image.data_disk_problems(names, z.read)
+        # The host hears that Android has booted before init's other work for it.
+        problems += make_image.boot_told_problems(names, z.read)
         # The host's root certificates among Android's system certificates.
         problems += make_image.cacerts_problems(names, z.read)
         # The hashes of the image's own apps, for the network watchlist service.

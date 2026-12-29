@@ -6041,6 +6041,39 @@ def with_signing_first(lines, find):
     return lines + ["", f"on {BEFORE_ZYGOTE}"] + [f"    {command}" for command in SIGNING_ENDS]
 
 
+def with_boot_told_first(init_rc):
+    """The system's init.rc with the daemon told that Android has booted before init does anything
+    else for it. init runs a trigger's actions one after another in the order it read them, init.rc's
+    first and the vendor scripts' last, and what Android has it do once it has booted (removing the
+    last boot's folder, boot statistics, properties of the memory daemons) takes one to two seconds:
+    in the daemon's own script the host hears of the boot only after all of it. An init.rc that says
+    it already is returned as it is."""
+    if BOOT_TOLD in [line.strip() for line in init_rc.splitlines()]:
+        return init_rc
+    lines = init_rc.splitlines()
+    at = next((i for i, line in enumerate(lines) if line.startswith("on ") and BOOTED in line.split()), len(lines))
+    while at > 0 and lines[at - 1].startswith("#"):
+        at -= 1
+    lines[at:at] = [f"on {BOOTED}", f"    {BOOT_TOLD}", ""]
+    return "\n".join(lines) + "\n"
+
+
+def boot_told_problems(names, read):
+    """What keeps the host waiting for the word that Android has booted: init.rc's first action for
+    it has to tell the daemon, and nothing else may, as a second word would say nothing new."""
+    if INIT_RC not in names:
+        return []
+    problems = []
+    first = next((commands for trigger, commands in rc_sections(read(INIT_RC).decode(errors="replace"))
+                  if trigger.startswith("on ") and BOOTED in trigger.split()), [])
+    if first[:1] != [BOOT_TOLD]:
+        problems.append(f"init.rc does not run \"{BOOT_TOLD}\" first of all once Android has booted, so the host "
+                        "hears of it only after init's other work, or never")
+    if CHANNELD_RC in names and BOOT_TOLD in read(CHANNELD_RC).decode():
+        problems.append(f"{CHANNELD_RC} says that Android has booted, which init.rc said before it")
+    return problems
+
+
 def work_beside_problems(names, read):
     """The programs an image's init still waits for although nothing needs them there, and waits
     for one that would never end."""
@@ -6325,6 +6358,9 @@ MEMORY_REPORT_PROPERTY_CONTEXT = f"{MEMORY_REPORT_PROPERTY} u:object_r:dsa_memor
 # init sets this when Android has finished booting, and the daemon tells the host.
 BOOT_PROPERTY = "vendor.dsa.boot_completed"
 BOOT_PROPERTY_CONTEXT = f"{BOOT_PROPERTY} u:object_r:dsa_boot_prop:s0 exact bool"
+# The trigger init has once Android has booted, and the command that tells the daemon.
+BOOTED = "property:sys.boot_completed=1"
+BOOT_TOLD = f"setprop {BOOT_PROPERTY} 1"
 # dsa-channeld sets this to 1 while the user's developer mode is on and to 0 when it is off;
 # dsa-channeld.rc starts and stops adbd to match.
 ADB_PROPERTY = "vendor.dsa.adb"
@@ -9283,7 +9319,10 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 # The zygote starts before the network's BPF programs are loaded, where the
                 # framework's system_server waits for them.
                 data = with_zygote_first(
-                    data, waits_for_network_programs((framework or {}).get(ANDROID_RUNTIME))).encode()
+                    data, waits_for_network_programs((framework or {}).get(ANDROID_RUNTIME)))
+                if channeld_payload is not None:
+                    data = with_boot_told_first(data)
+                data = data.encode()
             elif name == FLAGS_RC:
                 data = with_flags_beside(data.decode()).encode()
             elif SELF_TEST_RC.match(name):

@@ -80,11 +80,6 @@ service dsa_data_fill /vendor/bin/dsa-channeld --data-fill
 on post-fs-data
     start dsa_data_fill
 
-# Tells the daemon, which tells the host, that Android has finished booting. A property of the
-# daemon's own, because the policy that lets a vendor process read system properties varies.
-on property:sys.boot_completed=1
-    setprop vendor.dsa.boot_completed 1
-
 # Developer mode. dsa-channeld sets vendor.dsa.adb as the host says: 1 while the user's
 # developer mode is on, 0 when it is off. adbd then listens on a
 # socket inside Android only (service.adb.listen_addrs), which dsa-channeld ties to the host's

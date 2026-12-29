@@ -321,7 +321,7 @@ mod daemon {
     }
 
     /// Tells the router once Android has finished booting. Init sets the property the daemon
-    /// may read when `sys.boot_completed` is set (`dsa-channeld.rc`). The property lasts for
+    /// may read when `sys.boot_completed` is set (`init.rc`). The property lasts for
     /// the boot, and the daemon restarts within it, so a late look still sees it.
     #[cfg(target_os = "android")]
     fn watch_boot(router: Arc<Router>) {

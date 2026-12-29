@@ -478,7 +478,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The control channel daemon (`/vendor/bin/dsa-channeld`) is added and runs in its own
   SELinux domain, the only one that may read `/proc/bootconfig`, where the host puts the
   boot's secret. It connects to the host, and tells the host when Android has finished booting
-  (`vendor.dsa.boot_completed`, which init sets) and whether the agent is connected. The host
+  (`vendor.dsa.boot_completed`, which init sets before its other work for a finished boot) and whether the agent is connected. The host
   calls Android active only then.
 - The daemon registers the binder service `io.github.thisisthepy.dsa.channel.IChannel/default`,
   which the agent and the hwcomposer call. `dsa-channel-manifest.xml` declares it in the
