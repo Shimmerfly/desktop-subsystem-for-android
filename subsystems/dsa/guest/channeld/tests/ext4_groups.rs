@@ -65,6 +65,77 @@ impl BlockDevice for Memory {
     }
 }
 
+impl Memory {
+    /// The blocks are lost, and read as zeros.
+    fn forget(&mut self, offset: u64, len: u64) {
+        let blocks = offset / BLOCK..(offset + len) / BLOCK;
+        self.blocks.retain(|at, _| !blocks.contains(at));
+    }
+}
+
+/// What a disk was given, for the states a lost power may leave it in.
+#[derive(Clone)]
+enum Given {
+    Write(u64, Vec<u8>),
+    Discard(u64, u64),
+    Flush,
+}
+
+/// Keeps what `disk` is given.
+struct Recorder<'a> {
+    disk: &'a mut Memory,
+    given: Vec<Given>,
+}
+
+impl BlockDevice for Recorder<'_> {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.disk.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        self.given.push(Given::Write(offset, buf.to_vec()));
+        self.disk.write_at(offset, buf)
+    }
+
+    fn discard(&mut self, offset: u64, len: u64) -> io::Result<()> {
+        self.given.push(Given::Discard(offset, len));
+        self.disk.discard(offset, len)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.given.push(Given::Flush);
+        self.disk.flush()
+    }
+}
+
+/// Calls `check` with every state that a power lost at any moment may leave of `before`, which was `given`
+/// that: all of what came before the last flush, and of what came after it nothing, everything, any one, or
+/// all but one.
+fn after_a_lost_power(before: impl Fn() -> Memory, given: &[Given], check: impl Fn(Memory)) {
+    let state = |kept: &dyn Fn(usize) -> bool| {
+        let mut disk = before();
+        for (_, one) in given.iter().enumerate().filter(|(n, _)| kept(*n)) {
+            match one {
+                Given::Write(at, bytes) => disk.write_at(*at, bytes).unwrap(),
+                Given::Discard(at, len) => disk.forget(*at, *len),
+                Given::Flush => {}
+            }
+        }
+        disk
+    };
+    for end in 0..=given.len() {
+        let flushed = (given[..end].iter())
+            .rposition(|one| matches!(one, Given::Flush))
+            .map_or(0, |at| at + 1);
+        check(state(&|n| n < flushed));
+        check(state(&|n| n < end));
+        for one in flushed..end {
+            check(state(&|n| n < flushed || n == one));
+            check(state(&|n| n < end && n != one));
+        }
+    }
+}
+
 /// A file system of eight groups with metadata_csum, its inode tables packed after the
 /// descriptors as flex_bg packs them, each group with `used` inodes in use and `flags`.
 fn file_system(groups: &[(u64, u16)], clean: bool) -> Memory {
@@ -285,6 +356,45 @@ fn nfr9_zeroed_tables_are_discarded_past_their_used_inodes_and_lose_the_mark() {
     disk.discards.clear();
     assert_eq!(release_zeroed_tables(&mut disk).unwrap(), Released::Nothing);
     assert!(disk.discards.is_empty());
+}
+
+/// The host's power is lost while the tables are given back. What is in use is there, every descriptor is one
+/// the kernel takes, and the next start does the rest.
+#[test]
+fn nfr9_tables_that_a_lost_power_left_half_given_back_lose_nothing_in_use() {
+    let used = |disk: &mut Memory| {
+        let mut inodes = vec![0; 20 * INODE_BYTES as usize];
+        disk.read_at(16 * BLOCK, &mut inodes).unwrap();
+        inodes
+    };
+    let mut groups = vec![(20, BG_INODE_ZEROED)];
+    groups.resize(GROUPS as usize, (0, BG_INODE_UNINIT | BG_INODE_ZEROED));
+    let before = || {
+        let mut disk = file_system(&groups, true);
+        disk.write_at(16 * BLOCK, &[0xC3; 20 * INODE_BYTES as usize])
+            .unwrap();
+        disk
+    };
+    let mut disk = before();
+    let mut recorder = Recorder {
+        disk: &mut disk,
+        given: Vec::new(),
+    };
+    release_zeroed_tables(&mut recorder).unwrap();
+    let given = recorder.given;
+    assert!(given.iter().any(|one| matches!(one, Given::Discard(..))));
+    let inodes = used(&mut disk);
+    after_a_lost_power(before, &given, |mut left| {
+        assert_eq!(used(&mut left), inodes);
+        let (layout, table) = read_layout(&mut left).unwrap();
+        layout.checksums_hold(&table).unwrap();
+        release_zeroed_tables(&mut left).unwrap();
+        let (layout, table) = read_layout(&mut left).unwrap();
+        for g in 0..GROUPS {
+            assert_eq!(layout.group(&table, g).flags & BG_INODE_ZEROED, 0);
+        }
+        assert_eq!(used(&mut left), inodes);
+    });
 }
 
 #[test]

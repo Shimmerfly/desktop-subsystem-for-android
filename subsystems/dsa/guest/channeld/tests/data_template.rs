@@ -72,6 +72,77 @@ impl BlockDevice for Memory {
     }
 }
 
+impl Memory {
+    /// The blocks are lost, and read as zeros.
+    fn forget(&mut self, offset: u64, len: u64) {
+        let blocks = offset / BLOCK..(offset + len) / BLOCK;
+        self.blocks.retain(|at, _| !blocks.contains(at));
+    }
+}
+
+/// What a disk was given, for the states a lost power may leave it in.
+#[derive(Clone)]
+enum Given {
+    Write(u64, Vec<u8>),
+    Discard(u64, u64),
+    Flush,
+}
+
+/// Keeps what `disk` is given.
+struct Recorder<'a> {
+    disk: &'a mut Memory,
+    given: Vec<Given>,
+}
+
+impl BlockDevice for Recorder<'_> {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.disk.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        self.given.push(Given::Write(offset, buf.to_vec()));
+        self.disk.write_at(offset, buf)
+    }
+
+    fn discard(&mut self, offset: u64, len: u64) -> io::Result<()> {
+        self.given.push(Given::Discard(offset, len));
+        self.disk.discard(offset, len)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.given.push(Given::Flush);
+        self.disk.flush()
+    }
+}
+
+/// Calls `check` with every state that a power lost at any moment may leave of `before`, which was `given`
+/// that: all of what came before the last flush, and of what came after it nothing, everything, any one, or
+/// all but one.
+fn after_a_lost_power(before: impl Fn() -> Memory, given: &[Given], check: impl Fn(Memory)) {
+    let state = |kept: &dyn Fn(usize) -> bool| {
+        let mut disk = before();
+        for (_, one) in given.iter().enumerate().filter(|(n, _)| kept(*n)) {
+            match one {
+                Given::Write(at, bytes) => disk.write_at(*at, bytes).unwrap(),
+                Given::Discard(at, len) => disk.forget(*at, *len),
+                Given::Flush => {}
+            }
+        }
+        disk
+    };
+    for end in 0..=given.len() {
+        let flushed = (given[..end].iter())
+            .rposition(|one| matches!(one, Given::Flush))
+            .map_or(0, |at| at + 1);
+        check(state(&|n| n < flushed));
+        check(state(&|n| n < end));
+        for one in flushed..end {
+            check(state(&|n| n < flushed || n == one));
+            check(state(&|n| n < end && n != one));
+        }
+    }
+}
+
 fn put16(b: &mut [u8], at: usize, v: u16) {
     b[at..at + 2].copy_from_slice(&v.to_le_bytes());
 }
@@ -487,4 +558,34 @@ fn nfr9_a_new_data_is_the_template_whatever_its_volume() {
         &|_| {},
     );
     assert!(device.writes.is_empty());
+}
+
+/// The host's power is lost while the template is laid. The next start finds the partition wiped, and lays it
+/// anew, or finds all of the file system.
+#[test]
+fn nfr9_a_template_that_a_lost_power_cut_is_laid_again_or_is_whole() {
+    // A partition that was wiped by its first block alone, as fs_mgr's own wipe leaves it.
+    let before = || {
+        let mut disk = Memory::new(1 << 40);
+        disk.write_at((JOURNAL + 5) * BLOCK, &[0xA5; 100]).unwrap();
+        disk.write_at(BLOCK, &[0x5A; 64]).unwrap();
+        disk
+    };
+    let mut disk = before();
+    let mut recorder = Recorder {
+        disk: &mut disk,
+        given: Vec::new(),
+    };
+    lay_template(&mut recorder, 1 << 40, &mut template().as_slice(), [7; 16]).unwrap();
+    let given = recorder.given;
+    let whole = Cell::new(0);
+    after_a_lost_power(before, &given, |mut left| {
+        if is_wiped(&left.bytes(0, WIPED_PROBE)) {
+            lay_template(&mut left, 1 << 40, &mut template().as_slice(), [7; 16]).unwrap();
+        } else {
+            whole.set(whole.get() + 1);
+        }
+        assert!(left.blocks == disk.blocks, "neither wiped nor whole");
+    });
+    assert!(whole.get() > 0);
 }

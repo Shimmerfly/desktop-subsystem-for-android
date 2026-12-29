@@ -415,6 +415,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         problems += make_image.root_elevation_problems(names, z.read)
         # KeyMint's root key from the host, which only KeyMint may read.
         problems += make_image.keymint_key_problems(names, z.read)
+        # /data's disk, ready before /data is mounted.
+        problems += make_image.data_disk_problems(names, z.read)
         # The host's root certificates among Android's system certificates.
         problems += make_image.cacerts_problems(names, z.read)
         # The hashes of the image's own apps, for the network watchlist service.

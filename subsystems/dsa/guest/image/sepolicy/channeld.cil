@@ -219,7 +219,7 @@
 (allow dsa_data_itable vendor_configs_file (dir (search)))
 (allow dsa_data_itable vendor_configs_file (file (read open getattr)))
 ;
-; Before the helper, init replays /data's journal with /system/bin/e2fsck (dsa-channeld.rc), in
+; Before the helper, init replays /data's journal with /system/bin/e2fsck (dsa-data-disk.rc), in
 ; the platform's fsck domain, which may already read and write userdata_block_device and search
 ; /dev/block. It reaches the partition through its by-name link, which is in block_device's
 ; folder; reading the link is the one thing added.

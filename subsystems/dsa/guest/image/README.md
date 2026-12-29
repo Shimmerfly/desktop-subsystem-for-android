@@ -25,6 +25,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-channeld.rc` | The service that runs the control channel daemon, and the trigger that drops the guest's caches when it asks |
 | `dsa-keymint-key.rc` | Makes the tmpfs folder for KeyMint's root key and starts the daemon's mode that fetches it from the host, on init |
 | `dsa-cacerts.rc` | Binds tmpfs copies of Android's system certificate folders over the originals before the zygote starts, so the daemon can add the root certificates the host added beside Android's |
+| `dsa-data-disk.rc` | Makes `/data`'s disk ready before `/data` is mounted (the template of a new one, the journal's replay, the inode tables), one after another beside the rest of the start |
 | `dsa-watchlist.rc` | Puts the hashes of the image's own apps where Android's network watchlist service looks for them, in place of any older ones, so it does not read every app |
 | `dsa-memory.rc` | Tunes the kernel's memory settings, keeps the base device's zram off, and hands the kernel's drivers the memory the host shares |
 | `dsa-display.rc` | Starts SurfaceFlinger, and so every app, at the density the boot names (the user's main monitor's) |

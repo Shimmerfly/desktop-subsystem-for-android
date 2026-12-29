@@ -5887,6 +5887,16 @@ SNAPSHOTS_START = ["setprop init.svc.apexd-snapshotde stopped", "start apexd-sna
 # odsign's key is used no more once this level is set, and the zygote is the first that must find it
 # so. What post-fs-data does after it goes on while odsign works.
 SIGNING_ENDS = ["wait_for_prop odsign.key.done 1", "setprop keystore.boot_level 1000000000"]
+# The system's flag files, which a script of their own (aconfigd.rc) makes at post-fs and init waited for there.
+# Android 17 makes them at early-init already, and this run then finds that it has nothing to do. The first to
+# need them after that is the keystore, which late-fs starts.
+FLAGS_RC = "SYSTEM/etc/init/aconfigd.rc"
+FLAGS_SERVICE = "system_aconfigd_platform_init"
+# What runs from an APEX that can be updated. None starts before the keystore gave KeyMint the hashes of the
+# modules: code of a module could otherwise say something else there of what the device runs.
+MODULE_HASH = "wait_for_prop keystore.module_hash.sent true"
+MODULE_SERVICES = {"mainline_aconfigd_init", "mainline_aconfigd_socket_service", "derive_sdk", "derive_classpath",
+                   "art_boot"}
 # A removal nothing after it depends on: nothing in the guest runs virtual machines of its own.
 WORK_UNWAITED = [("on post-fs-data", "exec - virtualizationservice system -- /bin/rm -rf "
                                      "/data/misc/virtualizationservice")]
@@ -5911,7 +5921,27 @@ def with_self_tests_beside(rc):
     return "\n".join(lines) + "\n"
 
 
-def with_work_beside(init_rc):
+def with_flags_beside(flags_rc):
+    """The flags' script with init going on beside the program it waited for at post-fs. One that does not run it
+    there is returned as it is."""
+    lines = []
+    section = None
+    for line in flags_rc.splitlines():
+        if line.startswith(("on ", "service ", "import ")):
+            section = line.strip()
+        if section == "on post-fs" and line.strip() == f"exec_start {FLAGS_SERVICE}":
+            lines += [f"    setprop init.svc.{FLAGS_SERVICE} stopped", f"    start {FLAGS_SERVICE}"]
+        else:
+            lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
+def flags_go_beside(flags_rc):
+    """Whether [`with_flags_beside`] has init wait for the program later, so that init.rc has to."""
+    return f"start {FLAGS_SERVICE}" in dict(rc_sections(with_flags_beside(flags_rc))).get("on post-fs", [])
+
+
+def with_work_beside(init_rc, flags_beside=False):
     """The system's init.rc with the programs of WORK_BESIDE beside what does not need them. A
     program this Android does not run is left out; one that has no line left to wait before is
     refused, as its work could then come too late. Services init cannot start hold nothing up:
@@ -5965,6 +5995,12 @@ def with_work_beside(init_rc):
             raise ValueError(f'init.rc has no "{wait_command or wait_section}" after "{command}"')
         before += 1 if wait_command is None else 0
         lines[before:before] = wait
+    if flags_beside:
+        # Before late-fs starts the keystore, and /data is mounted.
+        at = find("on late-fs", None)
+        if at is None:
+            raise ValueError("init.rc has no late-fs to wait for the system's flags in")
+        lines.insert(at + 1, f"    wait_for_prop init.svc.{FLAGS_SERVICE} stopped")
     for section, command, until in WAITS_LATER:
         at = find(section, command)
         before = find(section, until, at or 0)
@@ -6031,6 +6067,44 @@ def work_beside_problems(names, read):
         if SIGNING_FIRST[2] in late and before[:2] != SIGNING_ENDS:
             problems.append("init.rc does not wait for odsign to be done with its key, and lock it, before the "
                             "zygote starts")
+        problems += module_code_problems(late)
+        if FLAGS_RC in names:
+            problems += flags_problems(rc_sections(read(FLAGS_RC).decode(errors="replace")),
+                                       commands.get("on late-fs", []))
+    return problems
+
+
+def module_code_problems(commands):
+    """Whether init, in `commands` of post-fs-data, starts code of a module before KeyMint has the modules'
+    hashes. An init.rc that starts none is no Android's, and has nothing to say here."""
+    starts = [at for at, command in enumerate(commands)
+              if command.split()[0] in ("start", "restart", "exec_start") and command.split()[-1] in MODULE_SERVICES]
+    if not starts:
+        return []
+    if MODULE_HASH not in commands or commands.index(MODULE_HASH) > min(starts):
+        return [f"init.rc starts {commands[min(starts)].split()[-1]}, which is code of an updatable module, before "
+                f"KeyMint has the modules' hashes ({MODULE_HASH})"]
+    return []
+
+
+def flags_problems(flags, late_fs):
+    """What is wrong with how init waits for the system's flag files: `flags` is the sections of their script,
+    `late_fs` the commands of init.rc's late-fs."""
+    commands = [command for trigger, section in flags if trigger == "on post-fs" for command in section]
+    wait = f"wait_for_prop init.svc.{FLAGS_SERVICE} stopped"
+    starts = f"start {FLAGS_SERVICE}" in commands
+    problems = []
+    if f"exec_start {FLAGS_SERVICE}" in commands:
+        problems.append(f"{FLAGS_RC} waits for {FLAGS_SERVICE} in place")
+    if starts and f"setprop init.svc.{FLAGS_SERVICE} stopped" not in commands[:commands.index(f"start {FLAGS_SERVICE}")]:
+        problems.append(f"{FLAGS_RC} does not say that {FLAGS_SERVICE} is stopped before its start, so one init "
+                        "cannot start holds the boot for ever")
+    early = next((at for at, command in enumerate(late_fs) if command.startswith("class_start")), len(late_fs))
+    if starts and wait not in late_fs[:early]:
+        problems.append(f"init.rc starts the early HALs and the keystore without waiting for {FLAGS_SERVICE}, "
+                        "whose flags they read")
+    if not starts and wait in late_fs:
+        problems.append(f"init.rc waits for {FLAGS_SERVICE}, which nothing starts, for ever")
     return problems
 
 
@@ -6433,6 +6507,23 @@ CHANNEL_INSTANCE = "io.github.thisisthepy.dsa.channel.IChannel/default"
 CHANNEL_MANIFEST = "VENDOR/etc/vintf/manifest/dsa-channel.xml"
 VENDOR_SERVICE_CONTEXTS = "VENDOR/etc/selinux/vendor_service_contexts"
 CHANNEL_SERVICE_CONTEXT = f"{CHANNEL_INSTANCE} u:object_r:dsa_channel_service:s0"
+# /data's disk made ready beside the start (dsa-data-disk.rc). What these programs do needs the order: the ext4 of a
+# wiped partition, the journal's replay, the inode tables, and only then the mount.
+DATA_DISK_RC = "SYSTEM/etc/init/dsa-data-disk.rc"
+DATA_DISK_SERVICES = {
+    CHANNELD_RC: ["service dsa_data_template /vendor/bin/dsa-channeld --data-template",
+                  "service dsa_data_itable /vendor/bin/dsa-channeld --data-itable"],
+    DATA_DISK_RC: ["service dsa_data_journal /system/bin/e2fsck -y -E journal_only /dev/block/by-name/userdata"],
+}
+DATA_DISK_SCRIPT = [
+    # Not at early-init: the partition's node may not be there before init, which waits for ueventd.
+    ("on init", ["setprop init.svc.dsa_data_template stopped", "start dsa_data_template"]),
+    ("on fs", ["wait_for_prop init.svc.dsa_data_template stopped", "setprop init.svc.dsa_data_journal stopped",
+               "start dsa_data_journal"]),
+    ("on post-fs", ["wait_for_prop init.svc.dsa_data_journal stopped", "setprop init.svc.dsa_data_itable stopped",
+                    "start dsa_data_itable"]),
+    ("on late-fs", ["wait_for_prop init.svc.dsa_data_itable stopped"]),
+]
 # KeyMint's root key from the host: dsa-channeld --keymint-key, which dsa-channeld.rc defines,
 # writes it to a tmpfs folder that a system script makes and starts it for on init (as init:
 # a vendor script's mkdir runs as vendor_init). The folder's label lets only KeyMint's domain
@@ -8266,6 +8357,41 @@ def endless_waits(name, sections, service=r"dsa_\w+"):
     return problems
 
 
+def data_disk_problems(names, read):
+    """Returns what an image lacks for /data's disk to be ready, step by step, before /data is mounted."""
+    if DATA_DISK_RC not in names:
+        return [f"{DATA_DISK_RC} is missing, so a new /data is formatted as large as the host's volume and a journal "
+                "is not replayed before the inode tables are looked at"]
+    problems = []
+    for name, services in DATA_DISK_SERVICES.items():
+        sections = dict(rc_sections(read(name).decode(errors="replace"))) if name in names else {}
+        for service in services:
+            if service not in sections:
+                problems.append(f"{name} lacks \"{service}\"")
+            elif "oneshot" not in sections[service] or "disabled" not in sections[service]:
+                problems.append(f"{name} would run {service.split()[1]} at other times than {DATA_DISK_RC} says")
+    sections = rc_sections(read(DATA_DISK_RC).decode(errors="replace"))
+    if [section for section in sections if section[0].startswith("on ")] != DATA_DISK_SCRIPT:
+        problems.append(f"{DATA_DISK_RC} does not make /data's disk ready in its order: the template, the journal, "
+                        "the inode tables, and the wait for them in late-fs")
+    problems += endless_waits(DATA_DISK_RC, sections)
+    for name in names:
+        # The scripts init reads: any other file by this name is nobody's.
+        if not re.fullmatch(r"[A-Z_]+/etc/init/(hw/)?[^/]+\.rc", name):
+            continue
+        for trigger, commands in rc_sections(read(name).decode(errors="replace")):
+            for command in commands:
+                words = command.split()
+                # Android's cppreopts.rc mounts the other system partition by a list of its own, with no /data in it.
+                if words[0] == "mount_all" and "--early" not in words and words[-1].rsplit("/", 1)[-1] != (
+                        "fstab.postinstall") and (trigger != "on late-fs" or name.startswith("SYSTEM/")):
+                    problems.append(f"{name} mounts /data at \"{trigger}\", which may be before its disk is ready")
+                if name != DATA_DISK_RC and words[0] in ("start", "restart", "exec_start") and (
+                        words[-1] in ("dsa_data_template", "dsa_data_journal", "dsa_data_itable")):
+                    problems.append(f"{name} runs {words[-1]} at \"{trigger}\", beside what {DATA_DISK_RC} does")
+    return problems
+
+
 def cacerts_problems(names, read):
     """Returns what an image with the daemon lacks for the host's root certificates among
     Android's system certificates: the setup service, the system script that makes the tmpfs
@@ -8910,6 +9036,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         prebuilt = {apk: entry for apk, entry in prebuilt_oat(names, zin.read).items()
                     if not removed(apk, has_hwcomposer, has_power, has_gnss, has_sensors, has_camera, host_wifi)
                     and cellular_app_member(apk) is None}
+        # Read here for the same reason: init.rc is changed by it, and is copied after it.
+        flags_rc = zin.read(FLAGS_RC).decode() if FLAGS_RC in names else ""
         # The apps of a boot with the computer's SIM, from where the build has them to where only
         # such a boot finds them.
         cellular_members = {name: target for name in sorted(names) if (target := cellular_app_member(name))}
@@ -9083,6 +9211,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                                                  + (["system/etc/init/dsa-su-guard.rc 0 0 644 capabilities=0x0",
                                                      "system/etc/init/dsa-keymint-key.rc 0 0 644 capabilities=0x0",
                                                      "system/etc/init/dsa-cacerts.rc 0 0 644 capabilities=0x0",
+                                                     "system/etc/init/dsa-data-disk.rc 0 0 644 capabilities=0x0",
                                                      "system/etc/init/dsa-watchlist.rc 0 0 644 capabilities=0x0",
                                                      "system/xbin 0 2000 755 capabilities=0x0"]
                                                     if channeld_payload is not None else [])
@@ -9149,11 +9278,14 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 data = with_ext4_payload(data, name, otatools, Path(dest).parent)
             if name == INIT_RC:
                 # The Widevine module's image, laid over /vendor/apex before apexd-bootstrap.
-                data = with_work_beside(with_self_tests_beside(with_widevine_early(data.decode())))
+                data = with_work_beside(with_self_tests_beside(with_widevine_early(data.decode())),
+                                        flags_go_beside(flags_rc))
                 # The zygote starts before the network's BPF programs are loaded, where the
                 # framework's system_server waits for them.
                 data = with_zygote_first(
                     data, waits_for_network_programs((framework or {}).get(ANDROID_RUNTIME))).encode()
+            elif name == FLAGS_RC:
+                data = with_flags_beside(data.decode()).encode()
             elif SELF_TEST_RC.match(name):
                 data = with_self_tests_beside(data.decode()).encode()
             info.compress_type = zipfile.ZIP_STORED
@@ -9228,6 +9360,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(SU_GUARD_RC, (HERE / "dsa-su-guard.rc").read_bytes())
             zout.writestr(KEYMINT_KEY_RC, (HERE / "dsa-keymint-key.rc").read_bytes())
             zout.writestr(CACERTS_RC, (HERE / "dsa-cacerts.rc").read_bytes())
+            zout.writestr(DATA_DISK_RC, (HERE / "dsa-data-disk.rc").read_bytes())
             zout.writestr(WATCHLIST_RC, (HERE / "dsa-watchlist.rc").read_bytes())
             zout.writestr(CHANNEL_MANIFEST, (HERE / "dsa-channel-manifest.xml").read_bytes())
         if su_payload is not None:
