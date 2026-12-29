@@ -105,12 +105,30 @@ bool hosted_queue_unmap(struct mm_struct *mm, unsigned long guest, unsigned long
 	unsigned long flags;
 	bool done;
 
-	if (!hosted_is_inside() || mm != current->mm || guest < door->files_from ||
-	    guest + (pages << PAGE_SHIFT) > door->files_to || !READ_ONCE(queue->open))
+	if (!hosted_is_inside() || mm != current->mm || guest < door->takes_from ||
+	    guest + (pages << PAGE_SHIFT) > door->takes_to || !READ_ONCE(queue->open))
 		return false;
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
 	done = hosted_queue_nothing(queue, guest, pages);
+	WRITE_ONCE(door->turn, 0);
+	local_irq_restore(flags);
+	return done;
+}
+
+bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pages)
+{
+	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
+	struct hosted_door *door = &current->thread.door;
+	unsigned long flags;
+	bool done;
+
+	/* As above, the look brings the queue. */
+	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open))
+		return false;
+	local_irq_save(flags);
+	WRITE_ONCE(door->turn, 1);
+	done = hosted_queue_gone(queue, at, pages);
 	WRITE_ONCE(door->turn, 0);
 	local_irq_restore(flags);
 	return done;

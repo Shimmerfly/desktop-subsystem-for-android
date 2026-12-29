@@ -503,6 +503,10 @@ impl Processors {
             false => self.find(hypervisor, seats, seat)?,
         };
         seat.at.store(index, Ordering::SeqCst);
+        let processor = self.processor(index);
+        if H::FORGETS_FOR_ANOTHER && processor.ran.load(Ordering::SeqCst) {
+            processor.outdated.store(true, Ordering::Relaxed);
+        }
         // Whoever took the old processor put the registers here, or holds the lock until then.
         let registers = seat.kept().registers.take();
         if let Some(registers) = registers {

@@ -21,6 +21,11 @@ unsigned long hosted_pieces_again(void);
 bool hosted_page_filled(void *to, const void *from);
 /* Whether the task fills such a page by copying `count` bytes to `to`. */
 bool hosted_page_fills(const void *to, unsigned long count);
+/*
+ * The task took the page at `page` to fill it so. It is new, and nothing is behind it in the kernel's memory:
+ * whoever writes to it there has it brought first.
+ */
+void hosted_page_to_fill(void *page);
 
 /*
  * Whether the bytes of the page at `page` went with the process that had them, which the host or its

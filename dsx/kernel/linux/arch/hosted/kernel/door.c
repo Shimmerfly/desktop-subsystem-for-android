@@ -7,7 +7,7 @@
  * What a call needs that is not in the compartment, the host's calls, a page that is not there or
  * another task, it goes on for in the kernel's process: at the same instruction, on the same stack
  * and with the same registers, up to the call's end. So nothing here is written twice. The code that
- * touches what is not there leaves by that alone, and hosted_go_outside() is such a touch on purpose.
+ * touches what is not there leaves by that alone, and hosted_go_outside() leaves on purpose.
  *
  * All that a thread leaves behind is in the kernel's memory: its registers in its struct hosted_door,
  * and everything else on its stack.
@@ -50,8 +50,10 @@
 
 /* The host's table is in its own memory, which no compartment has. The kernel reads a copy. */
 static struct hosted_host table __ro_after_init;
+#ifdef CONFIG_HOSTED_ARM64
 /* The host's own, which only the kernel's process can read. */
 static const unsigned long *outside __ro_after_init;
+#endif
 
 /* inside_x86_64.S and inside_arm64.S */
 asmlinkage void hosted_inside(struct pt_regs *regs, unsigned long code, unsigned long address);
@@ -82,16 +84,27 @@ void __init hosted_inside_begins(const struct hosted_host *host)
 		hosted_host = &table;
 		return;
 	}
+#ifdef CONFIG_HOSTED_ARM64
 	outside = (const unsigned long *)host;
+#endif
 	hosted_host = &table;
 	hosted_door_finds();
 }
 
 void hosted_go_outside(void)
 {
-	/* Back in the kernel's process the same instruction reads it. */
-	if (hosted_is_inside())
+	if (hosted_is_inside()) {
+#ifdef CONFIG_HOSTED_ARM64
+		/* Back in the kernel's process the same instruction reads it. */
 		(void)READ_ONCE(*outside);
+#else
+		/*
+		 * Every task that waits leaves here. A touch would do as well, but the host would ask the
+		 * hypervisor for all the registers then.
+		 */
+		hosted_direct_out(current->thread.door.words);
+#endif
+	}
 	/* Whoever took the call over changed what is said of the thread. */
 	barrier();
 }
@@ -137,6 +150,8 @@ void hosted_door_open(void)
 	if (WARN_ON_ONCE(hosted_stack_pointer < door_stack() + 512))
 		return;
 	memset(&thread->door, 0, sizeof(thread->door));
+	/* Whatever its processor remembers is another's. */
+	thread->door.forgot = -1;
 	/* A thread that the host has no way in for does not run: its process is ended. */
 	hosted_host->guest_inside(thread->guest, door_stack(), (unsigned long)&thread->door,
 				  (unsigned long)hosted_inside);
@@ -177,7 +192,7 @@ static bool changes_outside(long number, const unsigned long *arguments)
 	case __NR_mremap:
 		return (arguments[3] & MREMAP_FIXED) || !nothing_in(start, length);
 	case __NR_madvise:
-		if (current->thread.door.files_to)
+		if (current->thread.door.takes_to)
 			return false;
 		switch ((int)arguments[2]) {
 		case MADV_NORMAL:
@@ -199,22 +214,35 @@ static bool changes_outside(long number, const unsigned long *arguments)
 		return true;
 	}
 	/* munmap */
-	return !current->thread.door.files_to && !nothing_in(start, length);
+	return !current->thread.door.takes_to && !nothing_in(start, length);
 }
 
 /*
- * A call that takes away what a program has of files alone, no page of which is its own, frees nothing that
- * the host has to take back. So all that is left for the host's process of the program is to have those
- * pages no more, which the thread does itself at the call's end. What a call takes otherwise goes on in the
- * kernel's process, as does this one where a page of the program's comes to it meanwhile.
+ * Whether pages that the program has for itself can go without the kernel's process: the host process has each
+ * at the place of its number, and gives its memory back itself (mm/own.c). Where the pages move among places the
+ * kernel's process alone frees one, and it takes back what a driver holds.
  */
-static void takes_files(long number, const unsigned long *arguments)
+static bool own_go(const struct mm_struct *mm)
+{
+	const struct hosted_queue *queue = (const struct hosted_queue *)mm->context.queue;
+
+	return hosted_host->page_owners && queue && READ_ONCE(queue->open) == 1 &&
+	       !READ_ONCE(mm->context.device_holds);
+}
+
+/*
+ * A call that takes away what a program has of files, and what it has for itself, needs nobody but the host's
+ * process of the program: that is to have those pages no more, and to give back the memory of the program's own,
+ * which the thread does itself at the call's end. What a call takes otherwise goes on in the kernel's process, as
+ * does this one where it comes to a page that the host has more to do with.
+ */
+static void takes_pages(long number, const unsigned long *arguments)
 {
 	unsigned long start = arguments[0], end, length = arguments[1];
 	struct hosted_door *door = &current->thread.door;
 	struct mm_struct *mm = current->mm;
 	struct vm_area_struct *vma;
-	bool files = false;
+	bool own = own_go(mm), takes = false;
 
 	if (number != __NR_munmap &&
 	    (number != __NR_madvise || (int)arguments[2] != MADV_DONTNEED))
@@ -224,16 +252,17 @@ static void takes_files(long number, const unsigned long *arguments)
 		return;
 	VMA_ITERATOR(vmi, mm, start);
 	for_each_vma_range(vmi, vma, end) {
-		files = vma->vm_file && !vma->anon_vma &&
-			!(vma->vm_flags & (VM_PFNMAP | VM_MIXEDMAP | VM_IO | VM_HUGETLB));
-		if (!files)
+		takes = (vma->vm_file && !vma->anon_vma) || (own && !(vma->vm_flags & VM_SHARED));
+		if (vma->vm_flags & (VM_PFNMAP | VM_MIXEDMAP | VM_IO | VM_HUGETLB))
+			takes = false;
+		if (!takes)
 			break;
 	}
 	mmap_read_unlock(mm);
-	if (!files)
+	if (!takes)
 		return;
-	door->files_from = start;
-	door->files_to = end;
+	door->takes_from = start;
+	door->takes_to = end;
 	door->changes_only = true;
 }
 
@@ -377,8 +406,24 @@ static void begins(bool changes_only)
 	door->changes_only = changes_only;
 	door->lost = 0;
 	door->gained = 0;
-	door->files_from = 0;
-	door->files_to = 0;
+	door->takes_from = 0;
+	door->takes_to = 0;
+}
+
+/* Whether the call makes a task, which starts with the caller's extended state. */
+static bool makes_task(long number)
+{
+	switch (number) {
+	case __NR_clone:
+	case __NR_clone3:
+#ifdef __NR_fork
+	case __NR_fork:
+	case __NR_vfork:
+#endif
+		return true;
+	default:
+		return false;
+	}
 }
 
 /* One call. */
@@ -387,6 +432,7 @@ asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
 	struct pt_regs *regs = &current->thread.regs;
 	unsigned long arguments[6];
 	long number;
+	bool makes;
 
 	hosted_shown_visit();
 	*regs = *at;
@@ -395,10 +441,16 @@ asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
 	syscall_get_arguments(current, regs, arguments);
 	begins(number == __NR_mprotect || number == __NR_pkey_mprotect);
 	local_irq_enable();
-	takes_files(number, arguments);
+	takes_pages(number, arguments);
+	/* Whoever watches the thread may change its registers before the call is made. */
+	makes = makes_task(number) && !(read_thread_flags() & WATCHED);
+	if (makes)
+		hosted_maker_begins();
 	if (begins_outside(number, arguments) || (read_thread_flags() & WATCHED))
 		hosted_go_outside();
 	hosted_guest_syscall(regs);
+	if (makes)
+		hosted_maker_ends();
 	return ends(at);
 }
 
@@ -534,7 +586,7 @@ bool hosted_went_outside(unsigned long irqs_on)
 	/* Of a call of the host's and of hosted_go_outside(), whoever called that. */
 	hosted_spent_left(at_touch(current) ? HOSTED_SPENT_MEMORY :
 					      syscall_get_nr(current, &thread->regs),
-			  hosted_spent_place(host_call(ip) || ip - (unsigned long)hosted_go_outside < 64 ?
+			  hosted_spent_place(host_call(ip) || hosted_door_went(ip) ?
 						     hosted_door_caller(words) : ip, sp));
 	/* The rest of the program's registers were in thread->regs as the call began. */
 	hosted_door_rest(thread, words);

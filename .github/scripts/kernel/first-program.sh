@@ -68,7 +68,10 @@ torn)
 signals)
   # x_fr33_a_signal_of_the_programs_own_is_handled_in_its_compartment: the kernel's process is asked for the
   # registers of the program's thread only where the thread left, as for the first touch of its frame's pages.
+  # What leaves without that question shows in the time: a signal takes less than one way out and back.
   awk '
+    /cost: out of the compartment and back \(cpuid\)/ { sub(/.*\(cpuid\)/, ""); out = $2 + 0 }
+    /cost: a signal of its own, handled/ { line = $0; sub(/.*handled/, "", line); split(line, of); took = of[2] + 0 }
     /cost: a signal of its own, handled/ { found = 1; next }
     found && /cost: \.\.\. for [0-9]+ memory:/ {
       for (at = 1; at <= NF; at++) {
@@ -79,7 +82,10 @@ signals)
       seen = rounds > 0
       exit
     }
-    END { exit !seen || asked * 10 > rounds }
+    END {
+      printf "a signal took %d ns, and a way out of the compartment and back %d ns\n", took, out
+      exit !seen || asked * 10 > rounds || (out && took >= out)
+    }
   ' "$said" || { echo "the program's own signals leave its compartment, or were not counted" >&2; exit 1; }
   ;;
 left)

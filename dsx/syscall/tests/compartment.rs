@@ -721,6 +721,8 @@ fn fr48_a_stop_finds_a_thread_whose_processor_another_one_has() {
     let mut other = compartment
         .thread(CODE_AT, DATA_AT + 0x1000)
         .expect("a thread");
+    // It is put on a processor once something is to be had of its registers.
+    other.frame().unwrap();
     assert_eq!(compartment.processors(), 1);
 
     compartment.stop(waits.place()).unwrap();

@@ -97,9 +97,10 @@ void hosted_gather_add(struct mm_struct *mm, unsigned long start, unsigned long 
 /* The host was told of all the task changed from `start` to `end`. */
 void hosted_gather_told(struct mm_struct *mm, unsigned long start, unsigned long end);
 /* Tells it, and waits until the process has none of what was taken from it there. */
-void hosted_gather_flush(struct mm_struct *mm, unsigned long start, unsigned long end);
+struct mmu_gather;
+void hosted_gather_flush(struct mmu_gather *tlb, unsigned long start, unsigned long end);
 /* The same for what the task changed and for what others did who have not told the host yet. */
-void hosted_gather_flush_all(struct mm_struct *mm);
+void hosted_gather_flush_all(struct mmu_gather *tlb);
 /* The pages of a flush are let go of next. */
 void hosted_pages_go(void);
 

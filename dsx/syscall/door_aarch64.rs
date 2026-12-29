@@ -76,7 +76,8 @@ pub(crate) struct Slot {
     pub touched: u64,
     /// Where [`Doorway::ring`] is, for the kernel's code, which has it from here (`direct_arm64.S`).
     pub ring: u64,
-    pub rest: u64,
+    /// What it was called with ([`crate::Exit::Rings`]).
+    pub rings: u64,
 }
 // The kernel has the processors forget by this number what they looked up for its code.
 const _: () = assert!(KERNEL_SPACE == said(KERNELS_DOOR, "HOSTED_KERNEL_SPACE"));
@@ -345,7 +346,10 @@ macro_rules! way {
             "hvc {gone}",
             "Ldsx_door_gone:",
             "udf 0",
+            // The host reads the number in the slot: to ask for a register is a call of the hypervisor's.
             "Ldsx_door_ring:",
+            "mrs x1, tpidr_el1",
+            "str x0, [x1, {rings}]",
             "hvc {ring}",
             "ret",
             "Ldsx_door_end:",
@@ -353,6 +357,7 @@ macro_rules! way {
             call = const EC_SVC,
             data = const EC_DATA_ABORT,
             hears = const offset_of!(Slot, hears),
+            rings = const offset_of!(Slot, rings),
             touch = const ASKED_TOUCH,
             touched = const offset_of!(Slot, touched),
             from_el0 = const FROM_EL0,
@@ -448,7 +453,7 @@ impl Doorway {
 
     /// Whether `at` is an `hvc` of the way. As with [`aarch64::is_hvc`] the processor goes on behind it.
     pub(crate) fn is_hvc(&self, at: u64) -> bool {
-        [self.tell, self.parting, self.gone - 4, self.ring].contains(&at)
+        [self.tell, self.parting, self.gone - 4, self.ring + 8].contains(&at)
     }
 
     /// Whether `at` is in [`Doorway::ring`], which is the kernel's own work: its result is not used, and
@@ -831,7 +836,11 @@ pub(crate) mod tests {
         assert_eq!(code(way.tell), hvc(FROM_EL0.into()));
         assert_eq!(code(way.parting), hvc(PARTING));
         assert_eq!(code(way.gone - 4), hvc(GONE));
-        assert_eq!([0, 4].map(|n| code(way.ring + n)), [hvc(RING), 0xD65F_03C0]);
+        assert_eq!(
+            [8, 12].map(|n| code(way.ring + n)),
+            [hvc(RING), 0xD65F_03C0]
+        );
+        assert!(way.is_hvc(way.ring + 8) && !way.is_hvc(way.ring));
         for eret in [way.told, way.last, way.left] {
             assert_eq!(code(eret), 0xD69F_03E0);
         }
