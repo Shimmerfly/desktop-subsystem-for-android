@@ -59,8 +59,8 @@ pub struct Guest {
     /// the kernel's memory, and once it last held none of the files it reads.
     rested: AtomicU64,
     rested_files: AtomicU64,
-    /// How far its own memory was put away.
-    away: Mutex<Away>,
+    /// How much the process had worked before all of its own memory was last put away.
+    away: Mutex<Option<u64>>,
     /// Counts the process among those the kernel let go of from when this goes until it ended.
     _left: Option<LetGo>,
     /// The process lives while this does: it ends when the kernel's side drops it, and when
@@ -124,16 +124,6 @@ impl Ending {
 
 /// The kernel's hold on a process, for the count of those it let go of.
 struct LetGo(Arc<Ending>);
-
-/// How far a process's own memory was put away.
-#[derive(Default)]
-struct Away {
-    /// Where to go on, 0 to begin.
-    at: u64,
-    /// What it had worked as the round that is under way began, and as the last whole one did.
-    began: Option<u64>,
-    worked: Option<u64>,
-}
 
 impl Drop for LetGo {
     fn drop(&mut self) {
@@ -1030,22 +1020,18 @@ impl crate::guests::Process for Guest {
         self.peer.worked()
     }
 
-    fn put_away(&self, most: u64) -> Result<u64> {
+    fn put_away(&self, goes_on: &dyn Fn() -> bool) -> Result<(u64, bool)> {
         let worked = self.peer.worked();
         let mut away = self.away.lock().unwrap_or_else(|held| held.into_inner());
-        if away.at == 0 {
-            if worked.is_some() && worked == away.worked {
-                return Ok(0);
-            }
-            away.began = worked;
+        if worked.is_some() && worked == *away {
+            return Ok((0, true));
         }
-        let (gone, next) = self.peer.put_away(away.at, most)?;
-        away.at = next.unwrap_or(0);
-        if next.is_none() {
+        let (gone, whole) = self.peer.put_all_away(goes_on)?;
+        if whole {
             // What it had worked as this began: it may have touched some of it again meanwhile.
-            away.worked = away.began;
+            *away = worked;
         }
-        Ok(gone)
+        Ok((gone, whole))
     }
 
     fn let_go(&self) -> bool {

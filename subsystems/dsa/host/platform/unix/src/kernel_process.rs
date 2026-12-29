@@ -47,6 +47,7 @@ use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
 use dsa_protocol::auth::BootSecret;
 use dsx_process::contain::{Contained, Container};
 use dsx_process::hypervisor::Unusable;
+use dsx_process::orders::Quiet;
 
 use crate::kernel_link::{place, Form, KernelProcess};
 use crate::log_reader::LogReaderPlace;
@@ -815,8 +816,12 @@ impl GuestLauncher for KernelLauncher {
     }
 
     /// The kernel's process does it by itself.
-    fn let_go_of_unused(&mut self) {
-        if let Err(why) = self.orders.let_go() {
+    fn let_go_of_unused(&mut self, quiet: Quiet) {
+        let told = match quiet {
+            Quiet::Soon => self.orders.let_go_before_resting(),
+            Quiet::Rests => self.orders.let_go(),
+        };
+        if let Err(why) = told {
             eprintln!("memory: Android's kernel keeps what it does not use: {why}");
         }
     }
