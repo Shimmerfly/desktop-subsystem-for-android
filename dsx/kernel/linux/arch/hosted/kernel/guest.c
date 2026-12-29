@@ -27,6 +27,7 @@
 #include <trace/events/sched.h>
 
 #include <asm/answers.h>
+#include <asm/carries.h>
 #include <asm/ending.h>
 #include <asm/door.h>
 #include <asm/host.h>
@@ -63,6 +64,8 @@ void hosted_regs_whole(struct task_struct *task)
 	/* In the compartment the processor itself has the rest, and hands it over as the call leaves. */
 	if (task == current)
 		hosted_go_outside();
+	else
+		hosted_carried_home(task);
 	if (thread->whole)
 		return;
 	/*
@@ -726,7 +729,7 @@ void hosted_guest(void)
 	struct pt_regs *regs = &thread->regs;
 	struct hosted_spent_began began;
 	struct hosted_left left;
-	bool asked = false, runs_on = false;
+	bool asked = false, runs_on = false, over;
 	unsigned long answered = 0;
 
 	for (;;) {
@@ -852,13 +855,16 @@ run:
 		}
 		hosted_host->guest_run(thread->guest, (unsigned long *)regs, how, &left);
 		hosted_test_lends(NULL);
+		/*
+		 * The task sleeps if its thread carried the processor, and nothing here is to be done for it before it
+		 * is woken: the call goes on at once.
+		 */
+		over = left.reason == HOSTED_LEFT_INSIDE && hosted_went_outside(left.detail);
 		not_near();
 		hosted_spent_stopped();
 		hosted_pages_behind();
 		if (left.reason == HOSTED_LEFT_INSIDE) {
-			/* The call goes on to its end here, and what it leaves to do is the loop's. */
-			bool over = hosted_went_outside(left.detail);
-
+			/* The call went on to its end, and what it leaves to do is the loop's. */
 			local_irq_enable();
 			if (!over)
 				do_group_exit(SIGKILL);

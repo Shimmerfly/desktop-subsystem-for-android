@@ -1285,6 +1285,8 @@ impl crate::guests::Process for Guest {
         None
     }
 
+    fn makes_next(self: Arc<Self>) {}
+
     fn none_waits(&self) {}
 
     fn set_debug(&self, place: u32, words: &Words) -> Option<bool> {

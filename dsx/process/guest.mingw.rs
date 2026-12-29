@@ -25,6 +25,7 @@ use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::file::Held;
 use dsx_memory::{AddressSpace, Change, Changes, Pool, VIEW};
 use dsx_syscall::channel::no_way;
+use dsx_syscall::channel::Back;
 use dsx_syscall::stop as stops;
 use dsx_syscall::{Channel, Compartment, Exit, Reply, Request, Stops, Thread, ALL_WENT};
 use inside::{Inside, Next};
@@ -1109,7 +1110,8 @@ fn thread(
     channel: Channel,
     mut steps: Option<Steps>,
 ) -> Result<Option<i32>, Failure> {
-    let mut waits = false;
+    // Any but the first may be made before the kernel has a use for it.
+    let mut waits = steps.is_none();
     loop {
         match one(process, &channel, steps.take(), waits)? {
             Over::Thread(status) => return Ok(status),
@@ -1218,12 +1220,30 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
         }
     };
     let mut inside = Inside::default();
+    // What the thread waits on in its processor's place, for the request it is about to say.
+    let mut near = None;
     loop {
         // The kernel's process is gone: there is nothing this process can do alone.
         let kind = Asked::of(&request);
         let for_piece = matches!(request, Request::Piece { .. });
         let asked = clock();
-        let reply = channel.request_or_after(request, LONG, &rest);
+        let reply = match near.take() {
+            None => channel.request_or_after(request, LONG, &rest),
+            Some(event) => match channel.request_near(request, (LONG, &rest), event) {
+                Ok(reply) => reply,
+                // The kernel's memory has all of what it was at until it runs, whoever ends it.
+                Err(Back) if !process.leaving.enters(&place.within) => {
+                    channel.request_or_after(Request::Outside, LONG, &rest)
+                }
+                Err(Back) => {
+                    if !running.as_mut().is_some_and(registers::goes_on) {
+                        return Err("a thread cannot go on where it left to wait".into());
+                    }
+                    // What others changed meanwhile comes first, as behind any answer.
+                    Some(Reply::Resume)
+                }
+            },
+        };
         spent.waited(kind, asked);
         spent::cycled(channel, spent::On::Waiting);
         let Some(reply) = reply else {
@@ -1453,6 +1473,10 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
                 Next::Left(exit) => break process.told(registers::request(thread, exit)?),
                 Next::Piece(from) => break Request::Piece { from },
                 Next::Outside => break Request::Outside,
+                Next::Waits(event) => {
+                    near = Some(event);
+                    break Request::Outside;
+                }
             };
         };
         if !matches!(asked, Request::Piece { .. }) {

@@ -436,8 +436,13 @@ pub trait Process: Send + Sync + 'static {
     /// and where it runs from here on. `None` when none waits.
     fn waiting(&self) -> Option<(Arc<Channel>, u32)>;
 
-    /// No thread waits any more: the process is to run another program, which none of this one's threads
-    /// takes part in.
+    /// The process was just given a thread. Where that is likely to go on, one more is made that waits as those of
+    /// [`Process::waits_on`] do, beside whatever the kernel does: nobody waits for it but who needs it before it
+    /// is there. The next thread of a program starts as every other of it, so nothing of it has to be guessed.
+    fn makes_next(self: Arc<Self>);
+
+    /// No thread waits any more, and none is made: the process is to run another program, which none of this
+    /// one's threads takes part in.
     fn none_waits(&self);
 
     /// Has the process apply every change queued for it, also while its threads' code runs.
@@ -1329,7 +1334,12 @@ impl<P: Process> Thread<P> {
             if let Some(thread) = self.inside {
                 lock_wait::inside(processor, self.guest.host_id(), thread);
             }
-            let request = self.channel.reply_and_next(reply);
+            // The thread may come to sleep in the processor's place, and whatever wakes that is heard here then.
+            let ring = (self.inside).and_then(|_| dsx_kernel::start::ring_of(processor));
+            let request = match ring {
+                Some(ring) => self.channel.reply_and_next_beside(reply, ring),
+                None => self.channel.reply_and_next(reply),
+            };
             if self.inside.is_some() {
                 lock_wait::outside(processor);
             }
@@ -3268,11 +3278,13 @@ impl<H: Host> Guests<H> {
         locked(&self.running)
     }
 
-    /// Whether the code of a thread of `guest` runs, or is about to, but for the one on `processor`.
+    /// Whether the code of a thread of `guest` runs, or is about to, but for the one on `processor`. One that sleeps
+    /// in its processor's place is out of its code: it applies what is queued before it runs on.
     fn runs_beside(&self, guest: &Arc<H::Process>, processor: usize) -> bool {
         // In this order: a thread is let go before its processor is another's.
-        (self.running().iter()).any(|(&at, (its, ..))| at != processor && Arc::ptr_eq(its, guest))
-            || self.aways.has(guest)
+        (self.running().iter()).any(|(&at, (its, _, channel))| {
+            at != processor && Arc::ptr_eq(its, guest) && channel.runs_its_code()
+        }) || self.aways.has(guest)
     }
 
     /// Has the process of `space` apply every change queued for it. `false` when it is gone: none of its
@@ -6328,13 +6340,15 @@ impl<H: Host> Spaces for Guests<H> {
             // it first runs it, and those before it may have ended by then.
             None => {
                 locked(&its_space).outlived = true;
-                match guest.waiting() {
+                let channel = match guest.waiting() {
                     Some((channel, at)) => {
                         waited_at = Some(at);
                         channel
                     }
                     None => guest.thread().ok()?,
-                }
+                };
+                guest.clone().makes_next();
+                channel
             }
         };
         // A thread whose code needs pages of the host's starts once it has them
@@ -7405,6 +7419,8 @@ mod tests {
             None
         }
 
+        fn makes_next(self: Arc<Self>) {}
+
         fn none_waits(&self) {}
 
         fn settle(&self) -> bool {
@@ -8123,6 +8139,8 @@ mod tests {
             None
         }
 
+        fn makes_next(self: Arc<Self>) {}
+
         fn none_waits(&self) {}
 
         fn settle(&self) -> bool {
@@ -8395,6 +8413,8 @@ mod tests {
         fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
             None
         }
+
+        fn makes_next(self: Arc<Self>) {}
 
         fn none_waits(&self) {}
 
@@ -10089,6 +10109,8 @@ mod tests {
         fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
             None
         }
+
+        fn makes_next(self: Arc<Self>) {}
 
         fn none_waits(&self) {}
 

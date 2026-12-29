@@ -198,6 +198,47 @@ SYM_INNER_LABEL(hosted_direct_is_out, SYM_L_LOCAL)
 SYM_CODE_END(hosted_direct_pushed)
 
 /*
+ * bool hosted_direct_waits(unsigned long *words)
+ *
+ * As hosted_direct_out(). Where the thread goes on in the compartment is on the stack as it leaves: the host's
+ * code returns there. The kernel's process goes on at %rsi, with that still on the stack.
+ */
+SYM_FUNC_START(hosted_direct_waits)
+.Lwaits_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lwaits_not
+	leaq	.Lwaits_in(%rip), %rax
+	pushq	%rax
+.Lwaits_ready:
+	leaq	.Lwaits_out(%rip), %rsi
+	movabsq	$HOSTED_DOOR_OUT, %rax
+	pushq	%rax
+.Lwaits_pushed:
+	ret
+.Lwaits_out:
+	addq	$8, %rsp
+.Lwaits_not:
+	xorl	%eax, %eax
+	ret
+.Lwaits_in:
+	movl	$1, %eax
+	ret
+SYM_FUNC_END(hosted_direct_waits)
+	WAY	.Lwaits_begin, .Lwaits_ready, hosted_direct_waits_not
+	WAY	.Lwaits_ready, .Lwaits_pushed, hosted_direct_waits_one
+	WAY	.Lwaits_pushed, .Lwaits_out, hosted_direct_waits_two
+
+SYM_CODE_START(hosted_direct_waits_two)
+	addq	$8, %rsp
+SYM_INNER_LABEL(hosted_direct_waits_one, SYM_L_LOCAL)
+	addq	$8, %rsp
+SYM_INNER_LABEL(hosted_direct_waits_not, SYM_L_LOCAL)
+	xorl	%eax, %eax
+	ret
+SYM_CODE_END(hosted_direct_waits_two)
+
+/*
  * bool hosted_direct_forget(bool smap)
  *
  * No entry of the kernel's is a global one, so the bit that allows them means nothing by itself. Any change

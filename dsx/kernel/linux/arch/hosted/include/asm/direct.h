@@ -66,6 +66,11 @@ bool hosted_ring(unsigned long cpu);
  */
 void hosted_direct_out(unsigned long *words);
 /*
+ * As hosted_direct_out(), for a thread that waits in the host: it returns true in the compartment when that
+ * has it go on there, and false in the kernel's process, or when nothing was done.
+ */
+bool hosted_direct_waits(unsigned long *words);
+/*
  * hosted_entry_new() (asm/change_queue.h), where the compartment's first page is at `base`: 0 when it was done.
  * What is before that is for nothing.
  */

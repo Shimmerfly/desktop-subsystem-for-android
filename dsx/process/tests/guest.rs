@@ -927,6 +927,58 @@ fn nfr4_a_thread_that_ended_is_the_processs_next_with_nothing_in_its_registers()
     assert_eq!(guest.wait().unwrap().code(), Some(4));
 }
 
+/// A program that makes threads has the next one there before it asks. Once its threads end it has those, and
+/// none is made that nobody asked for.
+#[test]
+fn nfr4_the_next_thread_is_made_while_none_ended() {
+    if !hypervisor() {
+        return;
+    }
+    let (guest, second, _pool) = two_threads();
+    let guest = Arc::new(guest);
+    let runs = |channel: &dsx_syscall::Channel| {
+        let mut frame = entry();
+        frame[FRAME_RIP] = SECOND_AT;
+        frame[FRAME_FS_BASE] = DATA_AT;
+        channel.reply(Reply::SetFrame(frame));
+        assert_eq!(number_and_first(channel.next()), (GETTID, MARK));
+    };
+    assert!(guest.waiting().is_none());
+    let mut last = second;
+    for _ in 0..3 {
+        guest.clone().makes_next();
+        // Who asks before it is there waits for that very one. One more is not made beside it.
+        guest.clone().makes_next();
+        let (next, _) = guest.waiting().expect("one was being made");
+        assert!(guest.waiting().is_none());
+        assert!(!Arc::ptr_eq(&next, &last));
+        runs(&next);
+        last = next;
+    }
+    // One ends, and is the next. Another is not made for it.
+    assert!(guest.waits_on(&last));
+    last.reply(Reply::Again);
+    let (next, _) = guest.waiting().unwrap();
+    assert!(Arc::ptr_eq(&next, &last));
+    guest.clone().makes_next();
+    assert!(guest.waiting().is_none());
+    // None is left, nor on its way, as another program is to run.
+    guest.clone().makes_next();
+    guest.none_waits();
+    assert!(guest.waiting().is_none());
+    // Whoever made the last one lets go of the process right after it said so.
+    let mut held = guest;
+    let guest = loop {
+        match Arc::try_unwrap(held) {
+            Ok(guest) => break guest,
+            Err(still) => held = still,
+        }
+        std::thread::yield_now();
+    };
+    guest.channel.reply(Reply::Exit(4));
+    assert_eq!(guest.wait().unwrap().code(), Some(4));
+}
+
 #[test]
 fn fr48_a_guest_process_runs_another_program_with_nothing_of_the_first_left() {
     if !hypervisor() {

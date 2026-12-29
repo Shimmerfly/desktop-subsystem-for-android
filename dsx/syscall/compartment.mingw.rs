@@ -3407,6 +3407,63 @@ mod tests {
         });
     }
 
+    /// A thread that left goes on in the kernel's code of the compartment when nobody took its work over, with
+    /// the registers that a function keeps. When somebody does, its own code goes on after that as ever.
+    #[test]
+    fn x_fr33_a_thread_that_left_goes_on_where_it_was() {
+        // push rdi; mov rdi, imm64; mov rbx, 7; lea rax, [inside]; push rax; lea rsi, [outside];
+        // mov rax, imm64; jmp rax; inside: pop rdi; mov [rdi + 80], rbx; ret; outside: nop; nop; ud2
+        let kernel_base = 0x12_3456_0000u64;
+        let mut code = vec![0x57, 0x48, 0xBF];
+        code.extend((kernel_base + DATA + LEFT).to_le_bytes());
+        code.extend([0x48, 0xC7, 0xC3, 7, 0, 0, 0]);
+        // From behind each `lea`: what is between, and then the place.
+        code.extend([0x48, 0x8D, 0x05, 20, 0, 0, 0, 0x50]);
+        code.extend([0x48, 0x8D, 0x35, 18, 0, 0, 0]);
+        code.extend([0x48, 0xB8]);
+        code.extend(crate::door::Doorway::get().out.to_le_bytes());
+        code.extend([0xFF, 0xE0]);
+        let inside = code.len() as u64;
+        code.extend([0x5F, 0x48, 0x89, 0x5F, 0x50, 0xC3]);
+        let outside = code.len() as u64;
+        code.extend([0x90, 0x90, 0x0F, 0x0B]);
+        // The two places as the instructions have them.
+        let named = |at: usize| {
+            let from = i32::from_le_bytes(code[at..at + 4].try_into().unwrap()) as u64;
+            at as u64 + 4 + from
+        };
+        assert_eq!((named(21), named(29)), (inside, outside));
+        with_door(&code, CALLS, |compartment, thread, kernel, data| {
+            assert_eq!(kernel.base, kernel_base);
+            assert!(!thread.goes_on(), "it did not leave");
+            assert_eq!(thread.run().unwrap(), Exit::Outside);
+            assert_eq!(word(data, STATE as usize) as u32, crate::door::OUTSIDE);
+            assert_eq!(word(data, LEFT as usize + 16 * 8), kernel_base + outside);
+            // A stop that comes meanwhile is for the code that goes on.
+            compartment.stop(thread.place()).unwrap();
+            assert!(thread.goes_on());
+            let mut left = thread.run().unwrap();
+            if left == Exit::Stopped {
+                left = thread.run().unwrap();
+            }
+            assert_eq!(left, RETURNED);
+            assert_eq!(thread.frame().unwrap()[0], 7);
+            assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+
+            // It left again, was to go on, and is somebody else's work after all.
+            let mut frame = thread.frame().unwrap();
+            frame[16] -= 2;
+            thread.set_frame(&frame).unwrap();
+            assert_eq!(thread.run().unwrap(), Exit::Outside);
+            assert!(thread.goes_on());
+            (frame[0], frame[16]) = (0x55, frame[16] + 2);
+            thread.set_frame(&frame).unwrap();
+            assert!(!thread.goes_on());
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            assert_eq!(thread.frame().unwrap()[0], 0x55);
+        });
+    }
+
     /// Whoever ends the thread's host thread in the middle of the way out finds the kernel's work where that code
     /// was: nothing is lost with the words that were not all written.
     #[test]

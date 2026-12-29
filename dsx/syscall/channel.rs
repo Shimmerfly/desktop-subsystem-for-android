@@ -18,6 +18,7 @@
 //! the kernel's side worked for a call and how long the thread ran before it asked the next thing, which
 //! each writes beside what it says. Only calls for which both are short keep the two sides awake.
 
+use std::cell::Cell;
 use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -519,6 +520,9 @@ const CALLED: u32 = 1;
 const TAKEN: u32 = 2;
 const ANSWERED: u32 = 3;
 const CLOSED: u32 = 4;
+/// As [`CALLED`], of a thread that may take back what it asked ([`Channel::request_near`]). Whoever of the
+/// two sides puts another state in the place of this one has what the thread left.
+const NEARBY: u32 = 5;
 
 /// What the kernel's word of sleep holds while the thread runs free ([`Channel::let_go`]): the
 /// thread's side rings its process's bell when it asks, rather than waking a sleeper. A thread
@@ -571,6 +575,8 @@ pub(crate) struct Slot {
     worked: AtomicU32,
     // Whether the thread expects its answer to take long, and so sleeps for it.
     expects_long: AtomicU32,
+    // The kernel's side was rung beside the channel, and found nothing asked ([`Channel::reply_and_next_beside`]).
+    rung: AtomicU32,
     #[cfg(feature = "counts")]
     counts: counts::Kept,
 }
@@ -724,6 +730,8 @@ struct Waits {
     owes: bool,
     /// For that short time once more, from when the kernel's side is seen to work on what was asked.
     twice: bool,
+    /// What else ends the sleep, as the host knows it. No side waits awake or hands over with one.
+    beside: Option<usize>,
 }
 
 /// A side that owes no wake and waits awake before it sleeps.
@@ -731,7 +739,29 @@ const NEAR: Waits = Waits {
     awake: true,
     owes: false,
     twice: false,
+    beside: None,
 };
+
+/// The thread was rung and has its request back ([`Channel::request_near`]): the kernel's side knows nothing of
+/// it, and is with the answer before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Back;
+
+/// What a thread that asks as [`Channel::request_near`] waits for beside its answer.
+struct Beside<'a> {
+    event: usize,
+    back: &'a Cell<bool>,
+}
+
+/// What ended a side's sleep that had something beside its own event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum Woken {
+    Itself,
+    Beside,
+    /// The time was over.
+    Late,
+}
 
 /// Why the kernel's side stays no longer near a thread that runs on ([`Channel::stay`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -982,7 +1012,7 @@ impl Channel {
     /// Tells the kernel's side why the thread left its compartment and waits for what it does
     /// next. `None` when the channel is closed, before or during the wait.
     pub fn request(&self, request: Request) -> Option<Reply> {
-        self.ask(request, None)
+        self.ask(request, None, None)
     }
 
     /// [`Channel::request`] that calls `meanwhile` once if the answer takes longer than `long`.
@@ -992,7 +1022,35 @@ impl Channel {
         long: Duration,
         meanwhile: &dyn Fn(),
     ) -> Option<Reply> {
-        self.ask(request, Some((long, meanwhile)))
+        self.ask(request, Some((long, meanwhile)), None)
+    }
+
+    /// As [`Channel::request_or_after`], and the kernel's side is not woken for the request: it takes it when it
+    /// is woken by something else ([`Channel::reply_and_next_beside`]). Until then the thread waits for `beside`
+    /// as well, an event of the host's, and has the request back once that is rung.
+    pub fn request_near(
+        &self,
+        request: Request,
+        (long, meanwhile): (Duration, &dyn Fn()),
+        beside: usize,
+    ) -> Result<Option<Reply>, Back> {
+        let back = Cell::new(false);
+        let near = Beside {
+            event: beside,
+            back: &back,
+        };
+        let reply = self.ask(request, Some((long, meanwhile)), Some(near));
+        match back.get() {
+            true => Err(Back),
+            false => Ok(reply),
+        }
+    }
+
+    /// Whether the thread runs, or is about to: it waits for nothing of the kernel's side's. One that wrote what
+    /// it changed before it asks this, and one that has its request back, see each other.
+    pub fn runs_its_code(&self) -> bool {
+        fence(Ordering::SeqCst);
+        matches!(self.slot().state.load(Ordering::SeqCst), IDLE | ANSWERED)
     }
 
     /// Whether the wait of the last request is over: there is an answer, or the channel is
@@ -1002,7 +1060,12 @@ impl Channel {
         state == ANSWERED || state == CLOSED
     }
 
-    fn ask(&self, request: Request, late: Option<(Duration, &dyn Fn())>) -> Option<Reply> {
+    fn ask(
+        &self,
+        request: Request,
+        late: Option<(Duration, &dyn Fn())>,
+        near: Option<Beside<'_>>,
+    ) -> Option<Reply> {
         let slot = self.slot();
         let changes_memory = request.changes_memory();
         #[cfg(feature = "counts")]
@@ -1077,14 +1140,27 @@ impl Channel {
         #[cfg(feature = "counts")]
         slot.counts.asks();
         slot.state
-            .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(
+                IDLE,
+                if near.is_some() { NEARBY } else { CALLED },
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
             .ok()?;
         // The kernel's side may have let the thread go since the look above ([`Channel::go`]). The
         // mark stays then: it may be there for the next request already. If it is not, the kernel's
         // side takes it away with the request ([`Channel::next`]). One that has the request already
         // needs no bell for it.
         let mut waits = NEAR;
-        if away {
+        if let Some(near) = &near {
+            // The kernel's side says that it was rung and then looks for the request, and this does it the
+            // other way round.
+            if slot.rung.swap(0, Ordering::SeqCst) != 0 {
+                self.calls();
+            }
+            waits.awake = false;
+            waits.beside = Some(near.event);
+        } else if away {
             self.shared.ring();
         } else {
             match self.finds_asleep(Side::Kernel) {
@@ -1093,6 +1169,7 @@ impl Channel {
                         awake: false,
                         owes: true,
                         twice: false,
+                        beside: None,
                     }
                 }
                 Ok(()) => self.shared.wake(Side::Kernel),
@@ -1104,9 +1181,19 @@ impl Channel {
         // Another thread of this process is to change its memory before the answer comes.
         waits.twice = changes_memory && self.shared.wake_mapper();
         self.shared.wake_leader();
-        let (state, _slept) = self.wait(Side::Caller, waits, late, |state| {
-            state == ANSWERED || state == CLOSED
-        });
+        let over = |state| state == ANSWERED || state == CLOSED;
+        let (mut state, mut _slept) = self.wait(Side::Caller, waits, late, over);
+        if let Some(near) = near.filter(|_| !over(state)) {
+            // It was rung.
+            if self.has_back() {
+                near.back.set(true);
+                return None;
+            }
+            // The kernel's side has it: what rang is for whoever waits for the same next.
+            self.shared.ring_beside(near.event);
+            waits.beside = None;
+            (state, _slept) = self.wait(Side::Caller, waits, late, over);
+        }
         if state == CLOSED {
             return None;
         }
@@ -1207,6 +1294,35 @@ impl Channel {
         Some(reply)
     }
 
+    /// The thread that asks as [`Channel::request_near`] leaves its request to the kernel's side, which is woken
+    /// if it sleeps. Nothing when it has it already.
+    fn calls(&self) {
+        let called = (self.slot().state).compare_exchange(
+            NEARBY,
+            CALLED,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+        if called.is_ok() {
+            let _ = self.wake(Side::Kernel);
+        }
+    }
+
+    /// The thread takes its request back. `false` when the kernel's side has it, or the channel is closed.
+    fn has_back(&self) -> bool {
+        let slot = self.slot();
+        let back = slot
+            .state
+            .compare_exchange(NEARBY, IDLE, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok();
+        if back {
+            slot.caller_asleep.store(0, Ordering::SeqCst);
+            // Whoever rang the kernel's side until now wrote why before, and the thread looks for that next.
+            slot.rung.store(0, Ordering::SeqCst);
+        }
+        back
+    }
+
     /// Waits for the guest thread's next request. `None` when the channel is closed.
     ///
     /// The request of a thread that was let go ([`Channel::let_go`]) is taken once it is there
@@ -1255,6 +1371,7 @@ impl Channel {
             CALLED => "called: the thread asked and the kernel's side has not taken it",
             TAKEN => "taken: the kernel's side took the request and has not answered",
             ANSWERED => "answered: the thread has not taken the answer yet",
+            NEARBY => "nearby: the thread left something and may take it back",
             CLOSED => "closed",
             _ => "in no known state",
         }
@@ -1437,8 +1554,36 @@ impl Channel {
             awake,
             owes,
             twice: false,
+            beside: None,
         };
         self.take_as(waits, None)
+    }
+
+    /// As [`Channel::reply_and_next`], of a thread that may ask as [`Channel::request_near`]. The kernel's side
+    /// sleeps for `beside` as well, an event of the host's, and takes such a request only once that is rung. A
+    /// ring that comes before the thread asked is kept.
+    pub fn reply_and_next_beside(&self, reply: Reply, beside: usize) -> Option<Request> {
+        let (asleep, close) = self.say(reply);
+        if asleep {
+            self.shared.wake(Side::Caller);
+        }
+        let waits = Waits {
+            awake: close,
+            owes: false,
+            twice: false,
+            beside: Some(beside),
+        };
+        let ready = |state| state == CALLED || state == CLOSED;
+        loop {
+            let (state, slept) = self.wait(Side::Kernel, waits, None, ready);
+            if ready(state) {
+                return self.taken(slept);
+            }
+            let slot = self.slot();
+            slot.rung.store(1, Ordering::SeqCst);
+            let _ =
+                (slot.state).compare_exchange(NEARBY, CALLED, Ordering::SeqCst, Ordering::SeqCst);
+        }
     }
 
     /// Writes the answer, and says whether the thread sleeps and is to be woken for it, and whether the
@@ -1920,7 +2065,12 @@ impl Channel {
             }
             slept = true;
             let most = late.map(|(long, _)| long);
-            let woken = if std::mem::take(&mut owes) {
+            let woken = if let Some(beside) = waits.beside {
+                match self.shared.sleep_beside(side, beside, most) {
+                    Woken::Beside => return (state.load(Ordering::SeqCst), slept),
+                    woken => woken == Woken::Itself,
+                }
+            } else if std::mem::take(&mut owes) {
                 self.shared.hand_over(side, most)
             } else {
                 self.shared.sleep(side, most)
@@ -2118,6 +2268,155 @@ mod tests {
         true
     }
 
+    /// An event of the host's that is set by itself until a wait takes it.
+    #[cfg(windows)]
+    fn event() -> std::os::windows::io::OwnedHandle {
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        // SAFETY: an event with no name, and the handle is the result's alone.
+        unsafe {
+            let event = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
+            assert!(!event.is_null());
+            std::os::windows::io::OwnedHandle::from_raw_handle(event as _)
+        }
+    }
+
+    #[cfg(windows)]
+    fn rings(event: &std::os::windows::io::OwnedHandle) {
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: the event is open.
+        let rung =
+            unsafe { windows_sys::Win32::System::Threading::SetEvent(event.as_raw_handle() as _) };
+        assert_ne!(rung, 0);
+    }
+
+    #[cfg(windows)]
+    fn number_of(event: &std::os::windows::io::OwnedHandle) -> usize {
+        use std::os::windows::io::AsRawHandle;
+        event.as_raw_handle() as usize
+    }
+
+    #[cfg(windows)]
+    const AWHILE: (Duration, &dyn Fn()) = (Duration::from_secs(60), &|| ());
+
+    /// The kernel's side waits awake as the thread leaves something that it may take back, and goes to sleep for
+    /// all that. It has the thread's next request, and none of the one that was taken back.
+    #[cfg(windows)]
+    #[test]
+    fn nfr4_the_kernels_side_leaves_what_may_be_taken_back() {
+        let channel = Channel::create(Duration::from_millis(5)).unwrap();
+        let (own, near) = (event(), event());
+        std::thread::scope(|scope| {
+            let kernel = scope.spawn(|| {
+                assert_eq!(channel.next(), Some(number(1)));
+                channel.reply_and_next_beside(Reply::Return(1), number_of(&own))
+            });
+            assert_eq!(channel.request(number(1)), Some(Reply::Return(1)));
+            for _ in 0..100 {
+                let waker = scope.spawn(|| {
+                    while channel.asleep(Side::Caller).load(Ordering::SeqCst) == 0 {
+                        std::hint::spin_loop();
+                    }
+                    assert!(!channel.runs_its_code());
+                    rings(&near);
+                });
+                let back = channel.request_near(Request::Outside, AWHILE, number_of(&near));
+                assert_eq!(back, Err(super::Back));
+                assert!(channel.runs_its_code());
+                waker.join().unwrap();
+            }
+            let last = scope.spawn(|| channel.request(number(2)));
+            assert_eq!(kernel.join().unwrap(), Some(number(2)));
+            channel.reply(Reply::Return(2));
+            assert_eq!(last.join().unwrap(), Some(Reply::Return(2)));
+        });
+    }
+
+    /// Whoever rings the kernel's side may do so before the thread has said that it waits. The request is that
+    /// side's then as well.
+    #[cfg(windows)]
+    #[test]
+    fn nfr4_a_ring_before_the_thread_waits_is_not_lost() {
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        let (own, near) = (event(), event());
+        std::thread::scope(|scope| {
+            let kernel = scope.spawn(|| {
+                assert_eq!(channel.next(), Some(number(1)));
+                channel.reply_and_next_beside(Reply::Return(1), number_of(&own))
+            });
+            assert_eq!(channel.request(number(1)), Some(Reply::Return(1)));
+            rings(&own);
+            // Until that side saw it, and sleeps again.
+            while channel.slot().rung.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            let waits =
+                scope.spawn(|| channel.request_near(Request::Outside, AWHILE, number_of(&near)));
+            assert_eq!(kernel.join().unwrap(), Some(Request::Outside));
+            // What rings the thread now comes too late: it has the answer, and somebody else the ring.
+            rings(&near);
+            std::thread::sleep(Duration::from_millis(5));
+            channel.reply(Reply::Return(3));
+            assert_eq!(waits.join().unwrap(), Ok(Some(Reply::Return(3))));
+        });
+    }
+
+    /// Both sides are rung at once, again and again: one of them has what the thread left, and never both.
+    #[cfg(windows)]
+    #[test]
+    fn x_nfr5_what_a_thread_may_take_back_is_had_by_one_side_alone() {
+        const TIMES: u64 = 2000;
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        let (own, near) = (event(), event());
+        std::thread::scope(|scope| {
+            let kernel = scope.spawn(|| {
+                let (mut had, mut said) = (0, channel.next());
+                loop {
+                    match said {
+                        Some(Request::Outside) => had += 1,
+                        Some(Request::Syscall(_)) => {}
+                        None => return had,
+                        other => panic!("{other:?}"),
+                    }
+                    said = channel.reply_and_next_beside(Reply::Resume, number_of(&own));
+                }
+            });
+            assert_eq!(channel.request(number(1)), Some(Reply::Resume));
+            let (mut back, mut answered) = (0, 0);
+            for time in 0..TIMES {
+                let ringer = scope.spawn(|| {
+                    rings(&own);
+                    rings(&near);
+                });
+                match channel.request_near(Request::Outside, AWHILE, number_of(&near)) {
+                    Err(super::Back) => back += 1,
+                    Ok(Some(Reply::Resume)) => answered += 1,
+                    Ok(other) => panic!("{time}: {other:?}"),
+                }
+                ringer.join().unwrap();
+            }
+            channel.close();
+            assert_eq!(kernel.join().unwrap(), answered);
+            assert_eq!(back + answered, TIMES);
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn x_fr35_a_thread_that_waits_near_hears_that_its_channel_closed() {
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        let near = event();
+        std::thread::scope(|scope| {
+            let waits =
+                scope.spawn(|| channel.request_near(Request::Outside, AWHILE, number_of(&near)));
+            while channel.asleep(Side::Caller).load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            channel.close();
+            assert_eq!(waits.join().unwrap(), Ok(None));
+        });
+    }
+
     /// Both sides would wait awake for an hour. The thread finds the kernel's side asleep, and that one
     /// finds the thread asleep after some work: each sleeps at once, and the other hears it.
     #[cfg(windows)]
@@ -2130,6 +2429,7 @@ mod tests {
                     awake: false,
                     owes: false,
                     twice: false,
+                    beside: None,
                 };
                 let first = channel.take_as(asleep, None);
                 let caller = sleeps(&channel, Side::Caller);

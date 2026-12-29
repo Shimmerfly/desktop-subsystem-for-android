@@ -10,6 +10,7 @@
 #include <linux/sched/task_stack.h>
 #include <linux/syscalls.h>
 
+#include <asm/carries.h>
 #include <asm/host.h>
 #include <asm/processor.h>
 #include <asm/ptrace.h>
@@ -66,6 +67,8 @@ int __wrap_task_current_syscall(struct task_struct *target, struct syscall_info 
 	switches = wait_task_inactive(target, state);
 	if (unlikely(!switches) || __real_task_current_syscall(target, info))
 		return -EAGAIN;
+	/* The processor that its thread carries has the thread otherwise, for as long as the task sleeps. */
+	hosted_carried_home(target);
 	if (!target->thread.whole && target->thread.guest) {
 		told = registers_of(target, registers);
 		if (!told || told == HOSTED_REGISTERS_HELD)

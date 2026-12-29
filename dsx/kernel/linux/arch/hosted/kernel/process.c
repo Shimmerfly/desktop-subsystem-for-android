@@ -18,6 +18,7 @@
 #include <linux/sched/task_stack.h>
 #include <linux/string.h>
 
+#include <asm/carries.h>
 #include <asm/ending.h>
 #include <asm/host.h>
 #include <asm/host_pages.h>
@@ -133,6 +134,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->in_syscall = false;
 		/* The maker may be in the kernel's code of a compartment: the new thread is not. */
 		memset(&thread->door, 0, sizeof(thread->door));
+		thread->carried = HOSTED_CARRIED_NOT;
 #ifdef CONFIG_HOSTED_TEST_SPENT
 		thread->asks = 0;
 		thread->asks_since = 0;
@@ -171,8 +173,16 @@ __sched struct task_struct *__switch_to(struct task_struct *from, struct task_st
 
 	if (unlikely(from->mm && READ_ONCE(from->mm->context.ahead)))
 		hosted_space_waits(from);
-	/* A program's compartment runs its own thread alone. */
-	hosted_go_outside();
+	/*
+	 * A program's compartment runs its own thread alone, and the idle task of the processor that the thread
+	 * carries. Another task goes on in the kernel's process, once no thread of its program's stands in for a
+	 * processor with the task's stack still that processor's.
+	 */
+	if (!hosted_switches_inside(from, to)) {
+		hosted_go_outside();
+		if (unlikely(READ_ONCE(to->thread.carried)))
+			hosted_carried_home(to);
+	}
 	/* The scheduler lets go of the task that is left only after this. */
 	this_cpu_write(hosted_runs, to);
 #ifdef CONFIG_HOSTED_LOCK_WAIT
@@ -181,7 +191,9 @@ __sched struct task_struct *__switch_to(struct task_struct *from, struct task_st
 #endif
 	/* The scheduler put the task on this processor, which says so on the task's stack. */
 	end[-HOSTED_STACK_CPU] = task_thread_info(to)->cpu;
-	return hosted_switch_stack(&from->thread.sp, to->thread.sp, from);
+	from = hosted_switch_stack(&from->thread.sp, to->thread.sp, from);
+	hosted_switched();
+	return from;
 }
 
 /* A program takes the place of the one the task ran: nothing of the old one's stays. */
@@ -235,5 +247,6 @@ unsigned long arch_align_stack(unsigned long sp)
  */
 void arch_cpu_idle(void)
 {
-	hosted_host->idle();
+	if (!hosted_idles_inside())
+		hosted_host->idle();
 }

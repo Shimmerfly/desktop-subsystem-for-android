@@ -607,6 +607,8 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 Next::Left(exit) => break registers::request(&thread, exit)?,
                 Next::Piece(from) => break Request::Piece { from },
                 Next::Outside => break Request::Outside,
+                // No thread waits in its processor's place here, and the kernel's process has it as any other.
+                Next::Waits(_) => break Request::Outside,
             };
         };
         if !matches!(asked, Request::Piece { .. }) {

@@ -992,6 +992,8 @@ impl crate::guests::Process for Guest {
         None
     }
 
+    fn makes_next(self: Arc<Self>) {}
+
     fn none_waits(&self) {}
 
     fn settle(&self) -> bool {

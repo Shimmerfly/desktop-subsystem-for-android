@@ -34,7 +34,7 @@ use std::time::Instant;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Threading::{
     CloseThreadpoolWait, CreateEventW, CreateThreadpoolWait, SetEvent, SetThreadpoolWait,
-    WaitForSingleObject, INFINITE, PTP_CALLBACK_INSTANCE, PTP_WAIT,
+    TrySubmitThreadpoolCallback, WaitForSingleObject, INFINITE, PTP_CALLBACK_INSTANCE, PTP_WAIT,
 };
 
 /// A guest process, from the kernel's side.
@@ -74,10 +74,40 @@ pub struct Guest {
     _bell: Bell,
     /// The process's end, and the channels of its threads that it closes.
     watch: Watch,
-    /// The channel of a thread that ended and is to be the process's next one.
-    waits: Mutex<Option<Arc<Channel>>>,
+    /// The thread that is to be the process's next one, and what is told as it is there.
+    waits: Mutex<NextThread>,
+    next_made: Condvar,
     /// How long each step of its start took ([`crate::guests::Process::start_steps`]).
     steps: String,
+}
+
+/// The thread of a process's that waits to be its next one. There is one at most.
+#[derive(Default)]
+struct NextThread {
+    /// Its channel. One that waited for long is gone, and only its channel is here still.
+    channel: Option<Arc<Channel>>,
+    /// One is being made.
+    made: bool,
+    /// A thread of the process ended since the last one began: those that end are the next ones then, and none is
+    /// made ahead.
+    ended: bool,
+}
+
+/// Has a thread of the host's own pool run `work`. When the host has none, nothing runs, and `work` is dropped.
+fn beside(work: impl FnOnce() + Send + 'static) {
+    type Work = Box<dyn FnOnce() + Send>;
+    unsafe extern "system" fn runs(_: PTP_CALLBACK_INSTANCE, work: *mut std::ffi::c_void) {
+        // SAFETY: the box that was given away below, once.
+        let work = unsafe { Box::from_raw(work.cast::<Work>()) };
+        // Nothing may unwind into the host's code.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    }
+    let work: *mut Work = Box::into_raw(Box::new(Box::new(work)));
+    // SAFETY: the callback takes the box, and nothing here uses it any more.
+    if unsafe { TrySubmitThreadpoolCallback(Some(runs), work.cast(), null()) } == 0 {
+        // SAFETY: nobody else has it.
+        drop(unsafe { Box::from_raw(work) });
+    }
 }
 
 /// The host processes of guest processes that the kernel let go of and that have not ended yet: the
@@ -558,6 +588,7 @@ impl Waiting {
             rested: AtomicU64::new(0),
             rested_files: AtomicU64::new(0),
             waits: Mutex::default(),
+            next_made: Condvar::new(),
             away: Mutex::default(),
             _left: None,
             _tie: self.tie,
@@ -829,17 +860,23 @@ impl crate::guests::Process for Guest {
 
     fn waits_on(&self, thread: &Arc<Channel>) -> bool {
         let mut waits = locked(&self.waits);
-        // One that waited for long is gone, and only its channel is here still.
-        let one = waits.as_ref().is_some_and(|it| !it.closed());
+        waits.ended = true;
+        let one = waits.made || waits.channel.as_ref().is_some_and(|it| !it.closed());
         if one || thread.closed() || self.control.is_over() {
             return false;
         }
-        *waits = Some(thread.clone());
+        waits.channel = Some(thread.clone());
         true
     }
 
     fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
-        let channel = locked(&self.waits).take()?;
+        let channel = {
+            let waits = locked(&self.waits);
+            // One that is being made is there sooner than another one would be.
+            let waits = self.next_made.wait_while(waits, |it| it.made);
+            let mut waits = waits.unwrap_or_else(|held| held.into_inner());
+            waits.channel.take()?
+        };
         // It says so as soon as it is done with the thread that ended. `None` when it went, or the process.
         let said = channel.next()?;
         let Request::Start { place } = said else {
@@ -855,6 +892,37 @@ impl crate::guests::Process for Guest {
         #[cfg(feature = "settle-dump")]
         channel.counts_anew();
         Some((channel, place))
+    }
+
+    fn makes_next(self: Arc<Self>) {
+        {
+            let mut waits = locked(&self.waits);
+            let one = waits.made || waits.channel.as_ref().is_some_and(|it| !it.closed());
+            if std::mem::take(&mut waits.ended) || one || self.control.is_over() {
+                return;
+            }
+            waits.made = true;
+        }
+        /// Says that nobody makes one any more, also when nobody did.
+        struct Made(Arc<Guest>, Option<Arc<Channel>>);
+        impl Made {
+            fn is(&mut self, channel: Option<Arc<Channel>>) {
+                self.1 = channel;
+            }
+        }
+        impl Drop for Made {
+            fn drop(&mut self) {
+                let mut waits = locked(&self.0.waits);
+                waits.made = false;
+                waits.channel = self.1.take();
+                self.0.next_made.notify_all();
+            }
+        }
+        let mut made = Made(self, None);
+        beside(move || {
+            let channel = Guest::thread(&made.0).ok();
+            made.is(channel);
+        });
     }
 
     fn none_waits(&self) {

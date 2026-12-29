@@ -111,7 +111,8 @@ pub(crate) struct Slot {
     /// Always 0: the selector that `verw` is given.
     pub none: u16,
     /// Not 0 when a thread behind [`Doorway::failed`] or [`Doorway::gone`] does not go on in the kernel's code, but takes the way
-    /// back with the registers on its kernel stack.
+    /// back with the registers on its kernel stack. [`GOES_ON`] behind [`Doorway::gone`] has it go on in that
+    /// code instead, where the word on top of its stack says.
     pub back: u16,
     /// Not 0 when the kernel's code in the compartment is to hear of the thread's writes to pages that
     /// are not there.
@@ -122,6 +123,9 @@ pub(crate) struct Slot {
     /// in the thread's state segment, of which this is the only word there is ([`state_segment`]).
     pub ist: u64,
 }
+
+/// What [`Slot::back`] says to a thread that goes on where it left.
+pub(crate) const GOES_ON: u16 = 2;
 
 /// Where the words end that the processor writes into a slot. Its stacks begin at a multiple of 16.
 pub(crate) const FRAME_END: u64 = std::mem::offset_of!(Slot, ss) as u64 + 8;
@@ -190,6 +194,8 @@ core::arch::global_asm!(
     ".globl dsx_door_parted",
     ".globl dsx_door_out",
     ".globl dsx_door_gone",
+    ".globl dsx_door_on",
+    ".globl dsx_door_on_end",
     ".globl dsx_door_interrupt",
     ".globl dsx_door_fault",
     ".globl dsx_door_seen",
@@ -248,6 +254,8 @@ core::arch::global_asm!(
     "mov gs:[{address}], rdx",
     "hlt",
     "dsx_door_gone:",
+    "cmp word ptr gs:[{back}], {goes_on}",
+    "je dsx_door_on",
     "cmp word ptr gs:[{back}], 0",
     "jne 16f",
     "ud2",
@@ -256,6 +264,14 @@ core::arch::global_asm!(
     "mov rsp, gs:[{stack}]",
     "sub rsp, {registers}",
     "jmp dsx_door_leave",
+    // The registers that a function keeps are as they were, and rsi. So up to the last of these the kernel's
+    // process can go on where that says, as from any instruction of the way out.
+    "dsx_door_on:",
+    "mov word ptr gs:[{back}], 0",
+    "mov rax, gs:[{state}]",
+    "mov dword ptr [rax], {inside}",
+    "ret",
+    "dsx_door_on_end:",
     ".balign 16",
     "dsx_door_begin:",
     // The processor changed neither the stack nor GS, and no page of the kernel's is there yet.
@@ -553,6 +569,7 @@ core::arch::global_asm!(
     flags = const std::mem::offset_of!(Slot, flags),
     none = const std::mem::offset_of!(Slot, none),
     back = const std::mem::offset_of!(Slot, back),
+    goes_on = const GOES_ON,
     registers = const REGISTERS_LEN,
     fs_base = const 0xC000_0100u32,
     own_gs_base = const 0xC000_0102u32,
@@ -584,6 +601,8 @@ extern "C" {
     static dsx_door_parted: u8;
     static dsx_door_out: u8;
     static dsx_door_gone: u8;
+    static dsx_door_on: u8;
+    static dsx_door_on_end: u8;
     static dsx_door_interrupt: u8;
     static dsx_door_fault: u8;
     static dsx_door_seen: u8;
@@ -623,6 +642,8 @@ pub struct Doorway {
     pub out: u64,
     /// Behind its `hlt`, where the thread takes the way back once [`Slot::back`] says so.
     pub(crate) gone: u64,
+    /// From where to where the thread goes on in the kernel's code after that, with [`GOES_ON`].
+    pub(crate) on: [u64; 2],
     /// Where a thread begins in ring 0 that the host stopped in its own code, with its slot saying
     /// where it was.
     pub(crate) interrupt: u64,
@@ -666,6 +687,7 @@ impl Doorway {
                 parted: at(&raw const dsx_door_parted),
                 out: at(&raw const dsx_door_out),
                 gone: at(&raw const dsx_door_gone),
+                on: [at(&raw const dsx_door_on), at(&raw const dsx_door_on_end)],
                 interrupt: at(&raw const dsx_door_interrupt),
                 fault: at(&raw const dsx_door_fault),
                 seen: at(&raw const dsx_door_seen),
@@ -694,10 +716,10 @@ impl Doorway {
         self.tables.contains(&from).then_some(from)
     }
 
-    /// Whether `at` is in [`Doorway::out`]: all that the kernel's code goes on with is in the registers, with
-    /// the address in rsi.
+    /// Whether `at` is in [`Doorway::out`], or on the way back from there to that code: all that the kernel's
+    /// code goes on with is in the registers, with the address in rsi.
     pub(crate) fn is_going_out(&self, at: u64) -> bool {
-        (self.out..self.gone).contains(&at)
+        (self.out..self.gone).contains(&at) || (self.on[0]..self.on[1]).contains(&at)
     }
 
     /// Whether `at` is on the way back, where it can begin again.
