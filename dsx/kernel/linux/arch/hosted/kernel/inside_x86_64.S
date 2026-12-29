@@ -22,33 +22,18 @@
  * asks the host to have its process do what the call changed (`owes` in asm/door.h).
  */
 SYM_FUNC_START(hosted_inside)
+	call	hosted_branches_guard
 	subq	$8, %rsp
 	testq	%rsi, %rsi
 	jne	2f
 	call	hosted_inside_work
 1:
 	addq	$8, %rsp
-SYM_INNER_LABEL(hosted_inside_tail, SYM_L_GLOBAL)
-	cmpl	$0, HOSTED_DOOR_TAKEN(%rax)
-	jne	3f
-	cmpl	$0, HOSTED_DOOR_OWES(%rax)
-	je	4f
-	orq	$HOSTED_ASKS_CHANGES, %gs:HOSTED_ASKS_AT
-4:
-	ret
-SYM_INNER_LABEL(hosted_inside_tail_end, SYM_L_GLOBAL)
+	/* Its last instructions differ from processor to processor: lib/branches_x86_64.S. */
+	jmp	hosted_inside_tail
 2:
 	call	hosted_inside_touch
 	jmp	1b
-3:
-	movq	HOSTED_DOOR_BACK(%rax), %rsp
-	popq	%r15
-	popq	%r14
-	popq	%r13
-	popq	%r12
-	popq	%rbx
-	popq	%rbp
-	ret
 SYM_FUNC_END(hosted_inside)
 
 /*

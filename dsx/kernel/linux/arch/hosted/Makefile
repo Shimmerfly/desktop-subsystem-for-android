@@ -63,6 +63,11 @@ KBUILD_LDFLAGS += -m aarch64elf
 else
 UTS_MACHINE := x86_64
 KBUILD_CFLAGS += -m64 -mno-red-zone
+# Every indirect branch and every return is a jump to a function that the host picks for its processor,
+# in lib/branches_x86_64.S. What runs in a program is built without them (vdso/Makefile).
+HOSTED_BRANCHES_CFLAGS := -mretpoline-external-thunk -mfunction-return=thunk-extern
+export HOSTED_BRANCHES_CFLAGS
+KBUILD_CFLAGS += $(HOSTED_BRANCHES_CFLAGS)
 KBUILD_AFLAGS += -m64
 KBUILD_LDFLAGS += -m elf_x86_64
 endif

@@ -55,19 +55,21 @@ static unsigned long goes_on(unsigned long fixup, unsigned long result, unsigned
 static unsigned long goes_on(unsigned long fixup, unsigned long result, unsigned long left, u32 *old,
 			     bool *open, unsigned long failed)
 {
+	/* It goes there as the compiler has it, which has one register for it. */
+	register unsigned long to asm("r11") = fixup;
 	unsigned long flags;
 
 	asm volatile("pushfq\n\t"
 		     "orq %[ac], (%%rsp)\n\t"
 		     "popfq\n\t"
-		     "call *%[fixup]\n\t"
+		     "call __x86_indirect_thunk_r11\n\t"
 		     "pushfq\n\t"
 		     "popq %[flags]\n\t"
 		     "pushfq\n\t"
 		     "andq %[not], (%%rsp)\n\t"
 		     "popfq"
 		     : "+a" (result), "+c" (left), [flags] "=&r" (flags)
-		     : [fixup] "r" (fixup), "S" (old), [ac] "i" (AC), [not] "i" (~AC)
+		     : "r" (to), "S" (old), [ac] "i" (AC), [not] "i" (~AC)
 		     : "memory", "cc");
 	*open = flags & AC;
 	return result;

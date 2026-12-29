@@ -102,6 +102,14 @@ impl Host for ThisHost {
     /// On x86-64 and on ARM64 (`HOSTED_INSIDE` in the kernel's Kconfig).
     const RUNS_KERNEL: bool = true;
 
+    /// An ARM64 processor's branches are the same in every image: what it needs is on the way into the kernel.
+    fn branches(&self) -> u32 {
+        #[cfg(target_arch = "x86_64")]
+        return dsx_syscall::compartment::defences().branches as u32;
+        #[cfg(not(target_arch = "x86_64"))]
+        0
+    }
+
     fn piece_there(pool: &Pool, piece: u64) -> u16 {
         // What is given as a whole to be read alone is none of what the kernel's code writes.
         match pool.block().is_some_and(|block| block.all.contains(&piece)) {

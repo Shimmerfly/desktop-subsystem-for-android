@@ -4974,6 +4974,10 @@ fn run_from(
         view,
         shown,
     )?;
+    // SAFETY: as above. The set that runs is behind the pieces that the programs have from the file already
+    // ([`Image::first_moved`]).
+    let whole = unsafe { std::slice::from_raw_parts_mut(memory.address(0), span) };
+    image.uses_branches(whole, spaces.branches())?;
     drop(image);
     drop(source);
     // The pieces of the file may be run already.
