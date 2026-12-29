@@ -24,7 +24,7 @@
 # thousands of processes, on one branch after another, without all the rest.
 #
 # With the input shortage_only there are only windows-lost, which needs no kernel and starts at once, and build ->
-# windows-shortage. Both fill the memory of the computer they run on.
+# windows-shortage and windows-told. The first two fill the memory of the computer they run on.
 
 name: Core kernel test
 
@@ -2743,6 +2743,58 @@ jobs:
             echo "$(basename "$said"): the kernel heard $(grep -ac "hosted_shortage: the host's memory is short" "$said" || true) times that memory is short"
           done | tee "$RUNNER_TEMP/heard.txt"
           { echo '```'; echo "$KERNEL_WORDS"; cat "$RUNNER_TEMP/heard.txt"; tail -n 3 "$RUNNER_TEMP/short.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $failed
+
+  # The same with much of a file mapped by many programs, and a kernel that is only told of a shortage: no memory is
+  # filled. Every table of every program is compared with the records of its pages before and after.
+  windows-told:
+    name: Drop files that programs have mapped again and again (windows, x64, ${{ matrix.does }})
+    if: ${{ inputs.shortage_only }}
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        does: ["files,walks,round,look", "used,look", "round,look", "used,walks,round"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Say which processor this computer has
+        shell: pwsh
+        run: ./.github/scripts/ci/processor.ps1
+
+      # The cache of the job `windows`, which keeps it.
+      - name: Take the cargo cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
+          restore-keys: |
+            core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
+            core-kernel-cargo-windows-${{ runner.os }}-
+
+      - name: Download the kernel with the checks
+        uses: actions/download-artifact@v4
+        with:
+          name: core-kernel-image
+          path: .scratch/kernel-core/out
+
+      - name: Have programs use a file while its pages are dropped
+        timeout-minutes: 45
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process --bins --features settle-dump
+          failed=0
+          for between in 2000 200; do
+            bash ../.github/scripts/kernel/shortage.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/told-$between" "$between" "${{ matrix.does }}" ../.github/scripts/kernel/timed.sh 900 target/debug/dsx-process-kernel.exe || failed=1
+          done
           exit $failed
 
   windows-tests:
