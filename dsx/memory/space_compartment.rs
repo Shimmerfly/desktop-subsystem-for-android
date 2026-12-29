@@ -1182,7 +1182,11 @@ impl AddressSpace {
         let views = std::mem::take(&mut self.views).into_iter();
         unview(to, views.map(|(key, (view, _))| (key, view)))?;
         if let Some(own) = &self.own {
+            // On macOS other memory comes to the same addresses.
+            #[cfg(target_os = "macos")]
             to.release(own.memory())?;
+            #[cfg(not(target_os = "macos"))]
+            to.empties(own.memory())?;
             own.empty()?;
         }
         Ok(())

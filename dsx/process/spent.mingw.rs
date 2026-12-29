@@ -718,6 +718,10 @@ impl Attach for Timed<'_> {
         self.count(3, || Attach::release(self.to, memory))
     }
 
+    fn empties(&self, memory: Memory) -> Result<(), Self::Error> {
+        self.count(3, || Attach::empties(self.to, memory))
+    }
+
     fn host<T>(&self, step: Step, work: impl FnOnce() -> T) -> T {
         let which = match step {
             Step::Give => 0,
