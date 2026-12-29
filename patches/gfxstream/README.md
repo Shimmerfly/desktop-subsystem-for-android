@@ -45,6 +45,9 @@ It adds:
 - a call of a function that the host's driver lacks, or for a device the
   host does not know, that fails by itself instead of ending the
   renderer through an empty entry of the dispatch table;
+- streams of apps that may use the color buffers and Vulkan objects of
+  their own process alone, and the color buffers another process gave
+  them the key of, where the embedder says which streams are an app's;
 - a render thread that sleeps, rather than spins, while it waits for a
   guest call's turn, and stops waiting once the guest process has ended;
 - memory that is returned to the host: retired resources, device

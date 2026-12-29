@@ -67,7 +67,9 @@ class DirectStreamPatchTests(unittest.TestCase):
 class ServeStreamTests(unittest.TestCase):
     def setUp(self):
         self.backend = read(BACKEND)
-        self.serve = function(self.backend,
+        # The one function both entry points serve a stream by, where there are two of them.
+        own = "static int serve_guest_stream("
+        self.serve = function(self.backend, own if own in self.backend else
                               "extern \"C\" DSX_GFX_EXPORT int dsx_gfx_serve_stream(")
 
     def test_pr3_no_thread_pumps_a_guest_stream(self):
