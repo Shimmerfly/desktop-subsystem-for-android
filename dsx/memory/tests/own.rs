@@ -299,6 +299,46 @@ fn fr48_a_page_is_there_again_only_once_no_thread_knows_the_one_before() {
     assert_eq!(code.2.get() - before, 1);
 }
 
+/// A call that takes much away says so a part at a time: these pages are nowhere, and their memory goes back.
+/// The threads that run are told once before the memory of all of them goes, and not for each part.
+#[test]
+fn x_fr33_the_parts_a_call_takes_away_are_told_to_the_threads_together() {
+    let (_pool, mut space, code) = space();
+    space
+        .apply(&code, [own(AT, 8, 4, Access::READ_WRITE)])
+        .unwrap();
+    for page in 0..8 {
+        code.write(AT + page * PAGE, 7);
+    }
+    let parts = (0..4).flat_map(|part| {
+        [
+            Change::Unmap {
+                guest: AT + 2 * part * PAGE,
+                pages: 2,
+            },
+            Change::Drop {
+                pages: 2,
+                at: (4 + 2 * part) * PAGE,
+                own: (4 + 2 * part) * PAGE,
+            },
+        ]
+    });
+    let told = code.2.get();
+    space.apply(&code, parts).unwrap();
+    assert_eq!(
+        code.2.get() - told,
+        2,
+        "before the memory goes, and at the end"
+    );
+    assert_eq!(code.3.get(), 1, "they lie side by side");
+    space
+        .apply(&code, [own(AT, 8, 4, Access::READ_WRITE)])
+        .unwrap();
+    for page in 0..8 {
+        assert_eq!(code.read(AT + page * PAGE), 0);
+    }
+}
+
 /// Those that begin to run are told as soon as everything is in place, and not before: also what is
 /// attached last, and never when a page was left out.
 #[test]
