@@ -10,7 +10,7 @@
 //!
 //!   older fill [<MiB to leave free>]
 //!
-//! On one that somebody uses it asks the same of its own pages alone, which are 112 MiB:
+//! On one that somebody uses it asks the same of its own pages alone, which are 144 MiB:
 //!
 //!   older own <minutes>
 //!
@@ -18,6 +18,10 @@
 //! the two times, for Windows to put them away by itself. Windows does not say where a page of a section is that is in
 //! no working set, so each is timed as it is touched again: one that takes longer than 99 of 100 did that were in memory
 //! for certain was put away. Where memory is plentiful few or none are, and then what is read says nothing.
+//!
+//! Two cases write again after the pages were discarded, once through the view that discarded them and once through
+//! another that kept them: the kernel's memory is written so by the guest processes that have it. A page of those
+//! that reads as anything but what was written last has lost a write.
 //!
 //! What it finds does not make it fail.
 
@@ -70,9 +74,13 @@ mod probe {
         OtherView,
         /// Only read after they came back, and discarded.
         OnlyRead,
+        /// Discarded, and written after that through the same view: they have to read as that.
+        WrittenAfter,
+        /// The same, written through another view that had the pages all the while and was told nothing.
+        WrittenAfterByOther,
     }
 
-    const CASES: [Case; 7] = [
+    const CASES: [Case; 9] = [
         Case::Kept,
         Case::Discarded,
         Case::ReadAtOnce,
@@ -80,6 +88,8 @@ mod probe {
         Case::ZeroedFirst,
         Case::OtherView,
         Case::OnlyRead,
+        Case::WrittenAfter,
+        Case::WrittenAfterByOther,
     ];
 
     fn view(section: HANDLE) -> *mut u8 {
@@ -283,7 +293,7 @@ mod probe {
             let its = of(one, at);
             say_away(case, its, most);
             match case {
-                Case::OtherView => write(of(other, at), 2),
+                Case::OtherView | Case::WrittenAfterByOther => write(of(other, at), 2),
                 Case::ZeroedFirst => write(its, 0),
                 Case::OnlyRead => {
                     read(its);
@@ -304,6 +314,8 @@ mod probe {
                         unsafe { its.add(page * PAGE + 2048).write_volatile(7) };
                     }
                 }
+                Case::WrittenAfter => write(its, 2),
+                Case::WrittenAfterByOther => write(of(other, at), 2),
                 _ => {}
             }
         }
