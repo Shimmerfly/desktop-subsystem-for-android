@@ -10038,10 +10038,12 @@ on post-fs-data
                     "restorecon_recursive /data/system/environ", "restorecon_recursive /data/misc/odsign",
                     "restorecon_recursive /data/misc/odrefresh",
                     "restorecon_recursive /data/misc/apexdata/com.android.art",
+                    # Neither reads a flag or a module's SDK version, so they are made beside both.
+                    "setprop init.svc.art_boot stopped", "start art_boot",
+                    "setprop init.svc.derive_classpath stopped", "start derive_classpath",
                     "wait_for_prop init.svc.mainline_aconfigd_init stopped", "start mainline_aconfigd_socket_service",
                     "wait_for_prop init.svc.derive_sdk stopped",
-                    "setprop init.svc.art_boot stopped", "start art_boot",
-                    "exec_start derive_classpath", "load_exports /data/system/environ/classpath",
+                    "wait_for_prop init.svc.derive_classpath stopped", "load_exports /data/system/environ/classpath",
                     "wait_for_prop init.svc.art_boot stopped", "start odsign",
                     # vold's work on user 0's storage goes on beside odsign.
                     *folded[android], "init_user0", "restorecon --recursive --skip-ce /data",
@@ -10058,12 +10060,12 @@ on post-fs-data
                 made = make_image.with_self_tests_beside(make_image.with_work_beside(rc)).encode()
                 self.assertEqual(make_image.work_beside_problems([make_image.INIT_RC], lambda _: made), [])
                 self.assertEqual(len(make_image.work_beside_problems([make_image.INIT_RC], lambda _: rc.encode())),
-                                 len(make_image.WORK_BESIDE) + 2)
+                                 len(make_image.WORK_BESIDE) + 3)
                 unlocked = made.replace(b"    setprop keystore.boot_level 1000000000\n", b"")
                 self.assertEqual(make_image.work_beside_problems([make_image.INIT_RC], lambda _: unlocked),
                                  ["init.rc does not wait for odsign to be done with its key, and lock it, before "
                                   "the zygote starts"])
-        for needed in ["start odsign", "init_user0", "wait_for_prop odsign.key.done 1"]:
+        for needed in ["start odsign", "init_user0", "exec_start derive_classpath", "wait_for_prop odsign.key.done 1"]:
             with self.assertRaises(ValueError):
                 make_image.with_work_beside(self.WAITED_17.replace(f"    {needed}\n", ""))
 

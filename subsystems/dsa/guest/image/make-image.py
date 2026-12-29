@@ -5947,6 +5947,11 @@ WAITS_LATER = [("on post-fs-data", "wait_for_prop ro.casefolding.adjusted 1", "i
 SIGNING_FIRST = ("on post-fs-data", "wait_for_prop init.svc.mainline_aconfigd_init stopped", "start odsign")
 SIGNING_FOLDERS = ["/data/system/environ", "/data/misc/odsign", "/data/misc/odrefresh",
                    "/data/misc/apexdata/com.android.art"]
+# The class path and ART's properties are made beside the modules' flag files and SDK versions, not after them.
+# derive_classpath reads the lists in the APEXes and the platform's version, and art_boot copies properties:
+# neither asks a flag, nor a module's SDK version. odsign needs all four, and is what waits for them.
+CLASS_PATH = "derive_classpath"
+ART_PROPERTIES = ["setprop init.svc.art_boot stopped", "start art_boot"]
 USER_STORAGE = "init_user0"
 SNAPSHOTS_START = ["setprop init.svc.apexd-snapshotde stopped", "start apexd-snapshotde"]
 # odsign's key is used no more once this level is set, and the zygote is the first that must find it
@@ -6099,10 +6104,17 @@ def with_signing_first(lines, find):
     span = lines[begin:end + 1]
     snapshots = [line for line in span if line.strip() in SNAPSHOTS_START]
     span = [line for line in span if line not in snapshots]
+    ahead = [line for line in span if line.strip() in ART_PROPERTIES]
+    span = [line for line in span if line not in ahead]
+    made = next((i for i, line in enumerate(span) if line.strip() == f"exec_start {CLASS_PATH}"), None)
+    if made is None:
+        raise ValueError(f'init.rc does not run {CLASS_PATH} before "{last}"')
+    span[made] = f"    wait_for_prop init.svc.{CLASS_PATH} stopped"
+    ahead += [f"    setprop init.svc.{CLASS_PATH} stopped", f"    start {CLASS_PATH}"]
     lines[begin:end + 1] = snapshots
     while storage > 0 and (lines[storage - 1].strip() in waits or lines[storage - 1].lstrip().startswith("#")):
         storage -= 1
-    lines[storage:storage] = [f"    restorecon_recursive {folder}" for folder in SIGNING_FOLDERS] + span
+    lines[storage:storage] = [f"    restorecon_recursive {folder}" for folder in SIGNING_FOLDERS] + ahead + span
     return lines + ["", f"on {BEFORE_ZYGOTE}"] + [f"    {command}" for command in SIGNING_ENDS]
 
 
@@ -6182,6 +6194,9 @@ def work_beside_problems(names, read):
         if SIGNING_FIRST[2] in late and before[:2] != SIGNING_ENDS:
             problems.append("init.rc does not wait for odsign to be done with its key, and lock it, before the "
                             "zygote starts")
+        if f"exec_start {CLASS_PATH}" in late:
+            problems.append(f"init.rc waits for {CLASS_PATH} in place")
+        problems += endless_waits(INIT_RC, sections, CLASS_PATH)
         problems += module_code_problems(late)
         if FLAGS_RC in names:
             problems += flags_problems(rc_sections(read(FLAGS_RC).decode(errors="replace")),
