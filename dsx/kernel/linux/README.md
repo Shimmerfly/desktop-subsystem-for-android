@@ -102,6 +102,11 @@ it does not come (`fs/pieces.c`). Nobody waits with a lock that others need. A p
 for that (`file_goes`): it is taken from every program first, and stays when one uses it meanwhile. A write that finds
 the host's volume full waits until such pieces made room (`room_want`), and fails only when none could go.
 
+A page of a file that is used this way is not the kernel's, but its record is, and so is the inode that has it.
+Nobody says when the last use of one is over. So when the host says that nobody looks at the guest any more, what is
+shown goes of which no program has a page, with the records of the pages (`hosted_pieces_rest()`, `fs/places.c`), and
+the inodes can go with the others that nothing uses. What is asked for next is shown again, 64 KiB at a time.
+
 `hosted_disk_writable=` names a disk the guest may write in the same way. It has no `dax`, and what
 was written is on the host's disk once the guest flushed it. What the guest discards takes no room
 there any more, also when it is a few blocks at a time and the host gives room back only in larger

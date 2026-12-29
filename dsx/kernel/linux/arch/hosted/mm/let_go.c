@@ -31,6 +31,10 @@
  * has them as well, in the file that the disk is. The pages of files stay, and with them the inodes
  * that have some, and no pass comes later. A file that is looked at again is read from its folder
  * again.
+ *
+ * What a file system uses as it is in the host's cache is no page of the kernel's, but a record of it is, and
+ * keeps its inode. In either way those go first that no program has in its memory (fs/pieces.c), so that
+ * their inodes can go with the others.
  */
 
 #include <linux/blkdev.h>
@@ -306,8 +310,10 @@ static void drop_only_names(void)
 {
 	unsigned long gone = 0, inodes = 0;
 	struct pass pass = {};
-	u64 start = ktime_get_ns();
+	u64 start;
 
+	hosted_pieces_rest();
+	start = ktime_get_ns();
 	iterate_supers(drop_names_of, &gone);
 	iterate_supers(drop_inodes, &inodes);
 	/* A processor's lists hold the blocks that it looked for last, and pages that just came. */
@@ -328,6 +334,7 @@ static bool drop(bool is_last)
 	struct pass pass = { .is_last = is_last };
 	unsigned long gone = 0, inodes = 0;
 
+	hosted_pieces_rest();
 	/* Pages that were read just now wait on lists of the processors, which hold them. */
 	lru_add_drain_all();
 	iterate_supers(drop_files, &pass);
