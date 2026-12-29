@@ -165,6 +165,10 @@ public sealed class GuideStep : Shown
     public string Title { get; }
     public string Text { get; }
 
+    /// <summary>Something to know before anything is answered, or an empty text.</summary>
+    public string Note { get; set; } = "";
+    public bool HasNote => Note.Length > 0;
+
     /// <summary>Whether what was chosen before leaves anything to be asked here.</summary>
     public Func<bool> IsNeeded { get; init; } = () => true;
 
