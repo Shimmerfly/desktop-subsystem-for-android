@@ -9,6 +9,19 @@
 //! between them, and the device let go of again. Each number is the process's private commit in MiB after
 //! that, with its private memory in RAM behind the slash. The last columns are the threads there were with the
 //! device, how long it took to make it, and how long a copy took, with the wait for the GPU.
+//!
+//! The second table is of the app's name in a title bar, which an app window's program draws into memory with
+//! Direct2D, each time with a target of its own: with the kind of target it asks for now, for which Direct2D
+//! makes a Direct3D device where there is a GPU, and with one that the processor draws. It says what the process
+//! holds after the first and after more of them, how many libraries it has then and which of them are a GPU
+//! driver's, and how long each took.
+//!
+//! Last it compares the pictures of both kinds at 100, 150 and 200%, of names in Latin letters, in Korean, with
+//! an emoji and of one that is cut: the largest difference of a pixel, of 255, and how many pixels differ, as
+//! coverage and as the text looks on a light and on a dark title bar. With the name of a folder behind `look`
+//! it writes each pair there, one above the other, in both title bars.
+//!
+//!   cargo run --release -p dsx-window --example device_memory -- look <folder>
 
 #[cfg(not(windows))]
 fn main() {
@@ -89,6 +102,11 @@ mod windows_only {
 
     pub fn main() {
         if let Some(way) = std::env::args().nth(1) {
+            match way.as_str() {
+                "title" => return titles::one(),
+                "look" => return titles::compare(std::env::args().nth(2).as_deref()),
+                _ => {}
+            }
             let way = way.parse::<usize>().expect("which way");
             return match one(way) {
                 Ok(line) => println!("{line}"),
@@ -117,6 +135,326 @@ mod windows_only {
                 }
             }
         }
+        titles::all(&me);
+    }
+
+    /// An app's name as a title bar has it.
+    mod titles {
+        use super::{memory, settle, shown, TIMES};
+        use std::path::Path;
+        use std::process::Command;
+        use std::time::Instant;
+        use windows::core::{w, Result, PCWSTR};
+        use windows::Win32::Foundation::{HMODULE, RECT};
+        use windows::Win32::Graphics::Direct2D::Common::{
+            D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+        };
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1CreateFactory, ID2D1Factory, D2D1_DRAW_TEXT_OPTIONS_NONE,
+            D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+            D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE,
+            D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1_RENDER_TARGET_USAGE_NONE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+        };
+        use windows::Win32::Graphics::DirectWrite::{
+            DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
+            DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TRIMMING,
+            DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+        use windows::Win32::Graphics::Gdi::{
+            CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject,
+            BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HDC,
+        };
+        use windows_sys::Win32::System::ProcessStatus::{
+            K32EnumProcessModules, K32GetModuleFileNameExW,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+        const KINDS: [(&str, D2D1_RENDER_TARGET_TYPE); 2] = [
+            ("title, as now", D2D1_RENDER_TARGET_TYPE_DEFAULT),
+            ("title, by the processor", D2D1_RENDER_TARGET_TYPE_SOFTWARE),
+        ];
+        const SIZE: (usize, usize) = (480, 46);
+        /// The first face that a title bar looks for.
+        const FACE: PCWSTR = w!("Segoe UI Variable Small");
+        const MORE: usize = 20;
+
+        pub fn all(me: &Path) {
+            println!(
+                "\n{:28} {:>11} {:>11} {:>11} {:>9} {:>8} {:>8}",
+                "MiB: commit / in RAM", "before", "one", "more", "libraries", "first ms", "next ms"
+            );
+            for _ in 0..TIMES {
+                for (kind, (name, _)) in KINDS.iter().enumerate() {
+                    let told = Command::new(me).args(["title", &kind.to_string()]).output();
+                    let told = told.expect("this program starts");
+                    print!("{}", String::from_utf8_lossy(&told.stdout));
+                    if !told.status.success() {
+                        println!("{name:28} ended with {}", told.status);
+                    }
+                }
+            }
+            compare(None);
+        }
+
+        /// The names, each with what it is for.
+        const NAMES: [(&str, &str); 4] = [
+            ("latin", "Calculator, Files & Settings 0123"),
+            ("korean", "계산기와 시계, 설정"),
+            (
+                "emoji",
+                "Chat \u{1F600}\u{2764}\u{FE0F} \u{1F1F0}\u{1F1F7} 대화",
+            ),
+            (
+                "cut",
+                "A name that is far too long for the room that the title bar leaves for it",
+            ),
+        ];
+        /// The colors of the text and of the title bar under it.
+        const BARS: [(&str, [u8; 3], [u8; 3]); 2] = [
+            ("light", [0x1A, 0x1A, 0x1A], [0xF3, 0xF3, 0xF3]),
+            ("dark", [0xFF, 0xFF, 0xFF], [0x20, 0x20, 0x20]),
+        ];
+
+        /// `coverage` of the text's color over the bar's.
+        fn over(coverage: u8, text: u8, bar: u8) -> u8 {
+            let (coverage, text, bar) = (coverage as u32, text as u32, bar as u32);
+            ((text * coverage + bar * (255 - coverage) + 127) / 255) as u8
+        }
+
+        /// The largest difference of two pictures, and how many of their pixels differ.
+        fn apart(one: &[u8], other: &[u8]) -> String {
+            let apart = one.iter().zip(other).map(|(a, b)| a.abs_diff(*b));
+            let most = apart.clone().max().unwrap_or(0);
+            let count = apart.filter(|&by| by != 0).count();
+            format!("{most} in {count}")
+        }
+
+        pub fn compare(folder: Option<&str>) {
+            println!(
+                "\n{:8} {:>6} {:>8} {:>16} {:>16} {:>16}",
+                "name", "scale", "inked", "coverage", "light", "dark"
+            );
+            for (name, text) in NAMES {
+                for scale in [100, 150, 200] {
+                    // The name's height at 100%, and a title bar's.
+                    let (px, size) = (12 * scale / 100, (260 * scale / 100, 31 * scale / 100));
+                    let drawn = KINDS.map(|(_, kind)| draw(kind, text, px as f32, size));
+                    let [gpu, processor] = drawn.map(|drawn| drawn.expect("a title"));
+                    let on = |mask: &[u8], bar: usize| -> Vec<u8> {
+                        let (_, text, under) = BARS[bar];
+                        (mask.iter())
+                            .map(|&at| over(at, text[0], under[0]))
+                            .collect()
+                    };
+                    println!(
+                        "{name:8} {scale:>5}% {:>8} {:>16} {:>16} {:>16}",
+                        gpu.iter().filter(|&&at| at != 0).count(),
+                        apart(&gpu, &processor),
+                        apart(&on(&gpu, 0), &on(&processor, 0)),
+                        apart(&on(&gpu, 1), &on(&processor, 1)),
+                    );
+                    if let Some(folder) = folder {
+                        for (bar, (tone, ..)) in BARS.iter().enumerate() {
+                            let rows = [on(&gpu, bar), on(&processor, bar)].concat();
+                            let file = Path::new(folder).join(format!("{name}-{scale}-{tone}.pgm"));
+                            let mut bytes =
+                                format!("P5 {} {} 255\n", size.0, 2 * size.1).into_bytes();
+                            bytes.extend(rows);
+                            std::fs::write(&file, bytes).expect("the picture is written");
+                        }
+                    }
+                }
+            }
+        }
+
+        pub fn one() {
+            let kind = std::env::args().nth(2).and_then(|kind| kind.parse().ok());
+            let (name, kind) = KINDS[kind.unwrap_or(0usize)];
+            let before = memory();
+            let began = Instant::now();
+            draw(kind, NAMES[0].1, 18.0, SIZE).expect("a title");
+            let first = began.elapsed();
+            settle();
+            let with_one = memory();
+            let began = Instant::now();
+            for more in 0..MORE {
+                // As when a window's width changes.
+                let size = (SIZE.0 + more, SIZE.1);
+                draw(kind, NAMES[more % 2].1, 18.0, size).expect("a title");
+            }
+            let next = began.elapsed() / MORE as u32;
+            settle();
+            println!(
+                "{name:28} {:>11} {:>11} {:>11} {:>9} {:>8.1} {:>8.1}  {}",
+                shown(before),
+                shown(with_one),
+                shown(memory()),
+                libraries(),
+                first.as_secs_f64() * 1e3,
+                next.as_secs_f64() * 1e3,
+                drivers().join(" ")
+            );
+        }
+
+        /// The names of the libraries that are a GPU driver's, as those lie in Windows' store of drivers.
+        fn drivers() -> Vec<String> {
+            let (all, count) = modules();
+            (all[..count].iter())
+                .filter_map(|&module| {
+                    let mut path = [0; 512];
+                    // SAFETY: the library is this process's, and the path has as many units as said.
+                    let len = unsafe {
+                        K32GetModuleFileNameExW(
+                            GetCurrentProcess(),
+                            module.0,
+                            path.as_mut_ptr(),
+                            512,
+                        )
+                    };
+                    let path = String::from_utf16_lossy(&path[..len as usize]);
+                    let its = path.to_ascii_lowercase().contains("driverstore");
+                    its.then(|| path.rsplit('\\').next().unwrap_or_default().to_string())
+                })
+                .collect()
+        }
+
+        fn libraries() -> usize {
+            modules().1
+        }
+
+        fn modules() -> ([HMODULE; 512], usize) {
+            let mut all = [HMODULE::default(); 512];
+            let mut needed = 0;
+            // SAFETY: the call writes as many handles as the length says at most, and how many bytes
+            // there are.
+            let told = unsafe {
+                K32EnumProcessModules(
+                    GetCurrentProcess(),
+                    all.as_mut_ptr().cast(),
+                    size_of_val(&all) as u32,
+                    &mut needed,
+                )
+            };
+            assert_ne!(told, 0);
+            (all, (needed as usize / size_of::<HMODULE>()).min(all.len()))
+        }
+
+        /// The coverage of each of `size` pixels of `text`, `px` pixels to the em, as the title bar takes it.
+        fn draw(
+            kind: D2D1_RENDER_TARGET_TYPE,
+            text: &str,
+            px: f32,
+            size: (usize, usize),
+        ) -> Result<Vec<u8>> {
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: size.0 as i32,
+                    biHeight: -(size.1 as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            // SAFETY: the DC and the bitmap are this call's own, and the bitmap has as many bytes as are
+            // read once Direct2D is done with it.
+            unsafe {
+                let dc = CreateCompatibleDC(None);
+                let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
+                let old = SelectObject(dc, bitmap.into());
+                let done = draw_into(dc, kind, text, px, size);
+                let _ = GdiFlush();
+                let bytes = std::slice::from_raw_parts(bits.cast::<u8>(), size.0 * size.1 * 4);
+                let covered = (bytes.chunks_exact(4))
+                    .map(|pixel| pixel[0].max(pixel[1]).max(pixel[2]))
+                    .collect();
+                SelectObject(dc, old);
+                let _ = DeleteObject(bitmap.into());
+                let _ = DeleteDC(dc);
+                done.map(|()| covered)
+            }
+        }
+
+        /// # Safety
+        ///
+        /// `dc` has a bitmap of `size`.
+        unsafe fn draw_into(
+            dc: HDC,
+            kind: D2D1_RENDER_TARGET_TYPE,
+            text: &str,
+            px: f32,
+            size: (usize, usize),
+        ) -> Result<()> {
+            // SAFETY: plain calls of objects made here, with values that live across each.
+            unsafe {
+                let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+                let format = write.CreateTextFormat(
+                    FACE,
+                    None,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    px,
+                    w!("en-us"),
+                )?;
+                format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                let trimming = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                };
+                format.SetTrimming(&trimming, &write.CreateEllipsisTrimmingSign(&format)?)?;
+                let text: Vec<u16> = text.encode_utf16().collect();
+                let layout =
+                    write.CreateTextLayout(&text, &format, size.0 as f32, size.1 as f32)?;
+                let factory: ID2D1Factory =
+                    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+                let target = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
+                    r#type: kind,
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                    minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+                })?;
+                let whole = RECT {
+                    right: size.0 as i32,
+                    bottom: size.1 as i32,
+                    ..Default::default()
+                };
+                target.BindDC(dc, &whole)?;
+                let white = D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 1.0,
+                };
+                let brush = target.CreateSolidColorBrush(&white, None)?;
+                target.BeginDraw();
+                target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                target.Clear(Some(&D2D1_COLOR_F::default()));
+                target.DrawTextLayout(
+                    windows_numerics::Vector2 { X: 0.0, Y: 0.0 },
+                    &layout,
+                    &brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                target.EndDraw(None, None)
+            }
+        }
+    }
+
+    /// What [`memory`] says, in MiB.
+    fn shown((commit, private): (u64, u64)) -> String {
+        format!("{:.1}/{:.1}", commit as f64 / MIB, private as f64 / MIB)
     }
 
     fn one(way: usize) -> Result<String> {
@@ -151,9 +489,6 @@ mod windows_only {
         }
         drop((context, device));
         settle();
-        let shown = |(commit, private): (u64, u64)| {
-            format!("{:.1}/{:.1}", commit as f64 / MIB, private as f64 / MIB)
-        };
         Ok(format!(
             "{name:28} {:>11} {:>11} {:>11} {:>11} {threads:>7} {:>8.1} {:>8.0}",
             shown(before),
