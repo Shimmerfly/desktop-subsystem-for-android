@@ -112,6 +112,18 @@ final class StoresViewModelTests: XCTestCase {
         XCTAssertEqual(gappsVm.blockedText, "Gapps_BlockedByMicrog")
     }
 
+    func test_fr43_microg_says_its_version_and_when_it_was_last_updated() async {
+        let (cli, vm) = make()
+        cli.answer("stores status --json",
+                   microg(#""installed":true,"version":"0.3.20","updated_unix_ms":1798600000000"#))
+        await vm.load()
+        XCTAssertEqual(vm.status(vm.stores[1]), "AltStore_InstalledVersion\nAltStore_Updated")
+        // One from before this was recorded says its version alone.
+        cli.answer("stores status --json", microg(#""installed":true,"version":"0.3.20","updated_unix_ms":0"#))
+        await vm.load()
+        XCTAssertEqual(vm.status(vm.stores[1]), "AltStore_InstalledVersion")
+    }
+
     func test_fr43_microg_waits_for_a_restart_and_is_removed_from_its_row() async {
         let (cli, vm) = make()
         cli.answer("stores status --json",
@@ -177,7 +189,8 @@ final class StoresViewModelTests: XCTestCase {
             .deletingLastPathComponent().appendingPathComponent("Resources/Localizable.xcstrings")
         let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let strings = try XCTUnwrap(root["strings"] as? [String: Any])
-        let keys = ["Foundation_Header", "Foundation_Description", "MicrogRemoveCard.Header", "MicrogRemoveConfirm.Title",
+        let keys = ["Foundation_Header", "Foundation_Description", "AltStore_Updated", "MicrogRemoveCard.Header",
+                    "MicrogRemoveConfirm.Title",
                     "MicrogRemoveConfirm.Body", "MicrogRemoveConfirm.AppBody", "AltStoresHeader.Text", "AltStoresCard.Description", "AltStore_NotInstalled", "AltStore_Installed",
                     "AltStore_InstalledVersion", "AltStore_Installing", "AltStore_Failed",
                     "AltStoreInstallButton.Content", "AltStoreOpenButton.Content",

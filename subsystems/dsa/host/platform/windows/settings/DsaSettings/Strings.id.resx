@@ -2861,6 +2861,9 @@ DSA tidak menyertakan atau meneruskan Widevine.</value>
   <data name="AltStore_UserApp" xml:space="preserve">
     <value>Terpasang sebagai aplikasi, versi {0}. Pasang lagi untuk menjadikannya bagian dari Android. Datanya tetap ada.</value>
   </data>
+  <data name="AltStore_Updated" xml:space="preserve">
+    <value>Terakhir diperbarui: {0}</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>Mengunduh dan memasang…</value>
   </data>

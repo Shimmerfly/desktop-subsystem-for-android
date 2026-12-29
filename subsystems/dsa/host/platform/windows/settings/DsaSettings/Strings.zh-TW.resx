@@ -2861,6 +2861,9 @@ DSA 不會隨附或轉發 Widevine。</value>
   <data name="AltStore_UserApp" xml:space="preserve">
     <value>已以應用程式形式安裝，版本 {0}。重新安裝即可使其成為 Android 的一部分，資料會保留。</value>
   </data>
+  <data name="AltStore_Updated" xml:space="preserve">
+    <value>上次更新：{0}</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>正在下載並安裝…</value>
   </data>

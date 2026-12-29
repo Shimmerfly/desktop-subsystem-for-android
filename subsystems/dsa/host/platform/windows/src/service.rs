@@ -1311,6 +1311,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         )
     };
     let factory_guest_files = Arc::clone(&guest_files);
+    let update_turns = updates.as_ref().map(|updates| Arc::clone(&updates.turns));
     let androids = Arc::new(PerUser::new(move |sid: &str| {
         let android = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             create_user_android(
@@ -1490,6 +1491,10 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         )
         .with_old_package_dir(config.machine_root().gapps()),
     );
+    // microG updates itself in the turns of the update checks.
+    if let Some(turns) = update_turns {
+        service = service.with_update_turns(turns);
+    }
     // Each user's add-ons, on their add-on disk: in the machine's folder for them when their
     // Android disk is in their profile, else near it.
     service = service.with_addon_disks({
