@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
-obj-y := census.o direct.o init.o fault.o host.o iter.o leave.o own.o pressure.o ranges.o refused.o space.o uaccess.o
+obj-y := census.o direct.o init.o fault.o host.o iter.o leave.o own.o pressure.o ranges.o refused.o slabs.o space.o uaccess.o
 ifdef CONFIG_HOSTED_WASM
 # The kernel's memory is one run of bytes: nothing is mapped in it, and nothing in it faults. So the
 # records of all its pages are there from the start (asm/records.h).
@@ -17,7 +17,7 @@ endif
 obj-$(CONFIG_HOSTED_ARM64) += code_arm64.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += aside_test.o away_test.o folio_test.o lists_test.o records_test.o report_test.o
 obj-$(CONFIG_HOSTED_TEST_SHORTAGE) += shortage_look.o
-obj-$(CONFIG_HOSTED_TEST_MEMORY) += refused_test.o small_test.o stacks_test.o shortage_test.o table_test.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += refused_test.o slabs_test.o small_test.o stacks_test.o shortage_test.o table_test.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += end_test.o leave_test.o move_test.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += own_test.o iter_test.o entered_test.o
 ifdef CONFIG_HOSTED_DOOR
