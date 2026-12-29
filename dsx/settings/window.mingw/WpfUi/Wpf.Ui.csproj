@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk" InitialTargets="FetchWpfUi">
+<Project Sdk="Microsoft.NET.Sdk">
   <!--
     WPF UI (MIT, https://github.com/lepoco/wpfui), built from its pinned release's source for
     .NET Framework 4.8, so the settings app can merge it into their
@@ -8,11 +8,9 @@
     own project does, with its assembly name, so its XAML resource paths and XML namespace stay
     the same, and nothing else changes.
   -->
-  <PropertyGroup>
-    <WpfUiVersion>3.0.5</WpfUiVersion>
-    <WpfUiRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..\..\.scratch\settings-netfx\wpf-ui-$(WpfUiVersion)'))\</WpfUiRoot>
-    <WpfUiSource>$(WpfUiRoot)src\Wpf.Ui\</WpfUiSource>
+  <Import Project="Source.props" />
 
+  <PropertyGroup>
     <TargetFramework>net48</TargetFramework>
     <OutputType>Library</OutputType>
     <UseWPF>true</UseWPF>
@@ -50,12 +48,6 @@
           Link="%(RecursiveDir)%(Filename)%(Extension)" />
     <Resource Include="$(WpfUiSource)Resources\Fonts\*.ttf" Link="Resources\Fonts\%(Filename)%(Extension)" />
   </ItemGroup>
-
-  <!-- Before anything else, restore included, so the source is there when the project is
-       evaluated again to build. -->
-  <Target Name="FetchWpfUi" Condition="!Exists('$(WpfUiRoot).dsx-patched')">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)fetch-wpf-ui.ps1&quot; -Destination &quot;$(WpfUiRoot.TrimEnd('\'))&quot;" />
-  </Target>
 
   <Target Name="CheckWpfUiSource" BeforeTargets="CoreCompile">
     <Error Condition="!Exists('$(WpfUiSource)Appearance\ApplicationThemeManager.cs')"
