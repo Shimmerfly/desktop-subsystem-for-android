@@ -41,7 +41,7 @@ index 56a1607..90db5af 100644
      bool mInstanceSupportsExternalFenceCapabilities = false;
      bool mInstanceSupportsSurface = false;
 diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalState.cpp
-index 10c1d63..9398961 100644
+index 10c1d63..3c2a387 100644
 --- a/host/vulkan/VkDecoderGlobalState.cpp
 +++ b/host/vulkan/VkDecoderGlobalState.cpp
 @@ -3506,7 +3506,9 @@ class VkDecoderGlobalState::Impl {
@@ -84,3 +84,78 @@ index 10c1d63..9398961 100644
                  if (opaqueFd && m_vkEmulation->supportsExternalMemoryImport()) {
                      auto dupHandleInfo =
                          m_vkEmulation->dupColorBufferExtMemoryHandle(importCbInfoPtr->colorBuffer);
+@@ -5915,6 +5930,27 @@ class VkDecoderGlobalState::Impl {
+         } else {
+             result = vk->vkAllocateMemory(device, &localAllocInfo, pAllocator, pMemory);
+             if (result != VK_SUCCESS) {
++                if (importCbInfoPtr) {
++                    // DSA: the app hears only the result.
++                    uint32_t handleTypes = 0;
++                    VkResult handleResult = VK_ERROR_EXTENSION_NOT_PRESENT;
++#ifdef _WIN32
++                    if (importWin32HandleInfo.handle && vk->vkGetMemoryWin32HandlePropertiesKHR) {
++                        VkMemoryWin32HandlePropertiesKHR handleProperties = {
++                            VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR, nullptr, 0};
++                        handleResult = vk->vkGetMemoryWin32HandlePropertiesKHR(
++                            device, importWin32HandleInfo.handleType, importWin32HandleInfo.handle,
++                            &handleProperties);
++                        handleTypes = handleProperties.memoryTypeBits;
++                    }
++#endif
++                    dsaSayRefusedImport(importCbInfoPtr->colorBuffer, result, localAllocInfo,
++                                        memoryPropertyFlags,
++                                        shouldUseDedicatedAllocInfo ? localDedicatedAllocInfo.image
++                                                                    : VK_NULL_HANDLE,
++                                        dedicatedAllocInfoPtr != nullptr, handleResult,
++                                        handleTypes);
++                }
+                 return result;
+             }
+         }
+@@ -6029,6 +6065,46 @@ class VkDecoderGlobalState::Impl {
+         }
+     }
+ 
++    // DSA: says everything a driver compares when it refuses ColorBuffer `colorBuffer` as an app's
++    // memory: what was asked for, the ColorBuffer's own image, the image the memory is for, and
++    // which memory types the driver takes the handle for.
++    void dsaSayRefusedImport(uint32_t colorBuffer, VkResult result,
++                             const VkMemoryAllocateInfo& asked, VkMemoryPropertyFlags properties,
++                             VkImage image, bool guestNamedOne, VkResult handleResult,
++                             uint32_t handleTypes) {
++        const auto describe = [](const VkImageCreateInfo& info) {
++            char text[256];
++            snprintf(text, sizeof(text), "%ux%u, %s, tiling %d, usage 0x%x, flags 0x%x, sharing %d",
++                     info.extent.width, info.extent.height, string_VkFormat(info.format),
++                     static_cast<int>(info.tiling), info.usage, info.flags,
++                     static_cast<int>(info.sharingMode));
++            return std::string(text);
++        };
++        std::string own = "unknown";
++        unsigned long long ownSize = 0;
++        uint32_t ownType = 0;
++        bool ownDedicated = false;
++        if (const auto info = m_vkEmulation->getColorBufferInfo(colorBuffer)) {
++            own = describe(info->imageCreateInfoShallow);
++            ownSize = info->memory.size;
++            ownType = info->memory.typeIndex;
++            ownDedicated = info->memory.dedicatedAllocation;
++        }
++        std::string apps = guestNamedOne ? "one that is not used" : "none";
++        if (image != VK_NULL_HANDLE) {
++            std::lock_guard<std::mutex> lock(mMutex);
++            auto* info = android::base::find(mImageInfo, image);
++            apps = info ? describe(info->imageCreateInfoShallow) : "unknown";
++        }
++        ERR("vkAllocateMemory: the driver refused ColorBuffer %u as an app's memory: %s. Asked for "
++            "%llu bytes of type %u (properties 0x%x). The ColorBuffer: %s, %llu bytes of type %u, "
++            "%s to its image. The app's image: %s. The handle: %s, memory types 0x%x.",
++            colorBuffer, string_VkResult(result),
++            static_cast<unsigned long long>(asked.allocationSize), asked.memoryTypeIndex, properties,
++            own.c_str(), ownSize, ownType, ownDedicated ? "dedicated" : "not dedicated",
++            apps.c_str(), string_VkResult(handleResult), handleTypes);
++    }
++
+     // Whether the guest maps the graphics memory shared with it for `device`.
+     bool dsaDeviceMapsSharedMemory(VkDevice device) {
+         std::lock_guard<std::mutex> lock(mMutex);
