@@ -28,6 +28,8 @@ use std::sync::OnceLock;
 #[path = "compartment.mingw.rs"]
 mod host;
 #[cfg(windows)]
+pub use host::defences;
+#[cfg(windows)]
 pub(crate) use host::{name as register_name, Aligned, Partition, BASE_ATTRIBUTES};
 
 /// The host's part of a compartment, and of a thread: what its hypervisor holds.
@@ -270,12 +272,12 @@ impl Compartment {
     /// What [`Compartment::around`] wrote into the fixed pages for the way of a thread to the kernel's code and
     /// back: where each part goes, and its bytes.
     fn way_in(inside: &Inside) -> Vec<(u64, Vec<u8>)> {
-        let (at, code) = door::instructions();
+        let (at, code) = door::instructions(host::defences().way);
         let (segments_at, segments) = door::segments();
         let (gate_at, gate) = door::gate();
         let entry = inside::x86_64::slots_entry(inside.tables().len()).to_le_bytes();
         vec![
-            (x86_64::ENTRY_PAGE + at as u64, code.to_vec()),
+            (x86_64::ENTRY_PAGE + at as u64, code),
             (x86_64::ENTRY_PAGE + segments_at as u64, segments),
             (x86_64::ENTRY_PAGE + gate_at as u64, gate.to_vec()),
             (x86_64::RING0_TABLE + 8, entry.to_vec()),
@@ -934,6 +936,7 @@ impl Thread<'_> {
         self.missed.set(0);
         #[cfg(feature = "counts")]
         self.repeats.set(None);
+        (self.compartment.host).where_it_stands(host::Partition::others_code_comes);
         self.begin(entry, stack)?;
         self.set(&[
             (Reg::KernelGsBase, Value::Word(0)),

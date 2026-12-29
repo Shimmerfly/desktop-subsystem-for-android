@@ -46,6 +46,10 @@ git -C "$src" archive --format=tar HEAD | tar -x -C "$stage/linux"
 mkdir -p "$stage/dsx-kernel"
 cp -r "$repo/dsx/kernel/linux/arch" "$repo/dsx/kernel/linux/build.sh" \
     "$repo/dsx/kernel/linux/revision" "$stage/dsx-kernel/"
+# What build.sh asks of the source and of what it built.
+mkdir "$stage/dsx-kernel/tests"
+cp "$repo/dsx/kernel/linux/tests/defences.sh" "$repo/dsx/kernel/linux/tests/defences.sums" \
+    "$stage/dsx-kernel/tests/"
 # What the macOS kernel has beside that, and the steps of its build that use it.
 host_line= host_patch= host_options= host_build=
 if [[ -n "$host" ]]; then

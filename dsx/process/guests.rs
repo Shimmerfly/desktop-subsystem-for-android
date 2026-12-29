@@ -122,6 +122,12 @@ pub trait Host: Send + Sync + 'static {
     /// As [`Spaces::runs_kernel`].
     const RUNS_KERNEL: bool = false;
 
+    /// As [`Spaces::branches`]. A host that runs the kernel's code beside a program has to say it.
+    fn branches(&self) -> u32 {
+        const { assert!(!Self::RUNS_KERNEL, "what do its processors need?") };
+        0
+    }
+
     /// The pages of the piece of `pool` at `piece` that are in memory now, a bit for each, the first in the
     /// lowest: a process that is given it for the kernel's code has its compartment take those up at once,
     /// where each would cost much more as that code first touches it. 0 on a host where nothing is gained.
@@ -5071,6 +5077,10 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn runs_kernel(&self) -> bool {
         H::RUNS_KERNEL
+    }
+
+    fn branches(&self) -> u32 {
+        self.host.branches()
     }
 
     fn kernel_inside(&self, place: &spaces::KernelPlace) -> bool {

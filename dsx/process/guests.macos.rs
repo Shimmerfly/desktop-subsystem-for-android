@@ -60,6 +60,11 @@ impl Host for ThisHost {
     /// `HOSTED_INSIDE` in the kernel's Kconfig says the same of its kernel.
     const RUNS_KERNEL: bool = true;
 
+    /// What an ARM64 processor needs is on the way into the kernel, and not in its image.
+    fn branches(&self) -> u32 {
+        0
+    }
+
     /// A compartment is given each piece of the kernel's memory by itself, so nothing has to follow.
     fn kernel_inside(&self, place: &KernelPlace) -> bool {
         self.kernel.memory(place)

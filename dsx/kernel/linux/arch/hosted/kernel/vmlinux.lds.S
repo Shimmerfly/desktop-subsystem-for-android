@@ -26,6 +26,7 @@
 #endif
 
 #include <asm-generic/vmlinux.lds.h>
+#include <asm/branches.h>
 #include <asm/cache.h>
 #include <asm/page.h>
 #include <asm/thread_info.h>
@@ -73,6 +74,21 @@ SECTIONS
 		KPROBES_TEXT
 		IRQENTRY_TEXT
 		SOFTIRQENTRY_TEXT
+#ifdef CONFIG_HOSTED_X86_64
+		/*
+		 * What indirect branches and returns go by (lib/branches_x86_64.S), last, so that the pieces before
+		 * it are the file's: the host copies the set for its processor over the first. The two addresses
+		 * differ in the bits that the file says, and the host puts the image at a multiple of 2 MiB. What
+		 * is between them is addresses, and bytes of the file that nobody reads.
+		 */
+		. = ALIGN(HOSTED_PIECE);
+		. = (. & 0x100000) ? ALIGN(0x200000) : .;
+		__hosted_branches_untrain = .;
+		KEEP(*(.hosted.branches.untrain))
+		. = __hosted_branches_untrain + HOSTED_BRANCHES_APART;
+		hosted_branches = .;
+		KEEP(*(.hosted.branches))
+#endif
 		_etext = .;
 	} :text
 
@@ -80,11 +96,22 @@ SECTIONS
 	. = ALIGN(HOSTED_PIECE);
 	.hosted.rodata : {
 		__hosted_rodata = .;
+#ifdef CONFIG_HOSTED_X86_64
+		__hosted_branches_sets = .;
+		KEEP(*(.hosted.branches.sets))
+		__hosted_branches_sets_end = .;
+#endif
 	} :rodata
 	RO_DATA(PAGE_SIZE)
 	EXCEPTION_TABLE(16)
 	.hosted.note : {
 		KEEP(*(.hosted.note))
+#ifdef CONFIG_HOSTED_X86_64
+		/* Sizes of the name and of what is said, the kind, "DSX", and where the sets are. */
+		LONG(4) LONG(32) LONG(3) LONG(0x00585344)
+		QUAD(ABSOLUTE(hosted_branches)) QUAD(ABSOLUTE(__hosted_branches_sets))
+		QUAD(HOSTED_BRANCHES_LEN) QUAD(HOSTED_BRANCHES_KINDS)
+#endif
 	} :rodata :note
 
 	. = ALIGN(HOSTED_PIECE);
@@ -141,6 +168,12 @@ SECTIONS
 
 	ASSERT(__rela_begin >= __init_begin && __rela_end <= __init_end,
 	       "the relocations are kept after the start")
+
+#ifdef CONFIG_HOSTED_X86_64
+	ASSERT((__hosted_branches_untrain & 0x104104) == 0, "the returns are not where they have to be")
+	ASSERT(__hosted_branches_sets_end - __hosted_branches_sets ==
+	       HOSTED_BRANCHES_LEN * HOSTED_BRANCHES_KINDS, "a set of branches is missing")
+#endif
 
 	DISCARDS
 	/DISCARD/ : {

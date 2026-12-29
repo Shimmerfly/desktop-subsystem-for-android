@@ -64,7 +64,7 @@ SYM_FUNC_START(hosted_direct_copy)
 	clac
 .Lcopied:
 	movq	%rcx, %rax
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_copy)
 	WAY	.Lcopy_begin, .Lcopied, hosted_direct_left
 
@@ -86,14 +86,14 @@ SYM_FUNC_START(hosted_direct_clear)
 	clac
 .Lcleared:
 	movq	%rcx, %rax
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_clear)
 	WAY	.Lclear_begin, .Lcleared, hosted_direct_left
 
 SYM_CODE_START(hosted_direct_left)
 	CLOSE
 	movq	%rcx, %rax
-	ret
+	RET
 SYM_CODE_END(hosted_direct_left)
 
 /*
@@ -120,10 +120,10 @@ SYM_FUNC_START(hosted_direct_word)
 .Lword_closed:
 	movl	%eax, (%rsi)
 	movl	$1, %eax
-	ret
+	RET
 .Lword_not:
 	xorl	%eax, %eax
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_word)
 	WAY	.Lword_begin, .Lword_done, hosted_direct_not
 	WAY	.Lword_done, .Lword_closed, hosted_direct_done
@@ -131,14 +131,14 @@ SYM_FUNC_END(hosted_direct_word)
 SYM_CODE_START(hosted_direct_not)
 	CLOSE
 	xorl	%eax, %eax
-	ret
+	RET
 SYM_CODE_END(hosted_direct_not)
 
 SYM_CODE_START(hosted_direct_done)
 	CLOSE
 	movl	%eax, (%rsi)
 	movl	$1, %eax
-	ret
+	RET
 SYM_CODE_END(hosted_direct_done)
 
 /*
@@ -157,23 +157,23 @@ SYM_FUNC_START(hosted_ring)
 	hlt
 .Lring_done:
 	movl	$1, %eax
-	ret
+	RET
 .Lring_not:
 	xorl	%eax, %eax
-	ret
+	RET
 SYM_FUNC_END(hosted_ring)
 	WAY	.Lring_begin, .Lring_done, hosted_ring_not
 
 SYM_CODE_START(hosted_ring_not)
 	xorl	%eax, %eax
-	ret
+	RET
 SYM_CODE_END(hosted_ring_not)
 
 /*
  * void hosted_direct_out(unsigned long *words)
  *
  * The rest is the host's, at an address that is in every compartment. It goes on at %rsi, with the stack as it
- * is here, and in the kernel's process. A return gets there, which no program has the processor foresee.
+ * is here, and in the kernel's process. A far return gets there, which no processor foresees.
  */
 SYM_FUNC_START(hosted_direct_out)
 .Lout_begin:
@@ -181,20 +181,22 @@ SYM_FUNC_START(hosted_direct_out)
 	testb	$3, %al
 	jnz	.Lout_end
 	leaq	.Lout_end(%rip), %rsi
+	movq	%rsp, %rdx
+.Lout_pushes:
+	pushq	%rax
 	movabsq	$HOSTED_DOOR_OUT, %rax
 	pushq	%rax
-.Lout_pushed:
-	ret
+	lretq
 .Lout_end:
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_out)
-	WAY	.Lout_begin, .Lout_pushed, hosted_direct_is_out
-	WAY	.Lout_pushed, .Lout_end, hosted_direct_pushed
+	WAY	.Lout_begin, .Lout_pushes, hosted_direct_is_out
+	WAY	.Lout_pushes, .Lout_end, hosted_direct_pushed
 
 SYM_CODE_START(hosted_direct_pushed)
-	addq	$8, %rsp
+	movq	%rdx, %rsp
 SYM_INNER_LABEL(hosted_direct_is_out, SYM_L_LOCAL)
-	ret
+	RET
 SYM_CODE_END(hosted_direct_pushed)
 
 /*
@@ -255,10 +257,10 @@ SYM_FUNC_START(hosted_direct_forget)
 	movq	%rax, %cr4
 .Lforget_end:
 	movl	$1, %eax
-	ret
+	RET
 .Lforget_not:
 	xorl	%eax, %eax
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_forget)
 	WAY	.Lforget_begin, .Lforget_end, hosted_direct_not
 
@@ -309,10 +311,10 @@ SYM_FUNC_START(hosted_direct_save)
 	xsave64	(%rdi)
 .Lsave_end:
 	movl	$1, %eax
-	ret
+	RET
 .Lsave_not:
 	xorl	%eax, %eax
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_save)
 	WAY	.Lsave_begin, .Lsave_end, hosted_direct_not
 
@@ -331,10 +333,10 @@ SYM_FUNC_START(hosted_direct_load)
 	xrstor64 (%rdi)
 .Lload_end:
 	movl	$1, %eax
-	ret
+	RET
 .Lload_not:
 	xorl	%eax, %eax
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_load)
 	WAY	.Lload_begin, .Lload_end, hosted_direct_not
 
@@ -377,10 +379,10 @@ SYM_FUNC_START(hosted_direct_entry)
 	xorl	%eax, %eax
 	lock cmpxchgq %rsi, (%r8)
 .Lentry_done:
-	ret
+	RET
 .Lentry_not:
 	movl	$1, %eax
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_entry)
 	WAY	.Lentry_begin, .Lentry_done, hosted_entry_not
 
@@ -475,7 +477,7 @@ SYM_FUNC_END(hosted_direct_show)
 
 SYM_CODE_START(hosted_entry_not)
 	movl	$1, %eax
-	ret
+	RET
 SYM_CODE_END(hosted_entry_not)
 
 	.pushsection .rodata.hosted_direct, "a", @progbits

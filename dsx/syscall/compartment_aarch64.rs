@@ -191,11 +191,11 @@ impl Compartment {
             // SAFETY: the compartment keeps the pages for longer than its host's part.
             unsafe { host.attach(inside::TOP, pages.start, pages.len(), true)? };
             let tables = &mut host.ways().tables;
-            let (at, code) = door::instructions();
+            let (at, code) = door::instructions(host::defences().history);
             let (vector_at, vector) = door::vector();
             let entry = inside::aarch64::slots_entry(bytes.len()).to_le_bytes();
             for (to, what) in [
-                (aarch64::ENTRY_PAGE + at as u64, code),
+                (aarch64::ENTRY_PAGE + at as u64, &code[..]),
                 (
                     aarch64::ENTRY_PAGE + vector_at as u64,
                     &vector.to_le_bytes(),
@@ -578,7 +578,7 @@ impl Thread<'_> {
             (Reg::Pstate, aarch64::EL0),
             (Reg::TpidrEl0, 0),
             (Reg::TpidrroEl0, 0),
-            (Reg::SctlrEl1, aarch64::SCTLR),
+            (Reg::SctlrEl1, aarch64::sctlr(host::defences().keeps_off)),
             // No breakpoint and no step: whatever the processor held is another thread's.
             (Reg::MdscrEl1, 0),
             // That one may have ended in the kernel's code.
@@ -914,7 +914,8 @@ impl Thread<'_> {
             return Ok(false);
         }
         let mut registers: Vec<(Reg, u64)> = aarch64::KEYS.iter().copied().zip(*keys).collect();
-        registers.push((Reg::SctlrEl1, aarch64::sctlr_keys(enabled)));
+        let sctlr = aarch64::sctlr_keys(enabled, host::defences().keeps_off);
+        registers.push((Reg::SctlrEl1, sctlr));
         self.set(&registers)?;
         Ok(true)
     }

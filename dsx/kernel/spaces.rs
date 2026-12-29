@@ -102,6 +102,11 @@ pub trait Spaces: Sync {
         false
     }
 
+    /// Which kind of its indirect branches and returns the kernel's image is to use, by the image's numbers
+    /// ([`crate::image::Image::uses_branches`]). 0 are the processor's own instructions, for a host where no
+    /// program shares a compartment with the kernel's code, and for a processor that needs no others.
+    fn branches(&self) -> u32;
+
     /// The kernel's memory is at `place` in this process, for a host that runs its code in the guest's
     /// processes ([`Spaces::runs_kernel`]). `false` when it has no place there: the kernel does not
     /// start then.
@@ -1125,6 +1130,10 @@ pub const WHOLE: (u64, u64) = (0, 1 << 48);
 impl Spaces for NoSpaces {
     fn begin(&self, _memory: &Arc<Pool>) {}
 
+    fn branches(&self) -> u32 {
+        0
+    }
+
     /// No process of a host's runs, and none ends.
     fn on_gone(&self, _gone: Box<dyn Fn() + Send + Sync>) {}
 
@@ -1265,6 +1274,10 @@ impl Spaces for Recorded {
         if self.keeps_owners {
             let _ = (self.owners).set((memory.clone(), Owners::beside(memory)));
         }
+    }
+
+    fn branches(&self) -> u32 {
+        0
     }
 
     /// No process of a host's runs, and none ends.
