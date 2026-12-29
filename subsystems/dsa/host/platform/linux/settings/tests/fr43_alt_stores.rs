@@ -89,7 +89,21 @@ fn fr43_each_row_says_where_its_store_stands() {
             .iter()
             .map(|s| s.id.as_str())
             .collect::<Vec<_>>(),
-        ["microg", "onestore", "aurora", "fdroid"]
+        [
+            "microg",
+            "onestore",
+            "aurora",
+            "fdroid",
+            "epic",
+            "appgallery",
+            "taptap",
+            "qooapp",
+            "apkpure",
+            "droidify",
+            "neostore",
+            "obtainium",
+            "accrescent"
+        ]
     );
 }
 

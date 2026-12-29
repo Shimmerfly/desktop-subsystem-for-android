@@ -66,7 +66,7 @@
                     <l:RowList ItemsSource="{Binding Summary, Mode=OneWay}">
                         <l:RowList.ItemTemplate>
                             <DataTemplate>
-                                <ui:CardControl MinHeight="48" Padding="16,10">
+                                <ui:CardControl>
                                     <ui:CardControl.Header>
                                         <TextBlock l:Words.Text="{Binding Title, Mode=OneTime}" Style="{StaticResource CardTitle}" />
                                     </ui:CardControl.Header>
@@ -83,7 +83,7 @@
                         <l:RowList ItemsSource="{Binding Downloads, Mode=OneWay}" AutomationProperties.Name="{l:Text FirstSetup_Downloads}">
                             <l:RowList.ItemTemplate>
                                 <DataTemplate>
-                                    <ui:CardControl MinHeight="48" Padding="16,10">
+                                    <ui:CardControl>
                                         <ui:CardControl.Header>
                                             <StackPanel>
                                                 <TextBlock l:Words.Text="{Binding Title, Mode=OneTime}" Style="{StaticResource CardTitle}" />
@@ -127,10 +127,12 @@
                         </DataTemplate>
                     </l:RowList.ItemTemplate>
                 </l:RowList>
-                <ui:InfoBar Severity="Informational" IsClosable="False" Margin="0,8,0,0" IsOpen="{Binding HasResult, Mode=OneWay}"
-                            Message="{Binding Result, Mode=OneWay}" />
-                <ui:InfoBar Severity="Warning" IsClosable="False" Margin="0,8,0,0" IsOpen="{Binding HasProblem, Mode=OneWay}"
-                            Message="{Binding Problem, Mode=OneWay}" />
+                <StackPanel Margin="0,8,0,0">
+                    <ui:InfoBar Title="{l:Text FirstSetup_Title}" Message="{Binding Result, Mode=OneWay}"
+                                Severity="Informational" IsClosable="False" IsOpen="{Binding HasResult, Mode=OneWay}" />
+                    <ui:InfoBar Title="{l:Text FirstSetup_Title}" Message="{Binding Problem, Mode=OneWay}"
+                                Severity="Warning" IsClosable="False" IsOpen="{Binding HasProblem, Mode=OneWay}" />
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
 

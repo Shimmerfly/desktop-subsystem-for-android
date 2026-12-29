@@ -369,18 +369,18 @@ public sealed class GuideStep : ObservableObject
     {
         Id = json.TryGetProperty("id", out var id) ? id.GetString() ?? "" : "";
         IsSingle = json.TryGetProperty("single", out var single) && single.ValueKind == JsonValueKind.True;
-        var key = Id switch
+        var (title, words) = Id switch
         {
-            "google" => "FirstSetup_Google",
-            "stores" => "FirstSetup_Stores",
-            "arm" => "FirstSetup_Arm",
-            "video" => "FirstSetup_Video",
-            "computer" => "FirstSetup_Computer",
-            "check" => "FirstSetup_Check",
-            _ => "FirstSetup_Welcome",
+            "google" => ("FirstSetup_Google", "FirstSetup_Google_Text"),
+            "stores" => ("FirstSetup_Stores", "FirstSetup_Stores_Text"),
+            "arm" => ("FirstSetup_Arm", "FirstSetup_Arm_Text"),
+            "video" => ("FirstSetup_Video", "FirstSetup_Video_Text"),
+            "computer" => ("FirstSetup_Computer", "FirstSetup_Computer_Text"),
+            "check" => ("Guide_Check", "FirstSetup_Check_Text"),
+            _ => ("FirstSetup_Welcome", "FirstSetup_Welcome_Text"),
         };
-        Title = text.Get(Id == "check" ? "Guide_Check" : key);
-        Text = text.Get(key + "_Text");
+        Title = text.Get(title);
+        Text = text.Get(words);
         Choices = json.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array
             ? choices.EnumerateArray().Select(choice => new GuideChoice(choice, text)).ToList()
             : Array.Empty<GuideChoice>();

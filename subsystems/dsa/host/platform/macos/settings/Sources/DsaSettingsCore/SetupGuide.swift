@@ -79,17 +79,17 @@ public struct GuideStep: Identifiable, Equatable {
 
     init(_ json: Json, text source: TextSource) {
         id = json.string("id")
-        let key: String
+        let words: (title: String, text: String)
         switch id {
-        case "google": key = "FirstSetup_Google"
-        case "stores": key = "FirstSetup_Stores"
-        case "video": key = "FirstSetup_Video"
-        case "computer": key = "FirstSetup_Computer"
-        case "check": key = "FirstSetup_Check"
-        default: key = "FirstSetup_Welcome"
+        case "google": words = ("FirstSetup_Google", "FirstSetup_Google_Text")
+        case "stores": words = ("FirstSetup_Stores", "FirstSetup_Stores_Text")
+        case "video": words = ("FirstSetup_Video", "FirstSetup_Video_Text")
+        case "computer": words = ("FirstSetup_Computer", "FirstSetup_Computer_Text")
+        case "check": words = ("Guide_Check", "FirstSetup_Check_Text")
+        default: words = ("FirstSetup_Welcome", "FirstSetup_Welcome_Text")
         }
-        title = source.get(id == "check" ? "Guide_Check" : key)
-        text = source.get("\(key)_Text")
+        title = source.get(words.title)
+        text = source.get(words.text)
         isSingle = json.bool("single")
         choices = json["choices"].items.map { GuideChoice($0, text: source) }
     }

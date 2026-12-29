@@ -204,6 +204,13 @@ private struct ChoiceRow: View {
         }
     }
 
+    /// What VoiceOver calls it.
+    private var name: String {
+        isRecommended
+            ? AccessibleText.itemName(appText, label: T("Guide_Recommended"), item: choice.title)
+            : choice.title
+    }
+
     var body: some View {
         Group {
             if isRadio {
@@ -215,15 +222,14 @@ private struct ChoiceRow: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
+                .accessibilityLabel(name)
             } else {
                 Toggle(isOn: Binding(get: { choice.isChosen }, set: choose)) { label }
                     .toggleStyle(.checkbox)
+                    .accessibilityLabel(name)
             }
         }
         .disabled(!choice.canChange)
-        .accessibilityLabel(isRecommended
-            ? AccessibleText.itemName(appText, label: T("Guide_Recommended"), item: choice.title)
-            : choice.title)
         .accessibilityHint(detail)
     }
 }
