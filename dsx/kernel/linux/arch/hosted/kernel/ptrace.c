@@ -4,6 +4,7 @@
  * requests of a debugger in the layouts of the host's processor are in ptrace_<processor>.c.
  */
 
+#include <linux/mutex.h>
 #include <linux/ptrace.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
@@ -25,10 +26,26 @@
  * A thread that the host let go cannot be asked. One that waits in a call the host's kernel
  * carries out left word of it: of a call that never came here, all there is to say, and of one
  * that this kernel had it make, whose arguments the task has, its stack pointer. One that runs
- * its own code is running, however its task sleeps. So is one that a processor took up since the
- * first look: nobody waits for it to leave its code.
+ * its own code is running, however its task sleeps. So is one that somebody else has at that moment:
+ * a processor that took it up since the first look, or a debugger that asks for its registers. As in
+ * Linux, nobody waits here for a thread to be free, and nobody asks again.
  */
 int __real_task_current_syscall(struct task_struct *target, struct syscall_info *info);
+
+/* The host answers one question about a thread at a time: two who read of one that sleeps take turns. */
+static DEFINE_MUTEX(asking);
+
+/* What guest_registers says of a thread that sleeps, or 0 where the caller is to end before its turn. */
+static unsigned long registers_of(struct task_struct *task, unsigned long *registers)
+{
+	unsigned long told;
+
+	if (mutex_lock_killable(&asking))
+		return 0;
+	told = hosted_host->guest_registers(task->thread.guest, registers);
+	mutex_unlock(&asking);
+	return told;
+}
 
 int __wrap_task_current_syscall(struct task_struct *target, struct syscall_info *info)
 {
@@ -50,14 +67,8 @@ int __wrap_task_current_syscall(struct task_struct *target, struct syscall_info 
 	if (unlikely(!switches) || __real_task_current_syscall(target, info))
 		return -EAGAIN;
 	if (!target->thread.whole && target->thread.guest) {
-		while ((told = hosted_host->guest_registers(target->thread.guest, registers)) ==
-		       HOSTED_REGISTERS_HELD) {
-			/* It did not run since, so another question about it is all that holds it. */
-			if (wait_task_inactive(target, state) != switches)
-				return -EAGAIN;
-			cond_resched();
-		}
-		if (!told)
+		told = registers_of(target, registers);
+		if (!told || told == HOSTED_REGISTERS_HELD)
 			return -EAGAIN;
 		info->sp = hosted_stack_of(regs);
 		if (told == HOSTED_REGISTERS_ALL) {
