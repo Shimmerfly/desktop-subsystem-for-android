@@ -85,6 +85,11 @@ on:
         type: boolean
         required: false
         default: false
+      core_kernel_shortage:
+        description: "Core kernel test: only fill the memory of Windows computers, for what a shortage does to the kernel"
+        type: boolean
+        required: false
+        default: false
       wasm:
         description: "WebAssembly test: build the core's kernel for a browser and boot it there"
         type: boolean
@@ -173,7 +178,7 @@ jobs:
 
   core-kernel:
     name: Run the core kernel test
-    if: inputs.core_kernel || inputs.core_kernel_spawn
+    if: inputs.core_kernel || inputs.core_kernel_spawn || inputs.core_kernel_shortage
     permissions:
       contents: read
     uses: ./.github/workflows/test-kernel-core.yml
@@ -182,6 +187,7 @@ jobs:
       each: ${{ inputs.core_kernel_each }}
       each_step: ${{ inputs.core_kernel_each_step }}
       spawns_only: ${{ inputs.core_kernel_spawn }}
+      shortage_only: ${{ inputs.core_kernel_shortage }}
 
   wasm:
     name: Run the WebAssembly test
