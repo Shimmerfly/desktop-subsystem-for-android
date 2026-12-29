@@ -491,6 +491,17 @@ impl Processors {
             .find(|(_, one)| one.owner.load(Ordering::SeqCst) == me)
     }
 
+    /// How many processors no thread used for this long.
+    pub fn idle_for(&self, long: Duration) -> usize {
+        let now = self.now();
+        let idle = |one: &&Processor| {
+            let holder = one.holder.load(Ordering::SeqCst);
+            let rested = now.saturating_sub(one.since.load(Ordering::Relaxed));
+            (holder == NOBODY || holder & USED == 0) && rested >= long.as_nanos() as u64
+        };
+        self.all().filter(idle).count()
+    }
+
     /// Whether no thread used a processor for this long.
     pub fn unused_for(&self, long: Duration) -> bool {
         let last = self.all().map(|one| one.since.load(Ordering::Relaxed));

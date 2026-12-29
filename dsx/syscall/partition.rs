@@ -359,6 +359,10 @@ pub(crate) struct Awake<'a, H: Hypervisor>(
 /// say how their counter goes with the host's ([`Thread::misses_clock`]).
 const CLOCKS_MISSED: u64 = 32;
 
+/// How many processors that nobody uses are worth another partition ([`Compartment::rest_with_many`]): the
+/// hypervisor keeps more than 2 MiB for them.
+const MANY: usize = 4;
+
 /// The hypervisor's part of a compartment.
 pub(crate) struct Partition<H> {
     pub(crate) hypervisor: H,
@@ -610,6 +614,20 @@ impl<H: Hypervisor> Compartment<H> {
         *held = None;
         ways.tables.fold();
         Ok(true)
+    }
+
+    /// Rests although a thread used the compartment within the last `long`, if [`MANY`] of its processors were
+    /// not used for that long and nobody used any within the last `still`: the hypervisor gives back what it
+    /// keeps for a processor only with the whole partition. The next one has as many as are needed then.
+    /// Returns whether the compartment rests now and did not before.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn rest_with_many(&self, long: Duration, still: Duration) -> Result<bool, Error> {
+        let idle = |one: &Partition<H>| one.processors.idle_for(long);
+        // Where processors are bound each goes by itself.
+        if H::BOUND || self.partition().as_ref().map_or(0, idle) < MANY {
+            return Ok(false);
+        }
+        self.rest(still)
     }
 
     /// Folds the page tables again that a change had unfolded, if the compartment still rests.
@@ -1810,6 +1828,45 @@ mod tests {
         assert_eq!(second.sit().unwrap().index, 1);
         assert!(MAKING.take().is_none());
         assert_eq!(compartment.processors(), 2);
+    }
+
+    /// The hypervisor gives back what it keeps for processors only with the partition. So one that has many that
+    /// nobody uses goes once the process is still for a moment, though some of its threads work.
+    #[test]
+    fn nfr1_a_partition_with_many_unused_processors_goes_while_threads_work() {
+        const LONG: Duration = Duration::from_millis(50);
+        MOST.set(8);
+        let (compartment, _page) = with_a_page::<false>();
+        let mut threads = [(); 6].map(|()| compartment.thread().unwrap());
+        drop(threads.each_ref().map(|thread| thread.sit().unwrap()));
+        assert_eq!(compartment.processors(), 6);
+        assert_eq!(
+            compartment.rest_with_many(Duration::from_secs(3600), Duration::ZERO),
+            Ok(false),
+            "they were just used"
+        );
+        std::thread::sleep(LONG);
+        threads[0].run().unwrap();
+        let used = threads[0].sit().unwrap();
+        assert_eq!(
+            compartment.rest_with_many(LONG, Duration::ZERO),
+            Ok(false),
+            "a thread works"
+        );
+        drop(used);
+        assert_eq!(
+            compartment.rest_with_many(LONG, Duration::from_secs(3600)),
+            Ok(false),
+            "it is not still"
+        );
+        assert_eq!(compartment.rest_with_many(LONG, Duration::ZERO), Ok(true));
+        assert!(compartment.rests());
+
+        // A few are not worth it.
+        threads[0].run().unwrap();
+        std::thread::sleep(LONG);
+        assert_eq!(compartment.rest_with_many(LONG, Duration::ZERO), Ok(false));
+        assert_eq!(compartment.processors(), 1);
     }
 
     /// A thread that begins to run need not wait for one that runs already. Whoever took something
