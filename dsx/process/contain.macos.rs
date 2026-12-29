@@ -452,6 +452,10 @@ impl Container {
 
     /// Who is let in is of this container alone, whatever others of its name were let into.
     pub(crate) fn dismiss(&self, folder: &Path) -> Result<()> {
+        self.expel(folder)
+    }
+
+    pub(crate) fn expel(&self, folder: &Path) -> Result<()> {
         self.admit(folder, Right::None)
     }
 

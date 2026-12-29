@@ -452,6 +452,12 @@ impl Container {
         (self.uses).end_folder(&self.sid()?, folder, || self.set(folder, Right::None))
     }
 
+    /// The folder's list is one for all of them.
+    pub(crate) fn expel(&self, folder: &Path) -> Result<()> {
+        self.uses.forget_folder(folder);
+        self.set(folder, Right::None)
+    }
+
     /// The capabilities of a program that [`Container::start`] starts.
     fn own(&self) -> Vec<SID_AND_ATTRIBUTES> {
         listed((self.granted.iter()).chain(self.kernel.as_ref().map(|kernel| &kernel.own)))

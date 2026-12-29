@@ -193,6 +193,12 @@ impl Container {
         self.0.dismiss(folder)
     }
 
+    /// [`Container::dismiss`], whoever else has the same container let into `folder`: for one who removes
+    /// what runs in it.
+    pub fn expel(&self, folder: &Path) -> Result<()> {
+        self.0.expel(folder)
+    }
+
     /// Lets programs of the host connect to what programs inside listen on over the host's own
     /// addresses (127.0.0.1, ::1 and its addresses on its networks), for as long as what is
     /// returned is kept. Programs inside still reach no program of the host that way, and
