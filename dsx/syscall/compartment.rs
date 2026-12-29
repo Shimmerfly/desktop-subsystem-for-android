@@ -531,6 +531,20 @@ impl Compartment {
         self.host.rest(quiet)
     }
 
+    /// Rests although a thread used the compartment within the last `long`, when a handful of its virtual
+    /// processors were not used for that long and none was within the last `still`. The hypervisor gives
+    /// back their memory only with the partition, and the next one gets as many as are needed then. The
+    /// thread that needs it first has it made, as after [`Compartment::rest`]. Returns whether the compartment
+    /// rests now and did not before. Never where a processor answers only the host thread that made it: there
+    /// each goes by itself.
+    pub fn rest_with_many(
+        &self,
+        long: std::time::Duration,
+        still: std::time::Duration,
+    ) -> Result<bool, Error> {
+        self.host.rest_with_many(long, still)
+    }
+
     /// Gives the host back what the page tables have room for beside their entries, if the
     /// compartment still rests: attaching and detaching made that room again. One that a thread
     /// woke meanwhile is left as it is.
@@ -802,6 +816,13 @@ fn repeats(instruction: [u8; 3]) -> Option<Repeats> {
 }
 
 impl Thread<'_> {
+    /// Has this thread and `other` have a processor each, as two that run at once do.
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    pub(crate) fn sits_beside(&self, other: &Thread<'_>) {
+        let used = self.host.sit().unwrap();
+        drop((other.host.sit().unwrap(), used));
+    }
+
     /// After [`Exit::Memory`] and [`Exit::Touched`]: how many bytes the instruction that touched is
     /// still to write, and whether it copies them, where it is one that repeats.
     #[cfg(feature = "counts")]

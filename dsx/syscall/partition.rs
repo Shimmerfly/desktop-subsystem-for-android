@@ -394,6 +394,10 @@ pub(crate) struct Awake<'a, H: Hypervisor>(
 /// say how their counter goes with the host's ([`Thread::misses_clock`]).
 const CLOCKS_MISSED: u64 = 32;
 
+/// How many processors that nobody uses are worth another partition ([`Compartment::rest_with_many`]): the
+/// hypervisor keeps more than 2 MiB for them.
+const MANY: usize = 4;
+
 /// The hypervisor's part of a compartment.
 pub(crate) struct Partition<H> {
     pub(crate) hypervisor: H,
@@ -691,6 +695,20 @@ impl<H: Hypervisor> Compartment<H> {
         *held = None;
         ways.tables.fold();
         Ok(true)
+    }
+
+    /// Rests although a thread used the compartment within the last `long`, if [`MANY`] of its processors were
+    /// not used for that long and nobody used any within the last `still`: the hypervisor gives back what it
+    /// keeps for a processor only with the whole partition. The next one has as many as are needed then.
+    /// Returns whether the compartment rests now and did not before.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn rest_with_many(&self, long: Duration, still: Duration) -> Result<bool, Error> {
+        let idle = |one: &Partition<H>| one.processors.idle_for(long);
+        // Where processors are bound each goes by itself.
+        if H::BOUND || self.partition().as_ref().map_or(0, idle) < MANY {
+            return Ok(false);
+        }
+        self.rest(still)
     }
 
     /// Folds the page tables again that a change had unfolded, if the compartment still rests.
@@ -1634,6 +1652,7 @@ impl<H: Hypervisor> Drop for Thread<'_, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::processors::AT_ONCE;
     use crate::x86_64::{TABLES_AT, X64};
     use crate::Pages;
     use std::cell::{Cell, RefCell};
@@ -1647,6 +1666,8 @@ mod tests {
     thread_local! {
         static MEANWHILE: RefCell<Option<Meanwhile>> = const { RefCell::new(None) };
         static MADE: Cell<u32> = const { Cell::new(0) };
+        /// What a test does as a processor is made.
+        static MAKING: RefCell<Option<Meanwhile>> = const { RefCell::new(None) };
         /// The most processors of a partition, and whether the host refuses to make one.
         static MOST: Cell<u32> = const { Cell::new(1) };
         static REFUSES: Cell<bool> = const { Cell::new(false) };
@@ -1704,6 +1725,9 @@ mod tests {
             Ok(())
         }
         fn make(&self, _: u32) -> Result<(), Error> {
+            if let Some(meanwhile) = MAKING.take() {
+                meanwhile();
+            }
             match REFUSES.get() {
                 true => Err(Error {
                     call: "making a processor",
@@ -2024,27 +2048,103 @@ mod tests {
     #[test]
     fn x_fr2_a_processor_that_is_made_later_runs_after_one_that_was_there_did() {
         MOST.set(2);
-        // A thread takes the other one's processor when that rested for long, as on a busy computer.
-        let two = (0..1000).any(|_| {
-            let (compartment, _page) = with_a_page::<false>();
-            let mut first = compartment.thread().unwrap();
-            let mut second = compartment.thread().unwrap();
-            first.run().unwrap();
-            first.run().unwrap();
-            assert!(PASSES.take().is_empty(), "there is no later one");
-            second.run().unwrap();
-            if compartment.processors() < 2 {
-                assert!(PASSES.take().is_empty());
-                return false;
-            }
-            assert_eq!(PASSES.take(), [0]);
-            for thread in [&mut first, &mut second] {
+        let (compartment, _page) = with_a_page::<false>();
+        let mut first = compartment.thread().unwrap();
+        let mut second = compartment.thread().unwrap();
+        first.run().unwrap();
+        first.run().unwrap();
+        // The second is made while the first is used.
+        drop((first.sit().unwrap(), second.sit().unwrap()));
+        assert_eq!(compartment.processors(), 2);
+        assert!(PASSES.take().is_empty(), "nothing ran on the later one");
+        second.run().unwrap();
+        assert_eq!(PASSES.take(), [0]);
+        for thread in [&mut first, &mut second] {
+            thread.run().unwrap();
+        }
+        assert!(PASSES.take().is_empty(), "it is over");
+    }
+
+    /// The hypervisor keeps memory for each processor. With as many as the host runs threads at once, those
+    /// that rest go round, however short that was, and only a thread that finds all in use has one more.
+    #[test]
+    fn nfr1_no_more_processors_than_the_host_runs_threads_at_once_unless_all_are_used() {
+        MOST.set(8);
+        AT_ONCE.set(Some(2));
+        let (compartment, _page) = with_a_page::<false>();
+        let mut threads = [(); 6].map(|()| compartment.thread().unwrap());
+        drop((threads[0].sit().unwrap(), threads[1].sit().unwrap()));
+        for _ in 0..50 {
+            for thread in &mut threads {
                 thread.run().unwrap();
             }
-            assert!(PASSES.take().is_empty(), "it is over");
-            true
-        });
-        assert!(two, "the threads always shared a processor");
+        }
+        assert_eq!(compartment.processors(), 2);
+        let used = (threads[0].sit().unwrap(), threads[1].sit().unwrap());
+        // It may have what the other two wait for.
+        drop(threads[2].sit().unwrap());
+        assert_eq!(compartment.processors(), 3);
+        drop(used);
+    }
+
+    /// To make a processor takes the host milliseconds. A thread that needs one meanwhile has the first that
+    /// comes to rest.
+    #[test]
+    fn nfr4_a_processor_that_rests_is_had_while_another_one_is_made() {
+        MOST.set(8);
+        let (compartment, _page) = with_a_page::<false>();
+        // What a test does as a processor is made outlives what borrows the compartment.
+        let compartment: &'static Compartment<_> = Box::leak(Box::new(compartment));
+        let [first, second, mut third] = [(); 3].map(|()| compartment.thread().unwrap());
+        let first: &'static Thread<'_, _> = Box::leak(Box::new(first));
+        let used = first.sit().unwrap();
+        MAKING.set(Some(Box::new(move || {
+            drop(used);
+            third.run().unwrap();
+            assert_eq!(compartment.processors(), 1);
+        })));
+        assert_eq!(second.sit().unwrap().index, 1);
+        assert!(MAKING.take().is_none());
+        assert_eq!(compartment.processors(), 2);
+    }
+
+    /// The hypervisor gives back what it keeps for processors only with the partition. So one that has many that
+    /// nobody uses goes once the process is still for a moment, though some of its threads work.
+    #[test]
+    fn nfr1_a_partition_with_many_unused_processors_goes_while_threads_work() {
+        const LONG: Duration = Duration::from_millis(50);
+        MOST.set(8);
+        let (compartment, _page) = with_a_page::<false>();
+        let mut threads = [(); 6].map(|()| compartment.thread().unwrap());
+        drop(threads.each_ref().map(|thread| thread.sit().unwrap()));
+        assert_eq!(compartment.processors(), 6);
+        assert_eq!(
+            compartment.rest_with_many(Duration::from_secs(3600), Duration::ZERO),
+            Ok(false),
+            "they were just used"
+        );
+        std::thread::sleep(LONG);
+        threads[0].run().unwrap();
+        let used = threads[0].sit().unwrap();
+        assert_eq!(
+            compartment.rest_with_many(LONG, Duration::ZERO),
+            Ok(false),
+            "a thread works"
+        );
+        drop(used);
+        assert_eq!(
+            compartment.rest_with_many(LONG, Duration::from_secs(3600)),
+            Ok(false),
+            "it is not still"
+        );
+        assert_eq!(compartment.rest_with_many(LONG, Duration::ZERO), Ok(true));
+        assert!(compartment.rests());
+
+        // A few are not worth it.
+        threads[0].run().unwrap();
+        std::thread::sleep(LONG);
+        assert_eq!(compartment.rest_with_many(LONG, Duration::ZERO), Ok(false));
+        assert_eq!(compartment.processors(), 1);
     }
 
     /// A thread that begins to run need not wait for one that runs already. Whoever took something
