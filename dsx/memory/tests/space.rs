@@ -274,6 +274,19 @@ fn x_fr33_a_process_does_not_name_the_pieces_of_the_kernels_code() {
     // The next program's.
     space.clear(&compartment).unwrap();
     assert_eq!(apply(&mut space), [last]);
+    // A page of one that the program had for a while: the kernel's code goes on with the piece.
+    compartment.released.borrow_mut().clear();
+    for change in [
+        map(AT, 1, 2 * VIEW / PAGE, Access::READ),
+        Change::Unmap {
+            guest: AT,
+            pages: 1,
+        },
+    ] {
+        assert!(kernel.push(change));
+        assert_eq!(apply(&mut space), []);
+    }
+    assert_eq!(*compartment.released.borrow(), []);
     // One that went and came for the program is as any other.
     assert!(kernel.push(Change::Take { at: VIEW }));
     assert!(kernel.push(Change::Give {

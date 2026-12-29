@@ -249,6 +249,22 @@ impl Compartment {
         unsafe { kernel.attach_around(&self.host, from, base) }
     }
 
+    /// Has the pages of the kernel's memory that the program is given ([`Attach::attach`]) be led to where
+    /// that memory is in the compartment, with no place of their own there. This process has it from `base`
+    /// on. A compartment without a place for the kernel does as before.
+    ///
+    /// # Safety
+    /// The addresses of the kernel's memory from `base` on are reserved for it until the compartment is
+    /// dropped: also while nothing is there, they are nobody else's.
+    ///
+    /// [`Attach::attach`]: dsx_memory::Attach::attach
+    pub unsafe fn shares_kernel(&self, base: *mut u8) {
+        if let Some(kernel) = &self.kernel {
+            // SAFETY: the caller's contract is this method's own.
+            unsafe { kernel.shares(base) };
+        }
+    }
+
     /// Takes away what one [`Compartment::attach_kernel`] attached from byte `from` on.
     pub fn detach_kernel(&self, from: u64, len: usize) -> Result<(), Error> {
         let kernel = self.kernel.as_ref().ok_or(NO_PLACE)?;
@@ -971,6 +987,10 @@ impl dsx_memory::Attach for Compartment {
         len: u64,
         access: Access,
     ) -> Result<(), Error> {
+        let kernel = self.kernel.as_ref();
+        if let Some(there) = kernel.and_then(|it| it.there(&self.host, memory, at, len)) {
+            return self.host.attach_there(guest, there, len, access);
+        }
         // SAFETY: the caller's contract is this method's own.
         unsafe { self.host.attach_part(guest, memory, at, len, access) }
     }

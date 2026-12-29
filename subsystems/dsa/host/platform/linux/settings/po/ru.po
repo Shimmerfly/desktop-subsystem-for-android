@@ -1986,6 +1986,9 @@ msgstr "Установлен, версия {0}. Перезапустите Andro
 msgid "Removed. Restart Android to apply this."
 msgstr "Удалён. Перезапустите Android, чтобы применить изменение."
 
+msgid "Last updated: {0}"
+msgstr "Последнее обновление: {0}"
+
 msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
 msgstr "Установлен как приложение, версия {0}. Установите ещё раз, чтобы сделать его частью Android. Данные сохранятся."
 
