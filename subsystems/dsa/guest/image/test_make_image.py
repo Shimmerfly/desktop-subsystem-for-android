@@ -5626,7 +5626,36 @@ class TouchLatencyTests(unittest.TestCase):
         # The network location provider is not touched: the host's stays, with or without Play.
         self.assertNotIn("NetworkLocation", values)
         self.assertEqual(set(make_image.overlaid_resources(make_image.GAPPS_FRAMEWORK_OVERLAY_APK)),
-                         {"bool/config_enableGeocoderOverlay", "string/config_geocoderProviderPackageName"})
+                         {"bool/config_enableGeocoderOverlay", "string/config_geocoderProviderPackageName",
+                          "bool/config_enableFusedLocationOverlay"})
+
+    def test_fr43_microg_takes_no_part_of_the_location_from_the_host(self):
+        # As a part of the system microG offers a network, a fused and a geocoder provider. With an
+        # overlay flag on, the location manager takes the one of the highest version, which is
+        # microG's; off, it takes the package the config names.
+        for provider in ("NetworkLocation", "FusedLocation", "Geocoder"):
+            self.assertIs(make_image.FRAMEWORK_OVERLAY_BOOLEANS[f"config_enable{provider}Overlay"], False)
+        # Google Play's overlay, which gives Google's back, is not for a boot with microG.
+        overlay = make_image.system_overlay(make_image.GAPPS_FRAMEWORK_OVERLAY_APK)
+        self.assertEqual(overlay["required_property"], ("ro.boot.dsa.gapps", "on"))
+        self.assertIs(make_image.GAPPS_FRAMEWORK_OVERLAY["bool/config_enableFusedLocationOverlay"], True)
+        self.assertIn("bool/config_enableFusedLocationOverlay", make_image.framework_overlaid())
+
+    def test_fr43_a_boot_with_microg_is_set_up_as_one_with_google_play(self):
+        props = {}
+        for name in ("on", "microg"):
+            lines = (make_image.HERE / f"gapps-{name}.prop").read_text(encoding="utf-8").splitlines()
+            props[name] = dict(line.split("=", 1) for line in lines if line and not line.startswith("#"))
+        # Another fingerprint, so a change from one to the other is an upgrade; all else the same.
+        key = "ro.oem.build.fingerprint"
+        self.assertNotEqual(props["on"].pop(key), props["microg"].pop(key))
+        self.assertEqual(props["on"], props["microg"])
+        # The rc lays over whatever image the host names, and nothing in a boot it names none for.
+        rc = (make_image.HERE / "dsa-gapps.rc").read_text(encoding="utf-8")
+        triggers = [line for line in rc.splitlines() if line.startswith("on ") and "ro.boot.dsa.gapps=" in line]
+        self.assertTrue(triggers)
+        for trigger in triggers:
+            self.assertIn("property:ro.boot.dsa.gapps=*", trigger)
 
     def test_fr5_an_existing_overlay_label_is_not_specified_twice(self):
         existing = "/(vendor|system/vendor)/overlay(/.*)? u:object_r:vendor_overlay_file:s0\n"
@@ -8996,8 +9025,9 @@ class CellularImageTests(unittest.TestCase):
             said[name.rsplit("/", 1)[1]] = [line for line in text.decode().splitlines() if not line.startswith("#")]
         self.assertEqual(said["cellular-off-gapps-off.prop"], [])
         self.assertEqual(said["cellular-off-gapps-on.prop"], [])
-        prints = [(), tuple(gapps), tuple(said["cellular-on-gapps-off.prop"]), tuple(said["cellular-on-gapps-on.prop"])]
-        self.assertEqual(len(set(prints)), 4, prints)
+        self.assertEqual(said["cellular-off-gapps-microg.prop"], [])
+        prints = [(), tuple(gapps), *(tuple(said[f"cellular-on-gapps-{kind}.prop"]) for kind in ("off", "on", "microg"))]
+        self.assertEqual(len(set(prints)), 5, prints)
         with tempfile.TemporaryDirectory() as tmp:
             lines = self.make(Path(tmp))["PRODUCT/etc/build.prop"].decode().splitlines()
         # After the Google apps', whose fingerprint it replaces, and before ARM translation's.
@@ -9699,7 +9729,7 @@ class ArmTranslationImageTests(unittest.TestCase):
         rc = (Path(make_image.__file__).with_name("dsa-gapps.rc")).read_text()
         sections = self._sections(rc)
         triggers = [trigger for trigger, _ in sections]
-        on = "on post-fs-data && property:ro.boot.dsa.gapps=on"
+        on = "on post-fs-data && property:ro.boot.dsa.gapps=*"
         # Where the image is: on the add-on disk, or, for one boot after an update, where an
         # older DSA kept it in /data.
         images = {
@@ -10282,6 +10312,7 @@ on post-fs-data
                         on = ("ro.oem.build.fingerprint=x\n" if case == "always"
                               else (Path(make_image.__file__).with_name("gapps-on.prop")).read_text())
                         archive.writestr("SYSTEM/etc/dsa/gapps-on.prop", on)
+                        archive.writestr("SYSTEM/etc/dsa/gapps-microg.prop", on)
                         archive.writestr("SYSTEM/etc/dsa/gapps-off.prop", "# nothing\n")
                         archive.writestr("PRODUCT/etc/build.prop",
                                          make_image.add_arm_translation_import(make_image.add_gapps_import("")))
@@ -10342,15 +10373,15 @@ class GoogleAppsCompileTests(unittest.TestCase):
         self.assertIn("disabled", service)
         clear_and_start = ['setprop dalvik.vm.appimageformat ""', "start dsa_gapps_compile"]
         # At each boot with the Google apps, and whenever the agent asks.
-        self.assertEqual(sections["on property:sys.boot_completed=1 && property:ro.boot.dsa.gapps=on"],
+        self.assertEqual(sections["on property:sys.boot_completed=1 && property:ro.boot.dsa.gapps=*"],
                          clear_and_start)
-        self.assertEqual(sections[f"on property:{make_image.GAPPS_COMPILE_PROPERTY}=* && property:ro.boot.dsa.gapps=on"],
+        self.assertEqual(sections[f"on property:{make_image.GAPPS_COMPILE_PROPERTY}=* && property:ro.boot.dsa.gapps=*"],
                          clear_and_start)
         # The build's format is kept before the first compile and put back after every one, with
         # the image's own format should the keeping have failed.
         self.assertIn(f"setprop {make_image.GAPPS_IMAGE_FORMAT_PROPERTY} ${{dalvik.vm.appimageformat}}",
                       [command for line, commands in self._sections(self.RC.read_text())
-                       if line == "on post-fs-data && property:ro.boot.dsa.gapps=on" for command in commands])
+                       if line == "on post-fs-data && property:ro.boot.dsa.gapps=*" for command in commands])
         self.assertEqual(sections["on property:init.svc.dsa_gapps_compile=stopped"],
                          [f"setprop dalvik.vm.appimageformat ${{{make_image.GAPPS_IMAGE_FORMAT_PROPERTY}:-lz4}}"])
 
