@@ -186,6 +186,8 @@ bool hosted_idles_inside(void)
 	/* It returns here as the thread is woken, or in the kernel's process for anything else. */
 	hosted_direct_waits(door->words);
 	barrier();
+	/* The host may not have had the door to read it. What the thread leaves for next is no wait. */
+	WRITE_ONCE(door->clock, 0);
 	/* Whoever took mappings away since then did not wait for this thread. */
 	if (hosted_is_inside())
 		hosted_shown_visit();
