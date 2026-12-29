@@ -29,6 +29,7 @@ use dsx_syscall::stop as stops;
 use dsx_syscall::{Channel, Compartment, Exit, Reply, Request, Stops, Thread};
 use inside::{Inside, Next};
 use spent::{clock, Applying, Asked, Passed, Spent, Timed};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::os::windows::io::{AsHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
@@ -1027,6 +1028,8 @@ fn spawn(process: &Arc<Process>, handles: [usize; 3]) -> Result<(), Failure> {
 enum Over {
     /// The thread ends, and with a status the whole process.
     Thread(Option<i32>),
+    /// The thread ends, and the host's thread is to be the process's next one ([`Reply::Again`]).
+    Next,
     /// The program ended, and the process waits for the next child's ([`Reply::Empty`]).
     Program,
 }
@@ -1043,6 +1046,8 @@ struct Life<'a> {
     seated: Duration,
     running: Option<Thread<'a>>,
     spent: Spent,
+    /// It is there for a thread that the kernel may never begin, until it has its first answer.
+    waits: bool,
 }
 
 /// One guest thread, from its first request to its end. `Some` is the status the whole
@@ -1051,11 +1056,34 @@ struct Life<'a> {
 /// The thread says where it is before it is put on a processor: the kernel waits for that word,
 /// and the processor (and the compartment's partition, for the first thread) is made while the
 /// kernel goes on. `steps` is what the first thread's start took before.
+///
+/// Once the thread ended, the host's may be the next of the process's ([`Reply::Again`]), in a place of its own
+/// and with a new thread's registers.
 fn thread(
     process: &Process,
     channel: Channel,
-    steps: Option<Steps>,
+    mut steps: Option<Steps>,
 ) -> Result<Option<i32>, Failure> {
+    let mut waits = false;
+    loop {
+        match one(process, &channel, steps.take(), waits)? {
+            Over::Thread(status) => return Ok(status),
+            Over::Next => {
+                channel.forget();
+                waits = true;
+            }
+            Over::Program => unreachable!("a thread goes on with the next program itself"),
+        }
+    }
+}
+
+/// One thread of the guest's, as [`thread`] says. It never ends with [`Over::Program`].
+fn one(
+    process: &Process,
+    channel: &Channel,
+    steps: Option<Steps>,
+    waits: bool,
+) -> Result<Over, Failure> {
     let compartment: &Compartment = &process.compartment;
     let step = Instant::now();
     let seat = compartment.seat()?;
@@ -1065,26 +1093,27 @@ fn thread(
     };
     let mut life = Life {
         process,
-        channel: &channel,
+        channel,
         place: process.seat(seat.place())?,
         seat: Some(seat),
         steps,
         seated,
         running: None,
         spent: Spent::new(),
+        waits,
     };
     loop {
         match program(&mut life, request)? {
-            Over::Thread(status) => return Ok(status),
             Over::Program => {
                 let Some(thread) = life.running.as_mut() else {
                     return Err("the kernel asked a thread to empty itself that ran nothing".into());
                 };
-                process.empty(thread, &channel)?;
+                process.empty(thread, channel)?;
                 // Last: what ran until here is in no call that is still to return.
                 process.wipe()?;
                 request = Request::Emptied;
             }
+            over => return Ok(over),
         }
     }
 }
@@ -1102,9 +1131,11 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
         seated,
         running,
         spent,
+        waits,
     } = life;
     let (process, channel): (&Process, &Channel) = (process, channel);
     let compartment: &Compartment = &process.compartment;
+    let (waits, withdrew) = (Cell::new(std::mem::take(waits)), Cell::new(false));
 
     // The last thread that began to wait finds that the others wait for as long already. A wait
     // may end a little early, so this does not ask for all of it.
@@ -1121,6 +1152,10 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
         }
         // Each thread that waits this long comes here once, also when others of the process work.
         stack::give_back();
+        // Nobody began a thread for as long. It costs the host a stack and a thread, and the next is made anew.
+        if waits.get() {
+            withdrew.set(channel.withdraws());
+        }
     };
     let mut inside = Inside::default();
     loop {
@@ -1132,8 +1167,21 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
         spent.waited(kind, asked);
         spent::cycled(channel, spent::On::Waiting);
         let Some(reply) = reply else {
-            return Ok(Over::Thread(Some(FAILED)));
+            return Ok(Over::Thread((!withdrew.get()).then_some(FAILED)));
         };
+        waits.set(false);
+        // One that ends before it ran needs no processor for that.
+        match reply {
+            Reply::End => {
+                process.ended(spent);
+                return Ok(Over::Thread(None));
+            }
+            Reply::Again => {
+                process.ended(spent);
+                return Ok(Over::Next);
+            }
+            _ => {}
+        }
         if let Some(seat) = seat.take() {
             let step = Instant::now();
             *running = Some(seat.thread(registers::START, registers::START)?);
@@ -1147,10 +1195,6 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
         // No code runs after these. The kernel closes the address space of a process that ends
         // before its threads, so there may be no queue of changes to read any more.
         match reply {
-            Reply::End => {
-                process.ended(spent);
-                return Ok(Over::Thread(None));
-            }
             Reply::Exit(status) => {
                 process.ended(spent);
                 process.say();
@@ -1316,7 +1360,7 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
             Reply::Pass(_) | Reply::Host(_) | Reply::Wait { .. } | Reply::Narrow { .. } => {
                 return Err("the kernel asked a compartment's thread to pass a call".into())
             }
-            Reply::End | Reply::Exit(_) | Reply::Empty => {
+            Reply::End | Reply::Again | Reply::Exit(_) | Reply::Empty => {
                 unreachable!("a program that ends does so above")
             }
         }

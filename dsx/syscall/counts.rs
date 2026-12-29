@@ -411,6 +411,26 @@ impl Kept {
         self.asked_at.store(now, Ordering::Relaxed);
     }
 
+    /// The thread is another one of the guest's from here on: nothing of the one before it is counted, and
+    /// not how long the host's thread waited in between.
+    pub(super) fn begins_anew(&self) {
+        // SAFETY: all fields are atomics, any bytes are values of theirs, and the structure is as long as a
+        // number of the longer ones and aligned as those are.
+        let words = unsafe {
+            let first = std::ptr::from_ref(self).cast::<AtomicU64>();
+            std::slice::from_raw_parts(first, size_of::<Self>() / size_of::<AtomicU64>())
+        };
+        let taken_at = self.taken_at.load(Ordering::Relaxed);
+        let host_thread = self.host_thread.load(Ordering::Relaxed);
+        for word in words {
+            word.store(0, Ordering::Relaxed);
+        }
+        for moment in [&self.asked_at, &self.taken_at, &self.began] {
+            moment.store(taken_at, Ordering::Relaxed);
+        }
+        self.host_thread.store(host_thread, Ordering::Relaxed);
+    }
+
     /// The kernel's side has the request, for which it `slept` or not.
     pub(super) fn takes(&self, slept: bool) {
         self.taken_on[host::processor() % PROCESSORS].fetch_add(1, Ordering::Relaxed);

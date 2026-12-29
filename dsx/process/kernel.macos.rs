@@ -982,6 +982,18 @@ impl crate::guests::Process for Guest {
         Guest::thread(self)
     }
 
+    // The host's thread would keep its processor for as long as it waits: here a processor belongs to the
+    // thread that made it, and one is made before a thread says that it is there.
+    fn waits_on(&self, _thread: &Arc<Channel>) -> bool {
+        false
+    }
+
+    fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
+        None
+    }
+
+    fn none_waits(&self) {}
+
     fn settle(&self) -> bool {
         Guest::settle(self)
     }

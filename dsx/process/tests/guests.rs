@@ -354,6 +354,34 @@ impl Adders {
     }
 }
 
+/// A program that makes threads and waits for each to end, some of them two at a time: each has the registers
+/// it was given, whichever of the host's threads it is, and the process ends with one waiting.
+#[test]
+fn nfr4_threads_that_come_after_one_another_each_run_from_their_own_start() {
+    let Some(guest) = Adders::new() else {
+        return;
+    };
+    let (space, first) = guest.process(0);
+    guest.hand_out(space);
+    assert_eq!(guest.add(first), Left::Syscall);
+    let threads = || guest.guests.thread_open(space).unwrap();
+    for round in 0..6 {
+        let both = [threads(), threads()];
+        for thread in both {
+            assert_eq!(guest.add(thread), Left::Syscall, "round {round}");
+        }
+        for thread in both {
+            assert!(guest.guests.thread_close(thread));
+        }
+        // One that ends before it ran.
+        let never = threads();
+        assert!(guest.guests.thread_close(never));
+    }
+    assert_eq!(guest.add(first), Left::Syscall);
+    guest.guests.thread_close(first);
+    guest.guests.close(space, false);
+}
+
 #[test]
 fn fr44_a_new_page_is_the_processs_own_until_the_kernel_touches_it() {
     let Some(guest) = Adders::new() else { return };
