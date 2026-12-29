@@ -433,6 +433,19 @@ config HOSTED_TEST_RESIDENT
 	  kernel are those of one that ships. HOSTED_TEST_SPENT takes some 20 MiB: do not have both when
 	  the totals matter. For a kernel that is made to be measured.
 
+config HOSTED_TEST_SHORTAGE
+	bool "Choose what the kernel does as the host's memory runs short"
+	depends on PAGE_REPORTING && MMU && !HOSTED_WASM
+	help
+	  With hosted_shortage_test= on its command line the kernel does only some of what it does then,
+	  to find which of them something comes of: "files" drops files that nobody used lately, "walks"
+	  gives back new pages that no program used, and "round" tells the host at once of what is free.
+	  Several are named with commas between them, and "none" is none of them. With "used" files that
+	  were used lately go too, and with "look" every table of every program is compared with the
+	  records of the pages it names, before and after. hosted_shortage_again= has the kernel told
+	  of a shortage every so many milliseconds, whatever memory the host has. For a kernel that is
+	  made to be tested.
+
 config HOSTED_TEST_DATA_CALLS
 	bool "Count what files of /data cost the host"
 	depends on HOSTED_DATA && PROC_FS && TRACEPOINTS
