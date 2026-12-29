@@ -18,7 +18,7 @@
 //! was opened last. One of them that is not used goes when its maker ends, goes on with another program,
 //! has a child of another name or waits for something while it has no child ([`Ahead::waits`]), when
 //! another app is opened, when nothing of the guest runs ([`Ahead::rests`]) and when the host's memory
-//! runs low ([`Ahead::low`]). Each of these is told by whoever sees it happen: nothing here looks at a
+//! runs low ([`Ahead::low`]). None is made while it is low. Each of these is told by whoever sees it happen: nothing here looks at a
 //! clock, and no thread is there while a process waits.
 //!
 //! A maker whose guess nobody took has to start twice as many children before the next one, up to
@@ -33,7 +33,9 @@
 //! never two. The kernel says of a child whether it ended by itself and as whom ([`Ahead::keeps`]). One
 //! is made behind a child whose process cannot be kept, such as one that had a second thread. After
 //! [`LOST`] of those in a row it is made as the next child begins, as without this, until a child ends
-//! whose process could have been kept. All that ends a guess ends this one too.
+//! whose process could have been kept. All that ends a guess ends this one too. While the host's memory
+//! is low, the process of a child that ends then is still the next one's: that asks the host for nothing,
+//! and a new one in its place would ask for as much again.
 //!
 //! This is what a kernel does that is told nothing else. A maker with a process that did not empty itself
 //! is given no more of them in the same run.
@@ -218,8 +220,7 @@ impl<W> State<W> {
     fn wants_next(&self, space: u64) -> Option<(u64, Option<String>)> {
         let Known { maker, name, .. } = self.known.get(&space)?;
         let next = For::Next(*maker);
-        let wanted =
-            self.is_of_run(space) && !self.low && !self.ones.iter().any(|one| one.whom == next);
+        let wanted = self.is_of_run(space) && !self.ones.iter().any(|one| one.whom == next);
         wanted.then(|| (*maker, name.clone()))
     }
 
@@ -667,7 +668,7 @@ impl<W: Send + 'static> Ahead<W> {
         // Its process does not go on: one is made for the next child instead, as with every program that
         // its maker starts so.
         let wanted = match self.mode {
-            Mode::TakenOver => state.wants_next(space),
+            Mode::TakenOver if !state.low => state.wants_next(space),
             _ => None,
         };
         // With no word yet of what the child was to run from, there is none of the next one either.
@@ -737,7 +738,8 @@ impl<W: Send + 'static> Ahead<W> {
         self.guess_ends("the guest rests", For::is_guess);
     }
 
-    /// The host's memory runs `low`, or does no more.
+    /// The host's memory runs `low`, or does no more. What waits as it begins to goes, and none is made
+    /// until it does no more.
     pub fn low(&self, low: bool) {
         self.state().low = low;
         if low {
@@ -1174,6 +1176,30 @@ mod tests {
         test.ahead.low(false);
         test.child(20, MAKER, None);
         assert_eq!(test.made(), 1);
+    }
+
+    #[test]
+    fn x_fr23_a_childs_process_is_the_next_ones_while_the_hosts_memory_is_low_and_none_is_made() {
+        let test = Test::new(Mode::TakenOver);
+        test.ahead.low(true);
+        test.ends(10, None);
+        for space in 11..15 {
+            assert!(test.ends(space, None));
+            // It alone.
+            test.settled(1);
+        }
+        let counts = test.ahead.counts();
+        assert_eq!((counts.begun, counts.kept, counts.used), (2, 4, 3));
+        assert_eq!(counts.made, counts.kept, "one was made as well");
+        // One that leaves none has none made behind it.
+        test.child(15, MAKER, None);
+        test.child(16, MAKER, None);
+        test.settled(0);
+        assert_eq!(test.made(), 4);
+        // Nor does one wait once its maker does.
+        assert!(test.ends(17, None));
+        test.ahead.waits(MAKER);
+        test.settled(0);
     }
 
     #[test]
