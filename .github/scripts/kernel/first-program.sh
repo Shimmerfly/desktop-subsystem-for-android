@@ -161,6 +161,11 @@ first)
     echo "a program lost what it had in its vector registers as the kernel encrypted" >&2
     exit 1
   fi
+  # nfr4_the_end_of_a_mapping_waits_for_no_other_processor
+  if ! grep -q "init: a mapping of a file of /data .* no .* processor" "$said"; then
+    echo "the end of a mapping of a file of /data waited for every processor" >&2
+    exit 1
+  fi
   if ! grep -q "init: the pages of a lost file are told as lost" "$said"; then
     echo "the program was not told that the file it had mapped was lost" >&2
     exit 1

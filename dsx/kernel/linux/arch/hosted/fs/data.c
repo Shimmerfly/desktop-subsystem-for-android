@@ -2314,6 +2314,8 @@ static int data_read_window(struct vm_fault *vmf, pgoff_t start, unsigned int co
 		unsigned int n = 0, i;
 		int failed = 0;
 
+		/* The list of new pages of the processor that they are added on is let go of below. */
+		migrate_disable();
 		for (; run < end && n < (1U << order); run++) {
 			gfp_t gfp = run == vmf->pgoff ? mapping_gfp_mask(mapping) :
 							readahead_gfp_mask(mapping);
@@ -2346,6 +2348,13 @@ static int data_read_window(struct vm_fault *vmf, pgoff_t start, unsigned int co
 			}
 			folios[n++] = folio;
 		}
+		/*
+		 * It would hold the pages after the last mapping of them ended, which the program may see on
+		 * another processor: data_vma_close() has every processor let go of its list then, and waits.
+		 */
+		if (n)
+			lru_add_drain();
+		migrate_enable();
 		if (!n) {
 			/* A page the cache has already is passed over; the fault's own is a failure. */
 			if (run < end && run == vmf->pgoff && failed != -EEXIST) {
@@ -2552,9 +2561,10 @@ static bool data_left(struct address_space *mapping, pgoff_t first, pgoff_t last
 /*
  * A mapping ends. The pages of it that no other mapping has go to the host's file, if they
  * were written, and leave the cache: their bytes are in the memory of the program that had
- * them, which may end next. The processors' lists of new pages hold a page that was read lately,
- * which would keep it in the cache with no program to be in the memory of: this processor's list
- * goes first, and the others' when a page is still there. One that somebody else holds, as a
+ * them, which may end next. A processor's list of new pages would hold a page that was read lately, and
+ * keep it in the cache with no program to be in the memory of: whoever read it had that processor let go
+ * of it (data_read_window()). This processor's list goes here, and the others' only when a page is still
+ * there: each has to be woken for that, and all are waited for. One that somebody else holds, as a
  * transfer that is under way does, has to stay, and is brought out of the program's memory. When
  * the program's process is gone by then, whoever wants the page next has it read again.
  */
@@ -2571,6 +2581,7 @@ static void data_vma_close(struct vm_area_struct *vma)
 	invalidate_mapping_pages(mapping, first, last);
 	if (!data_left(mapping, first, last, false))
 		return;
+	data_test_way(WAY_DRAINED);
 	lru_add_drain_all();
 	invalidate_mapping_pages(mapping, first, last);
 	data_left(mapping, first, last, true);

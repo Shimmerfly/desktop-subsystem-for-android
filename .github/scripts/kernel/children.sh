@@ -29,23 +29,25 @@ if [ "$status" -ne 0 ] || ! grep -qaF "children: each child had only what was it
   echo "a child had something of another's, or did not run" >&2
   exit 1
 fi
-# Of 42 the first is not followed by one, five were ended by a signal and six were another user's. A
+# Of 56 the first is not followed by one, seven were ended by a signal and seven were another user's. A
 # maker on another processor may be so fast that its next child begins before the kernel is done with the
-# last one: that child has a new process, so there may be fewer.
+# last one: that child has a new process, so there may be fewer. The last 14 each start two programs of their own,
+# the second of which may leave its process to a third that never comes.
 kept=$(grep -ac "process ahead .*: empty after" "$said" || true)
 used=$(grep -ac "process ahead .*: used after" "$said" || true)
 echo "$kept processes were kept for a next child, and $used were there for one"
-if [ "$kept" -lt 18 ] || [ "$kept" -gt 30 ] || [ "$used" -lt 18 ]; then
+if [ "$kept" -lt 24 ] || [ "$kept" -gt 55 ] || [ "$used" -lt 24 ] || [ "$used" -gt 41 ]; then
   echo "the children did not run in the process of the one before, or one was kept that may not be" >&2
   exit 1
 fi
 # Each kind of child: of 14, at most 5 leave no process.
 awk '
   /children: copies/ || /children: programs without/ { kind++ }
+  kind && /process ahead .*: used after/ { used[kind]++ }
   /children: each child had/ { kind = 0 }
   kind && /process ahead .*: empty after/ { kept[kind]++ }
   END {
-    printf "kept: %d of copies, %d of copies that run a program, %d of programs without a copy\n", kept[1], kept[2], kept[3]
-    exit kept[1] < 5 || kept[2] < 5 || kept[3] < 5
+    printf "kept: %d of copies, %d of copies that run a program, %d of programs without a copy; %d of copies that start two programs were there for the next\n", kept[1], kept[2], kept[3], used[4]
+    exit kept[1] < 5 || kept[2] < 5 || kept[3] < 5 || used[4] < 5
   }
 ' "$said" || { echo "one kind of child leaves no process for the next one" >&2; exit 1; }

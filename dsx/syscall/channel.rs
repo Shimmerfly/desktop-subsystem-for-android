@@ -212,6 +212,17 @@ pub enum Reply {
     WantFrame,
     /// Run on with exactly this frame.
     SetFrame(Frame),
+    /// [`Reply::Enter`] with these three, [`Reply::SetState`] with the first `state` bytes the kernel left in
+    /// the channel, where that is not 0, and [`Reply::SetFrame`], with nothing said in between: a program's
+    /// first thread begins, on a thread of the host's that had a way into the kernel's code before. One
+    /// that cannot do any of it ends its process.
+    Begin {
+        stack: u64,
+        door: u64,
+        enter: u64,
+        state: u64,
+        frame: Frame,
+    },
     /// Write the thread's extended state (its floating point and vector registers, as an
     /// XSAVE area in the standard form) into the pool at `at`, where `len` bytes are free
     /// for it, and say [`Request::Extended`]. It is what a signal's frame holds.
@@ -377,6 +388,7 @@ impl Reply {
             Self::Apply => "Apply",
             Self::WantFrame => "WantFrame",
             Self::SetFrame(..) => "SetFrame",
+            Self::Begin { .. } => "Begin",
             Self::WantExtended { .. } => "WantExtended",
             Self::SetExtended { .. } => "SetExtended",
             Self::WantState => "WantState",
@@ -494,6 +506,7 @@ const ENTER: u32 = 29;
 const GO_OUTSIDE: u32 = 30;
 const EMPTY: u32 = 31;
 const AGAIN: u32 = 32;
+const BEGIN: u32 = 33;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -657,7 +670,7 @@ fn asked_of(kind: u32, first: u64) -> u32 {
 /// asked; else with what its process is asked now.
 fn answer_of(kind: u32, asked: u32) -> u32 {
     match kind {
-        RETURN | RESUME | SET_FRAME => asked,
+        RETURN | RESUME | SET_FRAME | BEGIN => asked,
         _ => 96 + kind % 32,
     }
 }
@@ -1196,6 +1209,13 @@ impl Channel {
             APPLY => Reply::Apply,
             WANT_FRAME => Reply::WantFrame,
             SET_FRAME => Reply::SetFrame(self.frame()),
+            BEGIN => Reply::Begin {
+                stack: self.word(FRAME),
+                door: self.word(FRAME + 1),
+                enter: self.word(FRAME + 2),
+                state: self.word(FRAME + 3),
+                frame: self.frame(),
+            },
             EXIT => Reply::Exit(self.word(0) as i32),
             SPAWN => Reply::Spawn(std::array::from_fn(|index| self.word(index) as usize)),
             END => Reply::End,
@@ -1366,6 +1386,7 @@ impl Channel {
             APPLY => "Apply",
             WANT_FRAME => "WantFrame",
             SET_FRAME => "SetFrame",
+            BEGIN => "Begin",
             EXIT => "Exit",
             SPAWN => "Spawn",
             END => "End",
@@ -1595,6 +1616,18 @@ impl Channel {
             Reply::Apply => self.put(APPLY, &[]),
             Reply::WantFrame => self.put(WANT_FRAME, &[]),
             Reply::SetFrame(frame) => self.put(SET_FRAME, frame),
+            Reply::Begin {
+                stack,
+                door,
+                enter,
+                state,
+                frame,
+            } => {
+                let mut words = [0; FRAME + 4];
+                words[..FRAME].copy_from_slice(frame);
+                words[FRAME..].copy_from_slice(&[*stack, *door, *enter, *state]);
+                self.put(BEGIN, &words)
+            }
             Reply::Exit(status) => self.put(EXIT, &[*status as u64]),
             Reply::Enter { stack, door, enter } => self.put(ENTER, &[*stack, *door, *enter]),
             Reply::GoOutside => self.put(GO_OUTSIDE, &[]),
@@ -2071,6 +2104,27 @@ mod tests {
 
     pub(super) fn looked() {
         HOLD.with_borrow_mut(|hold| hold.as_mut().map(|hold| hold()));
+    }
+
+    /// All that a thread begins with goes in one answer, and what was left beside it stays there.
+    #[test]
+    fn x_nfr4_a_thread_begins_with_one_answer() {
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        let begins = || Reply::Begin {
+            stack: 1,
+            door: 2,
+            enter: 3,
+            state: 5,
+            frame: std::array::from_fn(|index| index as u64 + 10),
+        };
+        std::thread::scope(|scope| {
+            let asks = scope.spawn(|| channel.request(Request::Renewed));
+            assert_eq!(channel.next(), Some(Request::Renewed));
+            assert!(channel.leave_state(&[1, 2, 3, 4, 5]));
+            channel.reply(begins());
+            assert_eq!(asks.join().unwrap(), Some(begins()));
+        });
+        assert_eq!(channel.state_left(5), Some(vec![1, 2, 3, 4, 5]));
     }
 
     /// What a program and the kernel said here is not there for the next program of the process, and the

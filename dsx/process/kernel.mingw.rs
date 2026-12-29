@@ -922,6 +922,14 @@ impl crate::guests::Process for Guest {
         });
     }
 
+    fn waits_no_more(&self) -> Option<Arc<Channel>> {
+        let waits = locked(&self.waits);
+        // One that is being made belongs to the program that ends too, and is there in a moment.
+        let waits = self.next_made.wait_while(waits, |it| it.made);
+        let mut waits = waits.unwrap_or_else(|held| held.into_inner());
+        waits.channel.take()
+    }
+
     fn none_waits(&self) {
         if let Some((channel, _)) = self.waiting() {
             channel.reply(Reply::End);

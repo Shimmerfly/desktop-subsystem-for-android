@@ -1394,6 +1394,14 @@ impl<H: Hypervisor> Thread<'_, H> {
         })
     }
 
+    /// The processors that no thread has any more are as this thread's is ([`Processors::blank`]).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn blanks_others(&self) -> Result<(), Error> {
+        let held = self.sit()?;
+        let one = held.partition();
+        one.processors.blank(&one.hypervisor, held.index)
+    }
+
     /// Runs the thread's code until it leaves the compartment for a reason of its own.
     pub fn run(&mut self) -> Result<H::Left, Error> {
         let compartment = self.compartment;

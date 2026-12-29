@@ -537,6 +537,25 @@ impl Processors {
         Ok(())
     }
 
+    /// Every processor that is nobody's has the registers of processor `like` from now on, and nothing of
+    /// the threads that ended on it. No other thread takes one meanwhile.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn blank<H: Hypervisor>(&self, hypervisor: &H, like: u32) -> Result<(), Error> {
+        let nobodys: Vec<u32> = (0..)
+            .zip(self.all())
+            .filter(|(index, one)| *index != like && one.holder.load(Ordering::SeqCst) == NOBODY)
+            .map(|(index, _)| index)
+            .collect();
+        if nobodys.is_empty() {
+            return Ok(());
+        }
+        let blank = hypervisor.save(like)?;
+        for index in nobodys {
+            hypervisor.put(index, &blank)?;
+        }
+        Ok(())
+    }
+
     /// The processor the thread used last.
     fn used_by<S>(&self, seat: &Seat<S>) -> Option<&Processor> {
         let at = seat.at.load(Ordering::SeqCst);
