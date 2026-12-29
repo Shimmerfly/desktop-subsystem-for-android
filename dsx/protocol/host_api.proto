@@ -3653,6 +3653,9 @@ message GappsPackage {
   // Android 16, whose own build carries Google Play services that do not work there, they
   // come from LiteGapps' build for Android 17. Absent when the build's own are used.
   GappsServices services = 10;
+  // When microG was last installed or updated, in milliseconds since the Unix epoch. 0 for Google
+  // Play, whose store updates it, and for a microG from before this was recorded.
+  int64 updated_unix_ms = 11;
 }
 
 // The LiteGapps Core build of another Android version that the installed Google apps take

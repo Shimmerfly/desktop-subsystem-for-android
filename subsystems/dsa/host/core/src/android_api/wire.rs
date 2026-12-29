@@ -128,10 +128,15 @@ impl GappsStatus {
     /// Where microG stands as a part of the system.
     pub fn microg(&self) -> crate::alt_stores::MicrogSystem {
         let status = self.of(gapps::Kind::Microg);
+        let updated_unix_ms = status
+            .package
+            .as_ref()
+            .map_or(0, |package| package.updated_unix_ms);
         crate::alt_stores::MicrogSystem {
             chosen: status.package.map(|package| package.version),
             active: status.active.is_some(),
             restart_needed: status.restart_needed,
+            updated_unix_ms,
         }
     }
 
@@ -160,6 +165,7 @@ impl GappsStatus {
                         md5: services.md5.clone(),
                         services_version: services.services_version.clone(),
                     }),
+                updated_unix_ms: package.updated_unix_ms,
             }),
             services_update_needed: self.services_update_needed,
             reinstall_needed: self.reinstall_needed,
@@ -205,6 +211,7 @@ impl GappsStatus {
                 }),
                 // The service's own, which no client needs.
                 permissions: String::new(),
+                updated_unix_ms: package.updated_unix_ms,
             }),
             guest: status.guest_known.then_some(GuestGapps {
                 installed: status.guest_installed,

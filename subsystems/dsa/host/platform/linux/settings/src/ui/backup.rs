@@ -15,7 +15,7 @@ use crate::model::{backup_actions, backup_key_words, Backup, BackupJob, KeyImpor
 use crate::view;
 
 /// A time in milliseconds since 1970 in the user's local time and date format.
-fn local_time(unix_ms: i64) -> String {
+pub(super) fn local_time(unix_ms: i64) -> String {
     gtk::glib::DateTime::from_unix_local(unix_ms.div_euclid(1000))
         .ok()
         .and_then(|d| d.format("%x %X").ok()) // not translated

@@ -374,6 +374,8 @@ pub(crate) enum Left {
     Memory {
         at: u64,
         reason: i32,
+        /// Whether the code was in ring 0.
+        ring0: bool,
     },
     Stopped {
         at: u64,

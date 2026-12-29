@@ -732,6 +732,10 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         gapps = gapps.with_project(project);
     }
     service = service.with_gapps(gapps);
+    // microG updates itself in the turns of the update checks.
+    if let Some(updates) = &updates {
+        service = service.with_update_turns(Arc::clone(&updates.turns));
+    }
     // Each user's add-ons, on their add-on disk, which their Android attaches read only.
     service = service.with_addon_disks({
         let config = config.clone();

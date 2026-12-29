@@ -2861,6 +2861,9 @@ DSA không phân phối hay chuyển giao Widevine.</value>
   <data name="AltStore_UserApp" xml:space="preserve">
     <value>Đã cài đặt dưới dạng ứng dụng, phiên bản {0}. Cài đặt lại để đưa vào Android. Dữ liệu được giữ lại.</value>
   </data>
+  <data name="AltStore_Updated" xml:space="preserve">
+    <value>Cập nhật lần cuối: {0}</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>Đang tải và cài đặt…</value>
   </data>

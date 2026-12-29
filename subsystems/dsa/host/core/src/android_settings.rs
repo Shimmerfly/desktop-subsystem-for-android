@@ -869,6 +869,7 @@ mod tests {
             md5: "ea9945a6d63849fa9e51782edfe613a4".into(),
             image_format: crate::gapps::IMAGE_FORMAT,
             permissions: String::new(),
+            updated_unix_ms: 0,
             services: Some(crate::gapps::ServicesPackage {
                 version: "20261001".into(),
                 android_version: "17.0".into(),
