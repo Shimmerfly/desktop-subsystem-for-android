@@ -18,9 +18,12 @@ namespace Dsx.Setup
     internal static class SettingsAfterSetup
     {
         /// <summary>Only after a first installation on the full screens: a quiet or passive one
-        /// shows nobody anything, and whoever updates has seen the app.</summary>
-        internal static SettingsOpening Decide(bool fullScreens, bool installs, bool replaces, bool restartPending) =>
-            !fullScreens || !installs || replaces ? SettingsOpening.Never
+        /// shows nobody anything, and whoever updates has seen the app. And only for a
+        /// <paramref name="person"/> (SettingsOpener.IsPerson): what the system account
+        /// opened would not be the user's, or would have the system's rights.</summary>
+        internal static SettingsOpening Decide(
+            bool fullScreens, bool installs, bool replaces, bool restartPending, bool person) =>
+            !fullScreens || !installs || replaces || !person ? SettingsOpening.Never
             : restartPending ? SettingsOpening.AfterRestart
             : SettingsOpening.Now;
 

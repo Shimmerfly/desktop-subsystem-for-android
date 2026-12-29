@@ -222,6 +222,18 @@ if(TARGET gfxstream_backend)
     endif()
 endif()
 
+# Tests of patches that no renderer has to run for, each a program that ends with 0. They are
+# compiled with what the library they are about is compiled with, or they would read other tables.
+add_executable(dsx_missing_function_test EXCLUDE_FROM_ALL
+    "${CMAKE_CURRENT_SOURCE_DIR}/missing_function_test.cpp")
+target_compile_definitions(dsx_missing_function_test PRIVATE VK_GOOGLE_gfxstream)
+target_include_directories(dsx_missing_function_test PRIVATE
+    "${GFXSTREAM_DIR}/host/vulkan/cereal/common"
+    "${GFXSTREAM_DIR}/host/vulkan"
+    "${GFXSTREAM_DIR}/host"
+    "${GFXSTREAM_DIR}/include")
+target_link_libraries(dsx_missing_function_test PRIVATE OpenglRender_vulkan_cereal)
+
 # Suppress warning escalation to error for compiler variations
 set(SUPPRESS_FLAGS -Wno-error -Wno-c++98-compat -Wno-c++98-compat-pedantic)
 
@@ -387,3 +399,14 @@ add_custom_target(dist_host_gfxstream_test_library
     DEPENDS gfxstream_backend
     VERBATIM
 )
+
+# The programs above, beside it.
+add_custom_target(dist_host_gfxstream_tests
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${DIST_DIR}/test"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:dsx_missing_function_test>"
+        "${DIST_DIR}/test/"
+    DEPENDS dsx_missing_function_test
+    VERBATIM
+)
+add_dependencies(dist_host_gfxstream_test_library dist_host_gfxstream_tests)

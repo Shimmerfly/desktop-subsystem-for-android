@@ -12,21 +12,23 @@ public class Fr1SetupSettingsOpeningTests
     {
         Assert.Equal(
             SettingsOpening.Now,
-            SettingsAfterSetup.Decide(fullScreens: true, installs: true, replaces: false, restartPending: false));
+            SettingsAfterSetup.Decide(fullScreens: true, installs: true, replaces: false, restartPending: false, person: true));
     }
 
     [Theory]
     // Quiet and passive installations show nobody anything.
-    [InlineData(false, true, false)]
+    [InlineData(false, true, false, true)]
     // Repairing and uninstalling are no installation.
-    [InlineData(true, false, false)]
+    [InlineData(true, false, false, true)]
     // An update of an installed subsystem.
-    [InlineData(true, true, true)]
-    public void Fr1_no_other_run_opens_it(bool fullScreens, bool installs, bool replaces)
+    [InlineData(true, true, true, true)]
+    // The system account, or nobody at a desktop: neither now nor at a sign-in after the restart.
+    [InlineData(true, true, false, false)]
+    public void Fr1_no_other_run_opens_it(bool fullScreens, bool installs, bool replaces, bool person)
     {
         foreach (var restartPending in new[] { false, true })
         {
-            Assert.Equal(SettingsOpening.Never, SettingsAfterSetup.Decide(fullScreens, installs, replaces, restartPending));
+            Assert.Equal(SettingsOpening.Never, SettingsAfterSetup.Decide(fullScreens, installs, replaces, restartPending, person));
         }
     }
 
@@ -35,7 +37,7 @@ public class Fr1SetupSettingsOpeningTests
     {
         Assert.Equal(
             SettingsOpening.AfterRestart,
-            SettingsAfterSetup.Decide(fullScreens: true, installs: true, replaces: false, restartPending: true));
+            SettingsAfterSetup.Decide(fullScreens: true, installs: true, replaces: false, restartPending: true, person: true));
     }
 
     [Fact]

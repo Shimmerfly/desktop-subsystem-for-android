@@ -4,7 +4,6 @@ namespace Dsx.Setup
     using System.Diagnostics;
     using System.IO;
     using System.Collections.Generic;
-    using System.Security.Principal;
     using System.Text.RegularExpressions;
     using System.Threading.Tasks;
     using System.Windows;
@@ -491,8 +490,7 @@ namespace Dsx.Setup
 
             try
             {
-                var (file, arguments) = SettingsAfterSetup.Command(program, IsElevated());
-                Process.Start(new ProcessStartInfo(file, arguments) { UseShellExecute = true })?.Dispose();
+                SettingsOpener.Open(program);
             }
             catch (Exception e)
             {
@@ -512,22 +510,11 @@ namespace Dsx.Setup
 
             try
             {
-                using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\RunOnce"))
-                {
-                    key.SetValue(Names.Setup + "Settings", "\"" + program + "\"");
-                }
+                SettingsOpener.OpenAtSignIn(program, Names.Setup + "Settings");
             }
             catch (Exception e)
             {
                 this.Log("could not have the settings app open after the restart: " + e.Message);
-            }
-        }
-
-        private static bool IsElevated()
-        {
-            using (var identity = WindowsIdentity.GetCurrent())
-            {
-                return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
             }
         }
 
@@ -888,7 +875,8 @@ namespace Dsx.Setup
                     this.command.Display == Display.Full,
                     this.PlannedAction == LaunchAction.Install,
                     this.replaces,
-                    this.restartRequired);
+                    this.restartRequired,
+                    SettingsOpener.IsPerson());
                 if (this.settingsOpening == SettingsOpening.AfterRestart)
                 {
                     this.OpenSettingsAtSignIn();
