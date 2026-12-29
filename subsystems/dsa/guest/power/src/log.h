@@ -1,7 +1,7 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// Logging for the power and health HALs. Each binary sets LOG_TAG (dsa-power, dsa-health).
+// Logging for the power, health and thermal HALs, which dsa-power serves under its own LOG_TAG.
 
 #pragma once
 

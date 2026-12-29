@@ -87,4 +87,74 @@ class AppAnnouncementTest {
 
         assertEquals(listOf(Envelope.BodyCase.TASK_UPDATED), kinds())
     }
+
+    /** Reads that wait for the test, as on another thread. */
+    private val waiting = mutableListOf<() -> Unit>()
+    private val patient = TaskReporter(AGENT, apps, aside = { read, then -> waiting += { then(read()) } }) { frame ->
+        if (channelUp) sent += decode(frame)
+        channelUp
+    }
+
+    @Test
+    fun nfr4_a_window_does_not_wait_until_its_apps_icon_is_drawn() {
+        patient.update(listOf(appTask(1, packageName = "org.example.mail")))
+        assertEquals(listOf(Envelope.BodyCase.TASK_UPDATED), kinds())
+
+        // One reading, however often the tasks are read meanwhile.
+        patient.update(listOf(appTask(1, packageName = "org.example.mail", label = "Inbox")))
+        waiting.single()()
+        patient.update(listOf(appTask(1, packageName = "org.example.mail", label = "Inbox")))
+
+        assertEquals(
+            listOf(Envelope.BodyCase.TASK_UPDATED, Envelope.BodyCase.TASK_UPDATED, Envelope.BodyCase.APP_INFO),
+            kinds(),
+        )
+        assertEquals(1, waiting.size)
+        assertEquals(listOf("org.example.mail"), lookups)
+    }
+
+    @Test
+    fun nfr4_an_icon_that_is_at_hand_goes_before_the_task() {
+        val kept = object : AppInfoSource {
+            override fun appInfo(packageName: String): AppDetails? = throw AssertionError("nothing is drawn")
+            override fun atHand(packageName: String) = AppDetails("Mail", byteArrayOf(7))
+        }
+        TaskReporter(AGENT, kept) { sent += decode(it); true }
+            .update(listOf(appTask(1, packageName = "org.example.mail")))
+
+        assertEquals(listOf(Envelope.BodyCase.APP_INFO, Envelope.BodyCase.TASK_UPDATED), kinds())
+        assertArrayEquals(byteArrayOf(7), sent[0].appInfo.iconPng.toByteArray())
+    }
+
+    @Test
+    fun fr3_an_icon_that_was_read_while_the_host_was_away_goes_with_the_next_connection() {
+        patient.update(listOf(appTask(1, packageName = "org.example.mail")))
+        channelUp = false
+        waiting.removeAt(0)()
+        channelUp = true
+        sent.clear()
+
+        patient.resend()
+        patient.update(listOf(appTask(1, packageName = "org.example.mail")))
+        waiting.removeAt(0)()
+
+        assertEquals(listOf(Envelope.BodyCase.TASK_UPDATED, Envelope.BodyCase.APP_INFO), kinds())
+        sent.clear()
+        patient.update(listOf(appTask(1, packageName = "org.example.mail")))
+        assertEquals(emptyList<Envelope.BodyCase>(), kinds())
+    }
+
+    @Test
+    fun fr3_an_icon_that_could_not_be_sent_is_sent_at_the_next_update() {
+        patient.update(listOf(appTask(1, packageName = "org.example.mail")))
+        channelUp = false
+        waiting.removeAt(0)()
+        channelUp = true
+        sent.clear()
+
+        patient.update(listOf(appTask(1, packageName = "org.example.mail")))
+        waiting.removeAt(0)()
+
+        assertEquals(1, sent.count { it.bodyCase == Envelope.BodyCase.APP_INFO })
+    }
 }

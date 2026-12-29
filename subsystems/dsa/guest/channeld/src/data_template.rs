@@ -15,8 +15,9 @@
 //! the ranges it leaves out are left as they are (a fresh ext4 reads none of them), and the
 //! ranges it fills with zeros (the journal) are zeroed only where the partition does not read
 //! as zeros already, so the host's disk file grows by what the file system holds, about a
-//! megabyte, not by the journal. The first block, which holds the superblock, is written last,
-//! so a template cut short leaves a partition fs_mgr still sees as wiped. Each install gets a
+//! megabyte, not by the journal. The first block, which holds the superblock, is written last, once
+//! all the rest is on the disk, so a template cut short, by a lost power too, leaves a partition
+//! fs_mgr still sees as wiped. Each install gets a
 //! UUID of its own, and the group descriptors the checksums for it ([`crate::ext4_groups`]).
 
 use std::io::{self, Read};
@@ -178,6 +179,11 @@ pub fn lay_template(
         return Err("the template's chunks do not cover the size it gives".into());
     }
     written += new_identity(device, &mut first, uuid)?;
+    // The disk may keep what it is given in any order: without this a lost power could leave the
+    // superblock of a file system whose descriptors never came.
+    device
+        .flush()
+        .map_err(|e| format!("/data's new file system could not be put on the disk: {e}"))?;
     device
         .write_at(0, &first)
         .map_err(|e| format!("/data's superblock could not be written: {e}"))?;

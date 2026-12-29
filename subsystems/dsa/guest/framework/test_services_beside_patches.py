@@ -253,6 +253,26 @@ class ServicesBesidePatchTests(unittest.TestCase):
             wait = text.index("+            waitForThoseBeside(t);\n         } finally {")
             self.assertGreater(wait, text.index("+            startPhaseBeside(phase);"))
 
+    def test_nfr4_four_services_do_their_part_of_the_finished_boot_beside_the_others(self):
+        both = [changes(patch(android, "0056")) for android in ANDROIDS]
+        self.assertEqual(both[0], both[1])
+        self.assertEqual(set(both[0]), {MANAGER})
+        added, removed = both[0][MANAGER]
+        # The last entry goes on where it ended, and every service of before keeps its phase.
+        self.assertEqual(removed.strip(), "SystemService.PHASE_THIRD_PARTY_APPS_CAN_START);")
+        self.assertTrue(added.strip().startswith("SystemService.PHASE_THIRD_PARTY_APPS_CAN_START,"))
+        moved = re.findall(r'"([\w.$]+)",\n +SystemService\.(\w+)', added)
+        self.assertEqual(moved, [
+            ("com.android.server.blob.BlobStoreManagerService", "PHASE_BOOT_COMPLETED"),
+            ("com.android.server.SensorNotificationService", "PHASE_BOOT_COMPLETED"),
+            ("com.android.server.app.GameManagerService$Lifecycle", "PHASE_BOOT_COMPLETED"),
+            ("com.android.server.camera.CameraServiceProxy", "PHASE_BOOT_COMPLETED")])
+        # A service has one phase in the table, and Map.of takes ten entries.
+        before = re.findall(r'"([\w.$]+)",\n +SystemService\.', changes(patch("android17", "0054"))[MANAGER][0])
+        names = before + [name for name, _ in moved]
+        self.assertEqual(len(set(names)), len(names))
+        self.assertLessEqual(len(names), 10)
+
     def test_nfr4_a_start_that_asks_too_early_fails_the_boot_test(self):
         """Android writes every look-up of a service that is not there."""
         lines = (HERE.parents[3] / ".github/scripts/kernel-boot/kernel-lines.tsv").read_text(encoding="utf-8")

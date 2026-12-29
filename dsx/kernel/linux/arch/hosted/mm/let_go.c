@@ -35,6 +35,10 @@
  * What a file system uses as it is in the host's cache is no page of the kernel's, but a record of it is, and
  * keeps its inode. In either way those go first that no program has in its memory (fs/pieces.c), so that
  * their inodes can go with the others.
+ *
+ * Each processor keeps a slab of every kind of object that it made, so that it makes and frees the next
+ * without a lock, and each kind keeps a few that are empty. They go as well at each word of the host,
+ * after the objects did, and come again with the next object that is made.
  */
 
 #include <linux/blkdev.h>
@@ -52,6 +56,7 @@
 #include <linux/printk.h>
 #include <linux/sched.h>
 #include <linux/shrinker.h>
+#include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/swap.h>
 #include <linux/vmstat.h>
@@ -63,6 +68,7 @@
 
 #include "../../../fs/internal.h"
 #include "../../../mm/internal.h"
+#include "../../../mm/slab.h"
 
 /* What can be let go of when memory is short: mm/shrinker.c, which has no header for it. */
 extern struct list_head shrinker_list;
@@ -316,6 +322,48 @@ static void drop_blocks(struct super_block *sb, void *pass)
 		drop_unused(sb->s_bdev->bd_mapping, pass);
 }
 
+/*
+ * What the slab allocator keeps for the objects that the processors make next. Only a processor that
+ * keeps some is woken for it. Says how many pages went.
+ */
+static unsigned long drop_slabs(void)
+{
+	unsigned long before, after;
+	struct kmem_cache *cache;
+	bool counted;
+
+	/* What waits for its readers to be done is freed first, or its slabs would stay. */
+	kvfree_rcu_barrier();
+	rcu_barrier();
+	before = global_node_page_state_pages(NR_SLAB_RECLAIMABLE_B) +
+		 global_node_page_state_pages(NR_SLAB_UNRECLAIMABLE_B);
+	mutex_lock(&slab_mutex);
+	list_for_each_entry(cache, &slab_caches, list) {
+		/* It stays in the list for as long as it is held. The allocator's own two are never counted. */
+		counted = cache->refcount > 0;
+		if (counted)
+			cache->refcount++;
+		mutex_unlock(&slab_mutex);
+		kmem_cache_shrink(cache);
+		cond_resched();
+		mutex_lock(&slab_mutex);
+		if (!counted)
+			continue;
+		if (cache->refcount == 1) {
+			/* Whoever made it was done with it meanwhile. The others go the next time. */
+			mutex_unlock(&slab_mutex);
+			kmem_cache_destroy(cache);
+			goto out;
+		}
+		cache->refcount--;
+	}
+	mutex_unlock(&slab_mutex);
+out:
+	after = global_node_page_state_pages(NR_SLAB_RECLAIMABLE_B) +
+		global_node_page_state_pages(NR_SLAB_UNRECLAIMABLE_B);
+	return before > after ? before - after : 0;
+}
+
 static void drop_only_names(void)
 {
 	unsigned long gone = 0, inodes = 0;
@@ -331,6 +379,10 @@ static void drop_only_names(void)
 	iterate_supers(drop_blocks, &pass);
 	pr_info("hosted_let_go: nobody looks: dropped %lu names, %lu inodes and %lu pages of disks' blocks nothing used, in %llu us\n",
 		gone, inodes, pass.gone, (ktime_get_ns() - start) / NSEC_PER_USEC);
+	start = ktime_get_ns();
+	gone = drop_slabs();
+	pr_info("hosted_let_go: %lu pages of slabs that nothing used went, in %llu us\n", gone,
+		(ktime_get_ns() - start) / NSEC_PER_USEC);
 	/* The pages they were in are free now. */
 	hosted_small_let_go();
 }
@@ -358,6 +410,7 @@ static bool drop(bool is_last)
 	/* /proc/vmstat says how often. */
 	count_vm_event(DROP_PAGECACHE);
 	count_vm_event(DROP_SLAB);
+	drop_slabs();
 	hosted_small_let_go();
 	return pass.kept;
 }

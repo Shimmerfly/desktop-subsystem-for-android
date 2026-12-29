@@ -242,6 +242,34 @@ static bool __init finds_the_holder(void)
 	return found && !current->thread.sleeps_for;
 }
 
+/*
+ * nfr4_who_waits_awake_for_a_holder_gives_up_after_a_while
+ *
+ * Whoever only looks at a processor finds it running each time, and who does nothing but wait for it does
+ * so until it has looked long enough, and then again from the start.
+ */
+static bool __init gives_up(void)
+{
+	unsigned int looks, tries;
+	bool only_looks = true, waits = false;
+
+	/* An interrupt may look for itself meanwhile, so it is tried a few times. */
+	for (tries = 0; tries < 5 && !waits; tries++) {
+		preempt_disable();
+		cpu_relax();
+		cpu_relax();
+		for (looks = 0; looks < 2 * HOSTED_OWNER_LOOKS; looks++)
+			only_looks &= !vcpu_is_preempted(0);
+		cpu_relax();
+		cpu_relax();
+		for (looks = 1; !vcpu_is_preempted(0) && looks < 4 * HOSTED_OWNER_LOOKS; looks++)
+			cpu_relax();
+		waits = looks == HOSTED_OWNER_LOOKS;
+		preempt_enable();
+	}
+	return only_looks && waits;
+}
+
 static int __init lock_wait_test(void)
 {
 	bool found = finds_the_holder();
@@ -282,6 +310,8 @@ static int __init lock_wait_test(void)
 		wrong = "a lock that nobody has or waits for is not free";
 	else if (!found)
 		wrong = "who slept for a lock of tasks did not find who has it";
+	else if (!gives_up())
+		wrong = "who waits awake for a holder gives up at once, or never";
 	cost();
 	pr_info("hosted_locks: %s: %s; %lu turns, and a waiter was passed by %d times at most\n",
 		wrong ? "FAILED" : "PASSED", wrong ?: "each had its turns", turns,

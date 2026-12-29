@@ -1,0 +1,114 @@
+Subject: ApexManager: ask apexd for its packages before the package manager needs them
+
+system_server's main thread asks apexd twice as it starts, and waits: which packages are active,
+0.01 to 0.14 s, and, as the package manager begins to scan, which there are at all, 0.32 to 0.41 s in
+each of five starts on a PC. apexd opens the file of every package for either answer. Nothing else
+goes on in the main thread meanwhile.
+
+Both are asked now on the threads that system_server has for such work, as soon as those are there.
+The main thread takes the answer where it asked before, and waits only for what is left of it.
+
+- The answers are the same: apexd activates packages before it says that it is ready, which init
+  waits for before it starts zygote, and nobody can install one before the package manager is there.
+- The first who asks for all packages takes the answer asked ahead, and it is not kept. Whoever asks
+  later asks apexd, as before. The active ones were kept already, under a lock that
+  whoever asks meanwhile waits for.
+- An answer that did not come is asked for again on the main thread, which fails the start as it did.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/services/core/java/com/android/server/pm/ApexManager.java b/services/core/java/com/android/server/pm/ApexManager.java
+--- a/services/core/java/com/android/server/pm/ApexManager.java
++++ b/services/core/java/com/android/server/pm/ApexManager.java
+@@ -49,6 +49,7 @@ import com.android.internal.pm.pkg.component.ParsedApexSystemService;
+ import com.android.internal.util.IndentingPrintWriter;
+ import com.android.internal.util.Preconditions;
+ import com.android.modules.utils.build.UnboundedSdkLevel;
++import com.android.server.SystemServerInitThreadPool;
+ import com.android.server.pm.pkg.AndroidPackage;
+ import com.android.server.utils.TimingsTraceAndSlog;
+ 
+@@ -65,6 +66,9 @@ import java.util.List;
+ import java.util.Map;
+ import java.util.Objects;
+ import java.util.Set;
++import java.util.concurrent.ExecutionException;
++import java.util.concurrent.FutureTask;
++import java.util.concurrent.atomic.AtomicReference;
+ 
+ /**
+  * ApexManager class handles communications with the apex service to perform operation and queries,
+@@ -144,6 +148,16 @@ public abstract class ApexManager {
+     }
+ 
+     abstract ApexInfo[] getAllApexInfos();
++
++    /**
++     * Asks apexd now for what the package manager is going to ask for, beside the thread that starts it.
++     * Whoever asks first then waits for that answer.
++     *
++     * @hide
++     */
++    public void askAhead() {
++    }
++
+     abstract void notifyScanResult(List<ScanResult> scanResults);
+ 
+     /**
+@@ -407,6 +421,9 @@ public abstract class ApexManager {
+         @GuardedBy("mLock")
+         private Set<ActiveApexInfo> mActiveApexInfosCache;
+ 
++        /** The answer to {@link #getAllApexInfos} that was asked for ahead, until it is taken. */
++        private final AtomicReference<FutureTask<ApexInfo[]>> mAllAhead = new AtomicReference<>();
++
+         /**
+          * Map of all apex system services to the jar files they are contained in.
+          */
+@@ -457,8 +474,31 @@ public abstract class ApexManager {
+                     Binder.allowBlocking(ServiceManager.waitForService("apexservice")));
+         }
+ 
++        @Override
++        public void askAhead() {
++            final FutureTask<ApexInfo[]> all =
++                    new FutureTask<>(() -> waitForApexService().getAllPackages());
++            mAllAhead.set(all);
++            SystemServerInitThreadPool.submit(all, "AskApexdForAllPackages");
++            // It keeps the answer, and who asks meanwhile waits for its lock.
++            SystemServerInitThreadPool.submit(() -> {
++                getActiveApexInfos();
++            }, "AskApexdForActivePackages");
++        }
++
+         @Override
+         ApexInfo[] getAllApexInfos() {
++            // Once: whoever asks again wants to know what is there then.
++            final FutureTask<ApexInfo[]> ahead = mAllAhead.getAndSet(null);
++            if (ahead != null) {
++                try {
++                    return ahead.get();
++                } catch (ExecutionException e) {
++                    Slog.w(TAG, "apexd did not answer what it was asked ahead, and is asked again", e);
++                } catch (InterruptedException e) {
++                    Thread.currentThread().interrupt();
++                }
++            }
+             try {
+                 return waitForApexService().getAllPackages();
+             } catch (RemoteException re) {
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -961,6 +961,9 @@ public final class SystemServer implements Dumpable {
+             SystemServerInitThreadPool.start();
+             mDumper.addDumpable(SystemServerInitThreadPool.getInstance());
+ 
++            // The package manager waits for both answers, on the main thread.
++            ApexManager.getInstance().askAhead();
++
+             // SystemConfig init is expensive, so enqueue the work as early as possible to allow
+             // concurrent execution before it's needed (typically by ActivityManagerService).
+             // As native library loading is also expensive, this is a good place to start.

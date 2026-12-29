@@ -365,6 +365,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
 
     # The example programs the image leaves out, and what took over from them.
     problems += make_image.example_service_problems(names, z.read)
+    # The libraries for a /vendor of an older Android, which the image has not.
+    problems += make_image.old_vendor_problems(names, z.read)
 
     # One declaration of each HAL instance across the vendor manifest, its fragments and the
     # active vendor APEXes, and one for every instance a DSA service registers.
@@ -415,10 +417,16 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         problems += make_image.root_elevation_problems(names, z.read)
         # KeyMint's root key from the host, which only KeyMint may read.
         problems += make_image.keymint_key_problems(names, z.read)
+        # /data's disk, ready before /data is mounted.
+        problems += make_image.data_disk_problems(names, z.read)
+        # The host hears that Android has booted before init's other work for it.
+        problems += make_image.boot_told_problems(names, z.read)
         # The host's root certificates among Android's system certificates.
         problems += make_image.cacerts_problems(names, z.read)
         # The hashes of the image's own apps, for the network watchlist service.
         problems += make_image.watchlist_problems(z)
+        # What Android parsed of the installed apps is kept over an update only by the same parser.
+        problems += make_image.package_parser_problems(z)
         # The mouse's two halves, the daemon's device and the framework's input reader, of one source.
         problems += make_image.pointer_place_problems(names, z.read)
         # A trigger of the daemon's script that init drops.
@@ -633,9 +641,16 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     if "META/file_contexts.bin" in names and b"/vendor/bin/hw/dsa-hwcomposer" not in z.read("META/file_contexts.bin"):
         problems.append("META/file_contexts.bin does not label dsa-hwcomposer, so init refuses to start it")
 
-    # DSA's power and health HALs: without them the host never hears the guest's power hints,
-    # and the guest's battery is Cuttlefish's made-up one.
-    for name, what in [("dsa-power", "IPower/default"), ("dsa-health", "IHealth/default")]:
+    # A memory control group for each process costs the kernel memory for each, and nobody uses it.
+    for name in make_image.CGROUPS_FILES:
+        if name in names:
+            for entry in make_image.memory_cgroups(z.read(name).decode()):
+                if entry.get("MaxActivationDepth") != make_image.MEMORY_CGROUP_DEPTH:
+                    problems.append(f"{name} has the kernel make a memory control group for each process")
+
+    # DSA's power, health and thermal HALs, one program: without it the host never hears the guest's
+    # power hints, and the guest has no battery.
+    for name, instances in [("dsa-power", ["IPower/default", "IHealth/default", "IThermal/default"])]:
         if f"VENDOR/bin/hw/{name}" not in names:
             problems.append(f"VENDOR/bin/hw/{name} is missing from the image")
         if f"VENDOR/etc/init/{name}.rc" not in names:
@@ -643,11 +658,13 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         hal_manifest = f"VENDOR/etc/vintf/manifest/{name}.xml"
         if hal_manifest not in names:
             problems.append(f"{hal_manifest} is missing, so its HAL is not declared")
-        elif f"<fqname>{what}</fqname>" not in z.read(hal_manifest).decode():
-            problems.append(f"{name}.xml does not declare {what}")
+        else:
+            declared = z.read(hal_manifest).decode()
+            problems += [f"{name}.xml does not declare {what}" for what in instances
+                         if f"<fqname>{what}</fqname>" not in declared]
         if "META/file_contexts.bin" in names and f"/vendor/bin/hw/{name}".encode() not in z.read("META/file_contexts.bin"):
             problems.append(f"META/file_contexts.bin does not label {name}, so init refuses to start it")
-    for apex in ["com.android.hardware.power", "com.google.cf.health"]:
+    for apex in ["com.android.hardware.power", "com.google.cf.health", "com.android.hardware.thermal"]:
         if f"VENDOR/apex/{apex}.apex" in names:
             problems.append(f"{apex} is still in the image and would serve its HAL too")
 
@@ -978,6 +995,7 @@ mount_points = ["dev", "proc", "sys", "mnt", "debug_ramdisk", "second_stage_reso
 missing = [d for d in mount_points if not stat.S_ISDIR(entries.get(d, 0))]
 if missing:
     problems.append(f"the ramdisk has no {', '.join(missing)} directories, which first stage init mounts onto")
+problems += make_image.ramdisk_problems(entries, manifest["kernel_cmdline"])
 links = sum(1 for mode in entries.values() if stat.S_ISLNK(mode))
 print(f"initrd.img: {len(entries)} entries, {links} symbolic links")
 if links == 0:

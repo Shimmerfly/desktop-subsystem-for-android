@@ -14,6 +14,7 @@
 #include "battery.h"
 #include "power_messages.h"
 #include "power_modes.h"
+#include "temperatures.h"
 #include "test_main.h"
 
 using namespace dsa::power;
@@ -174,6 +175,20 @@ TEST(pr4_a_mode_set_again_changes_nothing) {
     EXPECT_TRUE(modes.set(5, false));
     EXPECT_TRUE(!modes.set(5, false));
     EXPECT_EQ(modes.on(), (std::vector<int32_t>{15}));
+}
+
+TEST(pr4_the_guest_has_the_temperatures_it_had_from_the_example_hal) {
+    EXPECT_EQ(dsa::thermal::kSensors.size(), size_t{2});
+    // TemperatureType::SKIN and BATTERY.
+    const auto skin = dsa::thermal::sensorsOf(3);
+    const auto battery = dsa::thermal::sensorsOf(2);
+    EXPECT_EQ(skin.size(), size_t{1});
+    EXPECT_EQ(battery.size(), size_t{1});
+    EXPECT_TRUE(std::string(skin[0].name) == "skin" && skin[0].celsius == 30.1f);
+    EXPECT_TRUE(std::string(battery[0].name) == "battery" && battery[0].celsius == 30.2f);
+    EXPECT_TRUE(dsa::thermal::sensorsOf(0).empty());
+    EXPECT_EQ(dsa::thermal::kHotThresholds.size(), size_t{7});
+    EXPECT_TRUE(dsa::thermal::kHotThresholds.front() == 30.0f && dsa::thermal::kHotThresholds.back() == 36.0f);
 }
 
 int main(int argc, char** argv) {

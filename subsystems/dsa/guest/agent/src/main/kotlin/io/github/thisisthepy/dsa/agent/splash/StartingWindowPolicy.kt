@@ -109,6 +109,18 @@ object StartingWindowPolicy {
         return StartingWindowStyle.NONE
     }
 
+    /**
+     * The side in dp of the centered square that holds all a window of [content] draws, when its
+     * background is a color that a layer without a picture shows ([TaskColors]): the icon and the
+     * circle behind it, or 0 when there is nothing but the color. Null when the window has to be as
+     * large as the task, for a drawable behind it or a branding image at its bottom.
+     */
+    fun squareDp(content: SplashContent): Int? {
+        if (content.background !is SplashBackground.Color || content.branding) return null
+        val icon = content.icon ?: return 0
+        return if (icon.background != null) maxOf(icon.sizeDp, ICON_DP) else icon.sizeDp
+    }
+
     /** What a starting window of [style] shows for [theme]; [fallback] is the color without one. */
     fun content(style: StartingWindowStyle, theme: SplashTheme, fallback: Int): SplashContent {
         val color = theme.splashBackground ?: theme.windowBackgroundColor ?: fallback

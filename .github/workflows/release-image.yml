@@ -487,7 +487,7 @@ jobs:
           if-no-files-found: error
 
       # aidl comes from the runner's Android SDK build-tools.
-      - name: Build dsa-power, dsa-health and dsa-fingerprint for the guest
+      - name: Build dsa-power and dsa-fingerprint for the guest
         id: power
         if: ${{ !cancelled() }}
         env:
@@ -501,7 +501,6 @@ jobs:
           name: guest-power-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
           path: |
             .scratch/build-power/dsa-power
-            .scratch/build-power/dsa-health
             .scratch/build-power/dsa-fingerprint
           if-no-files-found: error
 
@@ -1131,7 +1130,7 @@ jobs:
 
       - name: Check the power, health and fingerprint HALs start on the image
         run: |
-          for hal in dsa-power dsa-health dsa-fingerprint; do
+          for hal in dsa-power dsa-fingerprint; do
             uv run subsystems/dsa/graphics/check-guest-driver.py --executable ".scratch/power-hal/$hal" .scratch/aosp-inputs/*/*target_files*.zip
           done
 

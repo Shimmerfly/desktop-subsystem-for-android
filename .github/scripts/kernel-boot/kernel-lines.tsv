@@ -21,3 +21,4 @@ forbidden	No service published for: connectivity	a part of Android asked for con
 forbidden	No service published for: servicediscovery	a part of Android asked for servicediscovery before it was there
 forbidden	No service published for: ipsec	a part of Android asked for ipsec before it was there
 forbidden	No service published for: wifi]	a part of Android asked for wifi before it was there
+forbidden	Failure starting process io.github.thisisthepy.dsa.agent	the agent was started before the storage manager could answer, and was force-stopped

@@ -1,7 +1,7 @@
 # channel_link
 
 How a guest HAL reaches `dsa-channeld`'s binder service, shared by the HALs that do:
-`dsa-hwcomposer`, `dsa-bluetooth`, `dsa-gnss`, `dsa-radio`, `dsa-power` and `dsa-health`. Each builds these
+`dsa-hwcomposer`, `dsa-bluetooth`, `dsa-gnss`, `dsa-radio` and `dsa-power`. Each builds these
 files, so a fix here reaches all of them.
 
 The daemon can start after a HAL and can restart while it runs. A HAL never looks for it on a
@@ -45,7 +45,7 @@ Each HAL's `CMakeLists.txt` builds `channel_client.cpp` with its own `LOG_TAG`, 
 
 ## Checking on a running guest
 
-- `logcat -s dsa-hwcomposer dsa-gnss dsa-power dsa-health dsa-bluetooth` shows
+- `logcat -s dsa-hwcomposer dsa-gnss dsa-power dsa-bluetooth` shows
   `waiting for the service manager to report ...`, then `subscribed to the control channel`.
 - When `dsa-channeld` is killed (init starts it again), each HAL logs
   `the control channel daemon died; ...` and `subscribed to the control channel` again, without

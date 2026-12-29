@@ -1,0 +1,48 @@
+Subject: SystemServiceManager: run four services' part of the finished boot beside the others
+
+sys.boot_completed is set only after every service has heard that Android has booted, one after the
+other on the activity manager's thread. In a slow start on a PC that took 2116 ms, of which four of the
+173 services took 798: the blob store 260, the sensor notifications 238, the game
+manager 167 and the camera's proxy 133.
+
+These four now do their part of that phase on threads of their own, from its beginning. The
+activity manager's thread does the others' and waits at the end of the phase, with no lock held, so
+that the word still comes after all of them.
+
+Why nothing else notices, from the source of this version:
+
+- What they do is register: the blob store and the camera's proxy each have a job scheduled, the
+  sensor notifications listen to the passive location provider, the game manager has a receiver for the
+  shutdown and hands statistics its callbacks, and the camera's proxy listens to displays and to the
+  device's folding. No other service asks for any of it in the phase, and the four ask nothing of
+  each other.
+- What they ask (jobs, locations, broadcasts, power, statistics, windows, the device's state) has
+  been ready since an earlier phase, and takes calls from any thread, as apps make them.
+- Listeners they register without a looper of their own belong to the main thread's.
+
+The phase is the only one of theirs that moves.
+
+Both versions make the same change. Applies to frameworks/base at
+45034f0663f960d9ee5fb0a101a4732b71f6e2f4 (Android 16).
+
+---
+diff --git a/services/core/java/com/android/server/SystemServiceManager.java b/services/core/java/com/android/server/SystemServiceManager.java
+--- a/services/core/java/com/android/server/SystemServiceManager.java
++++ b/services/core/java/com/android/server/SystemServiceManager.java
+@@ -121,7 +121,15 @@ public final class SystemServiceManager implements Dumpable {
+             "com.android.server.GestureLauncherService",
+             SystemService.PHASE_THIRD_PARTY_APPS_CAN_START,
+             "com.android.server.emergency.EmergencyAffordanceService",
+-            SystemService.PHASE_THIRD_PARTY_APPS_CAN_START);
++            SystemService.PHASE_THIRD_PARTY_APPS_CAN_START,
++            "com.android.server.blob.BlobStoreManagerService",
++            SystemService.PHASE_BOOT_COMPLETED,
++            "com.android.server.SensorNotificationService",
++            SystemService.PHASE_BOOT_COMPLETED,
++            "com.android.server.app.GameManagerService$Lifecycle",
++            SystemService.PHASE_BOOT_COMPLETED,
++            "com.android.server.camera.CameraServiceProxy",
++            SystemService.PHASE_BOOT_COMPLETED);
+ 
+     // DSA: the steps that run beside the main thread now, or null.
+     @Nullable private volatile ServicesBeside mBeside;

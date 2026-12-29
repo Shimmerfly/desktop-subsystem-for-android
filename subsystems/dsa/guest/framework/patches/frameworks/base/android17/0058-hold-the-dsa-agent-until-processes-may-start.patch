@@ -1,0 +1,40 @@
+Subject: ActivityManagerService: hold the DSA agent's process until processes may start
+
+The guest's agent (io.github.thisisthepy.dsa.agent) is persistent, and it is a notification listener. In
+every start but the first, the notification manager finds it among the saved listeners and binds it while
+it starts itself, long before the system is ready. The activity manager holds other apps back then, but
+starts persistent ones, and that start asks the storage manager for the process's view of the storage,
+which it cannot give before its own later phase:
+
+    ActivityManager: Failure starting process io.github.thisisthepy.dsa.agent
+    java.lang.NullPointerException: ... IPackageManager.getPackagesForUid(int) ...
+        at com.android.server.StorageManagerService.getMountModeInternal
+    ActivityManager: Force stopping io.github.thisisthepy.dsa.agent ... start failure
+
+So the agent was force-stopped in every such start, which takes back what an app has registered with the
+system, and it was bound as a listener only once the user's storage had opened.
+
+The agent is now held back as any other listener's process is. The binding waits with it, and is made
+when its process starts, which is right before boot phase 600. No process of the agent can be there
+earlier than that, so nothing else asks this question of it.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/services/core/java/com/android/server/am/ActivityManagerService.java b/services/core/java/com/android/server/am/ActivityManagerService.java
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -3506,7 +3506,11 @@ public class ActivityManagerService extends IActivityManager.Stub
+     }
+ 
+     boolean isAllowedWhileBooting(ApplicationInfo ai) {
+-        return (ai.flags&ApplicationInfo.FLAG_PERSISTENT) != 0;
++        // DSA: the agent is a notification listener, which the notification manager binds as it
++        // starts. The storage manager cannot say then what a new process may see of the storage,
++        // so the start failed and the agent was force-stopped. It waits as other apps do.
++        return (ai.flags&ApplicationInfo.FLAG_PERSISTENT) != 0
++                && !DSA_AGENT_PACKAGE.equals(ai.packageName);
+     }
+ 
+     /**

@@ -462,6 +462,15 @@ user's storage was unlocked (before that, only the apps that run that early are 
 Only an app whose name, icon, version or size changed is described again; an app missing from
 the list has been removed. The agent's own package is never listed.
 
+Drawing icons takes long, so each is drawn once: `tasks/KeptDrawings.kt` keeps it in a file of
+the agent's cache folder (`app-drawings/`), with a stamp of what it was drawn from, and an app
+that is updated is drawn again. The files of an app go once the list no longer has it. The name
+and icon of an app's window (`AppInfo`) are kept the same way. When they are not there yet they
+are read on a thread of their own, and the task is reported before them.
+
+An app that only turns a receiver or a service of its own on or off, as libraries do when they
+start, does not have the list read again: nothing of the list can change by it.
+
 Each `InstalledApp` also carries the app's version, when it was first installed and last
 updated, whether it is part of the Android image, and its size (code, data and cache, from
 `StorageStatsManager`). The host's `RefreshApps` makes the agent read them again and send the
@@ -773,7 +782,11 @@ app drew its first frame. The guest has no SystemUI, so the agent registers the 
   visible circle. `windowSplashScreenBrandingImage` sits at the bottom. An animated icon
   plays.
 - **How.** The window is a `TYPE_APPLICATION_STARTING` window on the activity's token,
-  added from the agent's process, as the shell does. The window manager asks for its
+  added from the agent's process, as the shell does. It draws in software, so an app's start
+  opens no graphics driver in the agent, and it is only as large as the icon. A background of
+  one color is a layer with no picture behind the task's windows (`splash/TaskColors.kt`), which
+  the host's GPU fills, so a window over a 4K monitor costs what a small one does. A background
+  that is a drawable, or a branding image, makes the window as large as the task. The window manager asks for its
   removal when the app has drawn, and the agent removes it at once, without the shell's
   reveal animation. An app that asks to animate the splash screen away itself is told it
   gets no copy of it, and goes on.

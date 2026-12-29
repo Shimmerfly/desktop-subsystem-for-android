@@ -7,7 +7,7 @@
 ; command's output and errors from.
 ;
 ; The battery service is not among the services found here. The guest's battery is the health
-; HAL's (dsa_health), which the battery service follows only until something runs its
+; HAL's (dsa-power), which the battery service follows only until something runs its
 ; "battery set" command, so the agent never calls it.
 
 ; Finding the services. The activity manager's "kill-all" ends cached apps when the guest goes

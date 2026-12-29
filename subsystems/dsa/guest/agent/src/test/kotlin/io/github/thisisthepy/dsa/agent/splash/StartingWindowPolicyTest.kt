@@ -178,6 +178,20 @@ class StartingWindowPolicyTest {
         assertTrue(content.branding)
     }
 
+    @Test
+    fun nfr4_a_window_over_one_color_is_only_as_large_as_what_it_draws() {
+        fun square(style: StartingWindowStyle, theme: SplashTheme) =
+            StartingWindowPolicy.squareDp(StartingWindowPolicy.content(style, theme, FALLBACK))
+        val color = noTheme.copy(splashBackground = 0xFF112233.toInt())
+        assertEquals(0, square(StartingWindowStyle.SOLID_COLOR, color))
+        assertEquals(160, square(StartingWindowStyle.SPLASH, color.copy(appIcon = IconKind.ADAPTIVE)))
+        assertEquals(288, square(StartingWindowStyle.SPLASH, color.copy(splashIcon = IconKind.PLAIN)))
+        assertEquals(240, square(StartingWindowStyle.SPLASH, color.copy(splashIcon = IconKind.PLAIN, iconBackground = -1)))
+        // A branding image at the bottom and a drawable behind it all need the whole task.
+        assertNull(square(StartingWindowStyle.SPLASH, color.copy(hasBranding = true)))
+        assertNull(square(StartingWindowStyle.LEGACY, noTheme.copy(hasWindowBackground = true)))
+    }
+
     private companion object {
         const val FALLBACK = 0xFF202124.toInt()
     }

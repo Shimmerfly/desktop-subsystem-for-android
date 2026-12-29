@@ -1,9 +1,19 @@
-<!-- The power HAL dsa-power serves. Version 5 is in the compatibility matrix of every
-     supported image. -->
+<!-- The power, health and thermal HALs dsa-power serves. Each version is in the compatibility
+     matrix of every supported image. -->
 <manifest version="1.0" type="device">
     <hal format="aidl">
         <name>android.hardware.power</name>
         <version>5</version>
         <fqname>IPower/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.health</name>
+        <version>3</version>
+        <fqname>IHealth/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.thermal</name>
+        <version>3</version>
+        <fqname>IThermal/default</fqname>
     </hal>
 </manifest>
