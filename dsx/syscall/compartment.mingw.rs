@@ -1907,7 +1907,7 @@ mod tests {
         };
         let set = |at: u64, word: u64| maker.write(at, &word.to_le_bytes()).unwrap();
         let of = |piece: u64| (2 + piece) * VIEW + piece % 16 * PAGE;
-        let attached = || compartment.host.attached_from(0).len();
+        let attached = || compartment.host.attached_from(0);
         // The first entries make the page tables.
         give_to(&maker, &theirs, 2 * VIEW);
         attach(DATA_AT, of(0), Access::READ_WRITE);
@@ -1942,6 +1942,13 @@ mod tests {
             assert_eq!(goes(&mut thread, piece), DONE);
             assert_eq!(word(of(piece) + 8), 0xA000 + piece);
         }
+        // The first thread came with the page that its slot is in, and the pages with nothing still.
+        let new = |before: &[(u64, u64)]| -> Vec<(u64, u64)> {
+            let now = attached().into_iter();
+            now.filter(|one| !before.contains(one)).collect()
+        };
+        assert_eq!(new(&before), [(crate::inside::SLOTS, PAGE)]);
+        let before = attached();
         let refused = |piece: u64, write: bool| Exit::Memory {
             address: DATA_AT + piece * PAGE + if write { 8 } else { 0 },
             write,
@@ -1967,12 +1974,18 @@ mod tests {
         // A page whose memory went is the program's own to touch, by its own address.
         theirs.take(3 * VIEW).unwrap();
         assert_eq!(goes(&mut thread, 1), refused(1, false));
+        assert_eq!(attached(), before, "a page came with an attachment");
         // What the kernel only reads has a place of its own for a program.
         set(VIEW, 0xC000);
         give_to(&maker, &theirs, VIEW);
         attach(DATA_AT, VIEW, Access::READ_WRITE);
         Attach::settle(&compartment).unwrap();
-        assert_eq!(attached(), before + 1);
+        let inside = &compartment.kernel.as_ref().unwrap().inside;
+        let its = new(&before);
+        assert!(
+            matches!(its[..], [(at, VIEW)] if !inside.has(at)),
+            "{its:x?} came with it"
+        );
         assert_eq!(goes(&mut thread, 0), DONE);
         assert_eq!(word(VIEW + 8), 0xC000);
     }
