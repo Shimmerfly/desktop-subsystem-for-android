@@ -370,6 +370,9 @@ class AndroidKernelConfigTests(unittest.TestCase):
                        "MEM_ALLOC_PROFILING", "SLUB_DEBUG_ON", "DEBUG_PAGEALLOC_ENABLE_DEFAULT"]:
             self.assertNotIn(f"CONFIG_{option}=y", options)
 
+    def test_nfr4_the_kernel_is_compiled_for_speed(self):
+        self.assertIn("CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y", shipped())
+
     def test_nfr4_no_processor_waits_for_another_to_make_an_object_of_the_kernels(self):
         # tinyconfig, which the options go over, has the slab allocator for the smallest computers:
         # each object takes the one lock of its kind. What the processors keep instead has a bound,
