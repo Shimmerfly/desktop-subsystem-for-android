@@ -48,6 +48,11 @@
  * queued for it. No computer has as many processors.
  */
 #define HOSTED_RINGS_CHANGES	1073741824
+/*
+ * Where the kernel's code goes to leave the compartment by itself, on x86-64 (Doorway::out): 0xffffff8000003200,
+ * in the numbers that the host reads here.
+ */
+#define HOSTED_DOOR_OUT		18446743523953750528
 /* Where hosted_ring() says what it rings with, on x86-64 (Slot::code). */
 #define HOSTED_SLOT_RINGS	0
 /* Where the function of the host's that rings a processor is, on ARM64 (Slot::ring). */
@@ -179,6 +184,8 @@ void hosted_door_finds(void);
 void hosted_signal_finds(void);
 /* What the processor said of a touch, as HOSTED_ACCESS_*. */
 unsigned int hosted_door_access(unsigned long code);
+/* Whether the code that goes on at `ip` left by hosted_go_outside(). */
+bool hosted_door_went(unsigned long ip);
 /* Where the code that left at the first instruction of a function goes on behind it. */
 unsigned long hosted_door_caller(const unsigned long *words);
 /* Keeps what of the program's registers did not come with its call. */

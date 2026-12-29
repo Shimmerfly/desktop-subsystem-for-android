@@ -183,8 +183,8 @@ pub enum Work {
     PieceAttached,
     PieceAttaching,
     /// The ways out of the middle of the kernel's code, for the kernel's process to go on: at a fault,
-    /// which is how that code leaves by itself and calls the host, when the host stopped it, and where
-    /// it was not to have a piece. Then those of them that were in no call: a touch or an interrupt.
+    /// which is how that code calls the host, when the host stopped it, and where
+    /// it was not to have a piece. Those by the function that is there for it are the last count. Then those of them that were in no call: a touch or an interrupt.
     LeftAtFault,
     LeftStopped,
     LeftWithoutPiece,
@@ -233,8 +233,10 @@ pub enum Work {
     /// The answers to it that came while another thread of the guest's had the other half of its core, as far
     /// as where each of them asked last says it.
     BesideAnother,
+    /// The ways out of the kernel's code that it took by itself, by the function that is there for that.
+    LeftByItself,
 }
-const WORKS: usize = 109;
+const WORKS: usize = 110;
 
 /// What had a thread apply the kernel's changes to the address space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

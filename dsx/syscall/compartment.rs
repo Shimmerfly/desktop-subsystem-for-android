@@ -46,11 +46,18 @@ fn left_registers() -> Vec<Reg> {
 
 /// What [`Thread::left_words`] says of a thread with these registers.
 fn words_of(registers: &[u64], address: u64, code: u64) -> Option<[u64; LEFT_WORDS]> {
-    if registers[x86_64::FRAME_RIP] >= x86_64::RING0_BASE {
+    let mut at = registers[x86_64::FRAME_RIP];
+    if Doorway::get().is_going_out(at) {
+        const RSI: usize = 6;
+        const _: () = assert!(matches!(x86_64::FRAME[RSI], Reg::Rsi));
+        at = registers[RSI];
+    }
+    if at >= x86_64::RING0_BASE {
         return None;
     }
     let mut words = [0; LEFT_WORDS];
     words[..LEFT_OWN].copy_from_slice(&registers[..LEFT_OWN]);
+    words[x86_64::FRAME_RIP] = at;
     (words[LEFT_OWN], words[LEFT_OWN + 1]) = (address, code);
     // The bases that the thread's own code has, while it is in the kernel's.
     words[LEFT_OWN + 2..].copy_from_slice(&registers[LEFT_OWN..]);
@@ -586,6 +593,7 @@ impl Compartment {
             parked: Default::default(),
             returns: Default::default(),
             bases: Default::default(),
+            gone: Default::default(),
             taken_at: Default::default(),
             failed_by: Default::default(),
             missed: Default::default(),
@@ -656,8 +664,11 @@ pub struct Thread<'a> {
     // The registers that it takes the way back with, until it runs or something changes them: the processor has
     // it behind a fault of the kernel's code, and these are on its kernel stack ([`Thread::goes_back`]).
     returns: std::cell::Cell<Option<[u64; x86_64::FRAME.len()]>>,
-    // The bases of FS and GS that its own code has, as [`Thread::left_words`] said them, until it runs.
+    // The bases of FS and GS that its own code has, as they were when it left the kernel's, until it runs.
     bases: std::cell::Cell<Option<[u64; 2]>>,
+    // Whether it left the kernel's code by itself ([`Exit::Outside`]) and the processor has it behind that, until
+    // it runs or is put elsewhere.
+    gone: std::cell::Cell<bool>,
     // Where its own code was, and with which flags, as it was taken to the kernel's for an interrupt last.
     taken_at: std::cell::Cell<(u64, u64)>,
     // The number of the last exception of the kernel's code.
@@ -1004,6 +1015,10 @@ impl Thread<'_> {
                 }
                 Left::Halted { at, .. } if at == way.gone => {
                     self.stop_owed = took_stop();
+                    // SAFETY: as above.
+                    let held = unsafe { slot.read_volatile() };
+                    self.bases.set(Some([held.code, held.address]));
+                    self.gone.set(true);
                     return Ok(Exit::Outside);
                 }
                 // The number is in the slot, and not in a register alone: to ask for one is a call of the
@@ -1192,7 +1207,7 @@ impl Thread<'_> {
     }
 
     /// As [`Thread::set_frame`], for a thread that left the kernel's code at a fault ([`Thread::left_words`])
-    /// and whose work there is over: it takes the way back itself, and the hypervisor is asked for nothing.
+    /// or by itself ([`Exit::Outside`]) and whose work there is over: it takes the way back itself, and the hypervisor is asked for nothing.
     /// `write` puts the words it is given at the address it is given, on the thread's kernel stack, and says
     /// whether it could. `false`, with the thread as it was, where it is not so.
     pub fn goes_back(
@@ -1203,13 +1218,13 @@ impl Thread<'_> {
         let Some(slot) = self.slot else {
             return false;
         };
-        let failed = self.parked.get().is_some_and(|parked| parked.ring0);
+        let behind = self.gone.get() || self.parked.get().is_some_and(|parked| parked.ring0);
         // The way back leaves the bases as they are.
         let bases = self
             .bases
             .get()
             .is_some_and(|bases| bases[..] == frame[LEFT_OWN..]);
-        if !self.enters || !failed || !bases {
+        if !self.enters || !behind || !bases {
             return false;
         }
         // SAFETY: the slot is there as long as the compartment, and the code does not run.
@@ -1405,6 +1420,7 @@ impl Thread<'_> {
         self.parked.set(None);
         self.returns.set(None);
         self.bases.set(None);
+        self.gone.set(false);
         let left = loop {
             let left = match self.host.run() {
                 Ok(left) => self.at_fault(left),
@@ -1537,7 +1553,7 @@ impl Thread<'_> {
         else {
             return;
         };
-        if !(way.begin..way.end).contains(&at) {
+        if !(way.out..way.end).contains(&at) {
             return;
         }
         // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
@@ -1547,7 +1563,7 @@ impl Thread<'_> {
             "the way in or out was refused at {:#x} of its code, exception {vector:#x} ({code:#x}, {address:#x}), \
              ring 0 {ring0}, flags {flags:#x}: place {}, \
              enters {}, tables {tables:x?}, {held:x?}",
-            at - way.begin,
+            at - way.out,
             self.place(),
             self.enters,
         );
@@ -1628,6 +1644,11 @@ impl Thread<'_> {
         }
         if let Some(frame) = self.stays() {
             others.extend(self.whole(&frame));
+        }
+        let elsewhere =
+            |registers: &[(Reg, Value)]| registers.iter().any(|(set, _)| *set == Reg::Rip);
+        if elsewhere(registers) || elsewhere(&others) {
+            self.gone.set(false);
         }
         if others.is_empty() {
             return self.host.set(registers);

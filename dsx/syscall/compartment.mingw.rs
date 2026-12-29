@@ -3216,31 +3216,77 @@ mod tests {
 
     #[test]
     fn x_nfr7_all_of_the_kernels_work_is_in_its_memory_once_it_leaves_in_the_middle() {
-        // mov rbx, rdi; mov rdi, imm64; mov rax, imm64; call rax; ud2
+        // mov rbx, rdi; mov rdi, imm64; lea rsi, [rip + 12]; mov rax, imm64; jmp rax; ud2
         let kernel_base = 0x12_3456_0000u64;
         let mut leaves = vec![0x48, 0x89, 0xFB, 0x48, 0xBF];
         leaves.extend((kernel_base + DATA + LEFT).to_le_bytes());
-        leaves.extend([0x48, 0xB8]);
+        leaves.extend([0x48, 0x8D, 0x35, 12, 0, 0, 0, 0x48, 0xB8]);
         leaves.extend(crate::door::Doorway::get().out.to_le_bytes());
-        leaves.extend([0xFF, 0xD0]);
+        leaves.extend([0xFF, 0xE0]);
         let behind = kernel_base + leaves.len() as u64;
         leaves.extend([0x0F, 0x0B]);
-        with_door(&leaves, CALLS, |_, thread, kernel, data| {
+        with_door(&leaves, CALLS, |compartment, thread, kernel, data| {
             assert_eq!(kernel.base, kernel_base);
+            let mut before = thread.frame().unwrap();
+            (before[18], before[19]) = (0x7000, 0x7FFF_1234_8000);
+            thread.set_frame(&before).unwrap();
             assert_eq!(thread.run().unwrap(), Exit::Outside);
             let left = |index: usize| word(data, LEFT as usize + index * 8);
             let registers = kernel.base + DATA + STACK - crate::door::REGISTERS_LEN;
             assert_eq!(left(3), registers);
             // On the kernel's stack, below the way back.
             assert_eq!((left(16), left(4)), (behind, registers - 8));
-            assert_eq!(left(17) & 0x200, 0);
+            assert_eq!([17, 18, 19].map(left), [2, 0, 0]);
+            assert_eq!([left(20), left(21)], [before[18], before[19]]);
             assert_eq!(word(data, STATE as usize) as u32, crate::door::OUTSIDE);
-            // Whoever took it over says how the thread goes on.
+            // Whoever took it over says how the thread goes on, which it does by itself, also after a register
+            // of its was set meanwhile that says nothing of where it is.
+            thread.set_debug([0; 5]).unwrap();
+            let mut frame = before;
+            (frame[0], frame[3], frame[16], frame[17]) = (0x99, 0x33, before[16] + 2, 0x202);
+            let mut based = frame;
+            based[18] += 8;
+            assert!(!thread.goes_back(&based, |_, _| panic!("nothing is written")));
+            assert!(thread.goes_back(&frame, |at, words| puts(data, kernel, at, words)));
+            assert_eq!(thread.frame().unwrap(), frame);
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            let mut after = thread.frame().unwrap();
+            after[17] &= !crate::x86_64::RESUME_FLAG;
+            assert_eq!(after, frame);
+            assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+
+            // Or with other registers altogether, and a stop that came as it left is told first.
+            thread.set_frame(&before).unwrap();
+            assert_eq!(thread.run().unwrap(), Exit::Outside);
             let mut frame = [0; crate::x86_64::FRAME.len()];
             (frame[16], frame[17]) = (0x40_0002, 2);
             thread.set_frame(&frame).unwrap();
+            assert!(!thread.goes_back(&frame, |_, _| panic!("it is there already")));
+            compartment.stop(thread.place()).unwrap();
+            assert_eq!(thread.run().unwrap(), Exit::Stopped);
             assert_eq!(thread.run().unwrap(), RETURNED);
         });
+    }
+
+    /// Whoever ends the thread's host thread in the middle of the way out finds the kernel's work where that code
+    /// was: nothing is lost with the words that were not all written.
+    #[test]
+    fn x_nfr5_a_thread_that_ends_on_its_way_out_is_at_the_kernels_work() {
+        let way = crate::door::Doorway::get();
+        let registers = super::super::left_registers();
+        let mut values: Vec<u64> = (0..registers.len() as u64).map(|n| 0x100 + n).collect();
+        for (at, expected) in [(way.out, true), (way.gone - 1, true), (way.begin, false)] {
+            values[crate::x86_64::FRAME_RIP] = at;
+            let words = super::super::words_of(&values, 0, 0);
+            assert_eq!(words.is_some(), expected, "{at:#x}");
+            if let Some(words) = words {
+                // Behind the way out, with the stack and the registers that a function keeps.
+                assert_eq!(
+                    [16, 4, 3, 5, 12].map(|n| words[n]),
+                    [0x106, 0x104, 0x103, 0x105, 0x10C]
+                );
+            }
+        }
     }
 
     /// The number is where the kernel's code put it, whatever its registers have, and nothing of the thread

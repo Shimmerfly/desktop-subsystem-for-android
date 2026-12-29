@@ -61,6 +61,11 @@ unsigned long hosted_direct_copy(void *to, const void *from, unsigned long count
 #define hosted_direct_to	hosted_direct_copy
 bool hosted_ring(unsigned long cpu);
 /*
+ * In a compartment: writes the registers to `words`, as struct hosted_door has them, and leaves. It returns in
+ * the kernel's process, with the registers that a function keeps. Outside it does nothing.
+ */
+void hosted_direct_out(unsigned long *words);
+/*
  * hosted_entry_new() (asm/change_queue.h), where the compartment's first page is at `base`: 0 when it was done.
  */
 unsigned long hosted_direct_entry(unsigned long guest, unsigned long beside, unsigned long offset,

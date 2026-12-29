@@ -11,6 +11,7 @@
 #include <linux/sched.h>
 #include <linux/unaligned.h>
 
+#include <asm/direct.h>
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/inside.h>
@@ -45,6 +46,17 @@ unsigned int hosted_door_access(unsigned long code)
 				    HOSTED_ACCESS_READ;
 }
 
+/* The code of hosted_go_outside(), as of the few instructions that it is on this processor. */
+static bool goes_out(unsigned long ip)
+{
+	return ip - (unsigned long)hosted_go_outside < 64;
+}
+
+bool hosted_door_went(unsigned long ip)
+{
+	return goes_out(ip) || ip - (unsigned long)hosted_direct_out < 32;
+}
+
 /*
  * A call of the host's is left with the address it returns to on top of the stack. hosted_go_outside() may
  * have a frame of its own there, with whatever its caller had in the registers it keeps, so the first of the
@@ -59,7 +71,7 @@ unsigned long hosted_door_caller(const unsigned long *words)
 	for (at = 0; at < 8 && values + at < end; at++) {
 		unsigned long value = READ_ONCE(values[at]);
 
-		if (core_kernel_text(value))
+		if (core_kernel_text(value) && !goes_out(value))
 			return value;
 	}
 	return words[HOSTED_DOOR_IP];

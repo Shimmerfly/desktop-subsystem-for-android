@@ -170,6 +170,34 @@ SYM_CODE_START(hosted_ring_not)
 SYM_CODE_END(hosted_ring_not)
 
 /*
+ * void hosted_direct_out(unsigned long *words)
+ *
+ * The rest is the host's, at an address that is in every compartment. It goes on at %rsi, with the stack as it
+ * is here, and in the kernel's process. A return gets there, which no program has the processor foresee.
+ */
+SYM_FUNC_START(hosted_direct_out)
+.Lout_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lout_end
+	leaq	.Lout_end(%rip), %rsi
+	movabsq	$HOSTED_DOOR_OUT, %rax
+	pushq	%rax
+.Lout_pushed:
+	ret
+.Lout_end:
+	ret
+SYM_FUNC_END(hosted_direct_out)
+	WAY	.Lout_begin, .Lout_pushed, hosted_direct_is_out
+	WAY	.Lout_pushed, .Lout_end, hosted_direct_pushed
+
+SYM_CODE_START(hosted_direct_pushed)
+	addq	$8, %rsp
+SYM_INNER_LABEL(hosted_direct_is_out, SYM_L_LOCAL)
+	ret
+SYM_CODE_END(hosted_direct_pushed)
+
+/*
  * bool hosted_direct_forget(bool smap)
  *
  * No entry of the kernel's is a global one, so the bit that allows them means nothing by itself. Any change
