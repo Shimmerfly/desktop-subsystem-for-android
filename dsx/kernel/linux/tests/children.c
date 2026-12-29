@@ -7,8 +7,10 @@
  * It is the first program of a kernel of its own (rdinit=/children), which
  * .github/scripts/kernel/children.sh runs. The host gives the process of a child that ended to the next
  * one. Some children are ended by a signal and some become another user: theirs go to nobody. There are
- * three kinds in turn (HOWS): a copy of its maker, a copy that runs a program, and one that shares its
- * maker's memory until it does, as most programs start others. Each kind says when it begins, so that
+ * four kinds in turn (HOWS): a copy of its maker, a copy that runs a program, one that shares its
+ * maker's memory until it does, as most programs start others, and a copy that starts two programs itself, as a
+ * shell does: a copy of its own, with which it shares pages for a while, and one that has its memory meanwhile and
+ * so is a second thread in its process. Each kind says when it begins, so that
  * whoever reads what is said knows for which of them the host had a process.
  *
  * Before the children it runs itself again EXECS times. Each run is a new address space in the same process
@@ -41,7 +43,7 @@ typedef unsigned long word;
 #define OTHER_USER 10001
 
 /* How a child comes to be. */
-enum { COPY, COPY_RUNS, RUNS_ALONE, HOWS };
+enum { COPY, COPY_RUNS, RUNS_ALONE, COPY_STARTS, HOWS };
 
 #if defined(__x86_64__)
 
@@ -237,8 +239,28 @@ static long starts(long flags, const char *path, char **arguments, char **enviro
 #endif
 }
 
+/* What a child does that starts others, once it looked at the time. */
+static void starts_two(void)
+{
+	static char text[] = "=", *arguments[2] = { text, 0 }, *none = 0;
+	volatile word mine = PATTERN;
+	long made;
+	int status = -1;
+
+	made = call(CLONE, SIGCHLD, 0, 0, 0, 0, 0);
+	if (made == 0)
+		end(mine == PATTERN ? 0 : 1);
+	mine = 0;
+	if (made < 0 || call(WAIT, made, (long)&status, 0, 0, 0, 0) != made || status)
+		fail("a child's own copy");
+	status = -1;
+	made = starts(SIGCHLD | SHARES, "/children", arguments, &none);
+	if (made < 0 || call(WAIT, made, (long)&status, 0, 0, 0, 0) != made || status)
+		fail("a child's own program");
+}
+
 /* What one child does. Its maker expects `number` as its status, or its end by a signal. */
-static void child(long number)
+static void child(long number, int starts)
 {
 	volatile word *memory;
 	long result;
@@ -246,6 +268,8 @@ static void child(long number)
 
 	if (ran() >= BEGINS)
 		fail("a child began with the time of another");
+	if (starts)
+		starts_two();
 	result = call(MMAP, 0, PAGES * PAGE, READ_WRITE, MAP_OWN, -1, 0);
 	if (result < 0)
 		fail("no memory");
@@ -274,7 +298,10 @@ void begin(const word *stack)
 
 	/* The program that a child runs: which child it is. */
 	if (said && said[0] == '-')
-		child(said[1] - '0');
+		child(said[1] - '0', 0);
+	/* The program that such a child starts itself. */
+	if (said && said[0] == '=')
+		end(0);
 	runs_again(said);
 	for (number = 2; number < 2 + HOWS * CHILDREN; number++) {
 		int status = -1;
@@ -283,16 +310,17 @@ void begin(const word *stack)
 		if ((number - 2) % CHILDREN == 0)
 			say(how == COPY	    ? "children: copies\n" :
 			    how == COPY_RUNS ? "children: copies that run a program\n" :
-					       "children: programs without a copy\n");
+			    how == RUNS_ALONE ? "children: programs without a copy\n" :
+						"children: copies that start two programs\n");
 		text[1] = (char)('0' + number);
-		if (how == COPY)
+		if (how == COPY || how == COPY_STARTS)
 			made = call(CLONE, SIGCHLD, 0, 0, 0, 0, 0);
 		else
 			made = starts(how == COPY_RUNS ? SIGCHLD : SIGCHLD | SHARES, "/children",
 				      arguments, &none);
 
 		if (made == 0)
-			child(number);
+			child(number, how == COPY_STARTS);
 		if (made < 0)
 			fail("no child");
 		if (call(WAIT, made, (long)&status, 0, 0, 0, 0) != made)

@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::os::windows::io::{AsHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A host thread runs a guest thread's code in the compartment and waits; what it needs of
@@ -311,6 +311,11 @@ struct Process {
     empties: bool,
     /// The stacks of the threads that stay when the program is another one, but for the program's own.
     stay: Mutex<Vec<stack::Whose>>,
+    /// Its threads that the kernel began after the first, until they ended, where another program may come.
+    began: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// The process's own first thread, and whether it ended as a thread of the guest's.
+    first: std::thread::ThreadId,
+    first_over: (Mutex<bool>, Condvar),
     /// The way of its threads out of the kernel's work, once it is to end.
     leaving: Leaving,
 }
@@ -580,6 +585,41 @@ impl Process {
         (self.queue.read().unwrap_or_else(|held| held.into_inner())).behind()
     }
 
+    /// Waits until every other thread that the kernel began is over, each of which it told to end: what
+    /// they had on their stacks and in their places is gone then, or can be wiped. Whether there were any.
+    fn alone(&self) -> bool {
+        let me = std::thread::current().id();
+        let first = me == self.first;
+        if !first {
+            let (over, told) = &self.first_over;
+            let mut over = over.lock().unwrap_or_else(|held| held.into_inner());
+            while !*over {
+                over = told.wait(over).unwrap_or_else(|held| held.into_inner());
+            }
+        }
+        let mut began = self.began.lock().unwrap_or_else(|held| held.into_inner());
+        let (mine, others): (Vec<_>, Vec<_>) =
+            (began.drain(..)).partition(|it| it.thread().id() == me);
+        *began = mine;
+        drop(began);
+        let any = !first || !others.is_empty();
+        for other in others {
+            // One that panicked is over too.
+            let _ = other.join();
+        }
+        any
+    }
+
+    /// The process's own first thread ended as one of the guest's, and stays for as long as the process.
+    fn first_ends(&self) -> std::io::Result<()> {
+        // Before it is said: whoever waits for that wipes its stack.
+        self.stays()?;
+        let (over, told) = &self.first_over;
+        *over.lock().unwrap_or_else(|held| held.into_inner()) = true;
+        told.notify_all();
+        Ok(())
+    }
+
     /// The calling thread stays for the next child's program ([`Process::empty`]).
     fn stays(&self) -> std::io::Result<()> {
         if self.empties {
@@ -589,7 +629,7 @@ impl Process {
         Ok(())
     }
 
-    /// Lets go of all that was the program's, whose only thread this was, but for what this thread's
+    /// Lets go of all that was the program's, whose last thread this was, but for what this thread's
     /// stack still has: its registers, its address space with its own memory in it, every piece of the
     /// kernel's memory that may have something of the program's, those that hold a byte of `kept` too,
     /// and the page tables. The kernel is done with the program and queues nothing more.
@@ -606,8 +646,12 @@ impl Process {
         if !self.empties {
             return Err("the kernel asked a process to empty itself that is one program's".into());
         }
+        let others = self.alone();
         let _awake = self.compartment.awake()?;
         thread.begin_anew(registers::START, registers::START)?;
+        if others {
+            thread.blanks_others()?;
+        }
         let mut memory = self.memory.first();
         let none = Arc::new(Changes::none());
         self.next_queue(&none);
@@ -876,6 +920,9 @@ fn run(
         spent: Mutex::default(),
         empties,
         stay: Mutex::default(),
+        began: Mutex::default(),
+        first: std::thread::current().id(),
+        first_over: Default::default(),
         leaving: Leaving::default(),
     });
     // It sleeps on the line of stops, since only this process can take a thread out of its
@@ -941,6 +988,9 @@ fn run(
     // it. Until then the first thread is a thread like the others, and may end before them;
     // this thread then waits for the end.
     ends(&process, thread(&process, channel, Some(steps)));
+    if let Err(error) = process.first_ends() {
+        process.fails(error.into())
+    }
     loop {
         std::thread::park();
     }
@@ -1049,10 +1099,19 @@ fn spawn(process: &Arc<Process>, handles: [usize; 3]) -> Result<(), Failure> {
     let channel = unsafe { Channel::open(handles, Channel::SPIN)? };
     // SAFETY: as for the first thread's: the handle stays open for as long as the process is there.
     unsafe { channel.rings(process.bell) };
-    let process = process.clone();
-    std::thread::Builder::new()
+    let own = process.clone();
+    let began = std::thread::Builder::new()
         .stack_size(HOST_STACK)
-        .spawn(move || ends(&process, thread(&process, channel, None)))?;
+        .spawn(move || ends(&own, thread(&own, channel, None)))?;
+    if process.empties {
+        let mut all = process
+            .began
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        // The host keeps something of one that ended for as long as this does.
+        all.retain(|one| !one.is_finished());
+        all.push(began);
+    }
     Ok(())
 }
 

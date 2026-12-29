@@ -270,6 +270,19 @@ impl KernelMemory {
         })
     }
 
+    /// Nothing is left in the slots of any thread but the one in `place`. No other thread is there.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn blank_slots(&self, place: usize) {
+        let slots = self.slots.lock().unwrap_or_else(|held| held.into_inner());
+        for (page, pages) in slots.iter() {
+            let in_page = pages.len() / size_of::<Slot>();
+            for at in (0..in_page).filter(|at| page * in_page + at != place) {
+                // SAFETY: the page holds that many slots, and none is a thread's.
+                unsafe { (pages.start.cast::<Slot>().add(at)).write_volatile(Slot::default()) };
+            }
+        }
+    }
+
     /// The slot of the thread in `place`. It is there as long as this is, and so as `host`.
     pub(crate) fn slot<H: Hypervisor>(
         &self,

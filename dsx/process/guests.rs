@@ -440,6 +440,13 @@ pub trait Process: Send + Sync + 'static {
     /// takes part in.
     fn none_waits(&self);
 
+    /// As [`Process::none_waits`], for the caller to tell the thread that waited, on the channel that this
+    /// returns, which may not have said yet that it is there. `None` when none waited, as on a host where a
+    /// thread never does ([`Process::waits_on`]).
+    fn waits_no_more(&self) -> Option<Arc<Channel>> {
+        None
+    }
+
     /// Has the process apply every change queued for it, also while its threads' code runs.
     /// `false` when the process is gone, or was told to end ([`Process::is_told_to_end`]).
     fn settle(&self) -> bool;
@@ -1144,9 +1151,9 @@ struct Space<H: Host> {
     renewed: Option<Arc<Mutex<Thread<H::Process>>>>,
     /// The program of the host's that the process is a run of, when it has one of its own.
     runs_from: Option<Arc<crate::named::Running>>,
-    /// Something is in the process, or asks it for something, that may outlive the program in it: a
-    /// second thread was in it, or it answers names, the way of a proxy or whoever wants sockets of its.
-    /// It is no other child's then ([`Spaces::leaves`]).
+    /// Something asks the process for something that may outlive the program in it: it answers names, the
+    /// way of a proxy or whoever wants sockets of its. It is no other child's then ([`Spaces::leaves`]).
+    /// Its threads do not count: it waits for each to be over before it says that it is empty.
     outlived: bool,
     /// The kernel said that its program ended by itself, and the process is to be the next child's: by
     /// this number ([`Ahead::keeps`]).
@@ -1728,6 +1735,20 @@ impl<P: Process> Aways<P> {
         }
         end_told(&known.channel, first, stays);
         true
+    }
+
+    /// Has the thread on `channel` end, which was told to be its process's next one and says that it is there
+    /// in a moment, or did. Nobody waits for that.
+    fn ends_waiting(&self, channel: Arc<Channel>) {
+        let leaving = Leaving {
+            channel: channel.clone(),
+            first: None,
+        };
+        // Its bell finds it here.
+        locked(&self.held).leaving.push(leaving);
+        if !channel.go() {
+            self.rung();
+        }
     }
 
     /// Has the process whose only thread is on `channel`, and waits there, empty itself. `then` is called
@@ -2437,6 +2458,10 @@ impl<H: Host> Guests<H> {
                 guest.keep(Box::new(until));
             }
             return;
+        }
+        // One that waits to be the program's next thread is told to end, as its others were.
+        if let Some(waiting) = guest.waits_no_more() {
+            self.aways.ends_waiting(waiting);
         }
         let (ahead, queue) = (self.ahead.clone(), queue.clone());
         self.aways.empties(
@@ -6322,16 +6347,13 @@ impl<H: Host> Spaces for Guests<H> {
             }
             // Also when every thread of it has ended: the kernel starts a thread here when
             // it first runs it, and those before it may have ended by then.
-            None => {
-                locked(&its_space).outlived = true;
-                match guest.waiting() {
-                    Some((channel, at)) => {
-                        waited_at = Some(at);
-                        channel
-                    }
-                    None => guest.thread().ok()?,
+            None => match guest.waiting() {
+                Some((channel, at)) => {
+                    waited_at = Some(at);
+                    channel
                 }
-            }
+                None => guest.thread().ok()?,
+            },
         };
         // A thread whose code needs pages of the host's starts once it has them
         // ([`Spaces::place_thread_host`]), and says where it runs then.

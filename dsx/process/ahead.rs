@@ -31,7 +31,7 @@
 //! a child that ends is the next one's instead, once nothing of the first is left in it: from the child
 //! on whose process would have been followed by a made one, and in the place of that one, so there are
 //! never two. The kernel says of a child whether it ended by itself and as whom ([`Ahead::keeps`]). One
-//! is made behind a child whose process cannot be kept, such as one that had a second thread. After
+//! is made behind a child whose process cannot be kept, such as one that answered for names. After
 //! [`LOST`] of those in a row it is made as the next child begins, as without this, until a child ends
 //! whose process could have been kept. All that ends a guess ends this one too.
 //!

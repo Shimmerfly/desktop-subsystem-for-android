@@ -857,6 +857,10 @@ impl crate::guests::Process for Guest {
         Some((channel, place))
     }
 
+    fn waits_no_more(&self) -> Option<Arc<Channel>> {
+        locked(&self.waits).take()
+    }
+
     fn none_waits(&self) {
         if let Some((channel, _)) = self.waiting() {
             channel.reply(Reply::End);

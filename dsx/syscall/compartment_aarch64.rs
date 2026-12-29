@@ -591,6 +591,16 @@ impl Thread<'_> {
         self.set(&[(Reg::EsrEl1, 0), (Reg::FarEl1, 0)])
     }
 
+    /// Nothing is left in the compartment of the threads that ended there, whatever processor they were on.
+    /// This one began anew ([`Thread::begin_anew`]) and is the only one.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn blanks_others(&self) -> Result<(), Error> {
+        if let Some(kernel) = &self.compartment.kernel {
+            kernel.blank_slots(self.place());
+        }
+        self.host.blanks_others()
+    }
+
     /// From here on a call of the thread's code enters the kernel's own code in the compartment, as
     /// `door` says, and does not leave the compartment. The thread is in its own code. Everything `door`
     /// names is in the kernel's memory.
