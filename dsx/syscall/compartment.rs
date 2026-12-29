@@ -20,9 +20,9 @@ pub use crate::pages::Pages;
 pub use crate::partition::Settling;
 pub use crate::partition::{Error, Takes};
 use crate::partition::{Hypervisor, Ways};
-use crate::x86_64::{self, Left, Reg, Value, X64};
+use crate::x86_64::{self, Left, Reg, Value};
 pub use dsx_memory::{Access, Memory};
-use std::sync::{MutexGuard, OnceLock};
+use std::sync::OnceLock;
 
 #[cfg(windows)]
 #[path = "compartment.mingw.rs"]
@@ -376,6 +376,16 @@ impl Compartment {
         }
     }
 
+    /// Counts at `visits` ([`dsx_memory::Changes::visits`]) who is in the compartment, for the kernel's code there.
+    ///
+    /// # Safety
+    /// No thread runs its code now, and the words are there until this is called again or the compartment goes.
+    #[cfg(windows)]
+    pub unsafe fn count_visits(&self, visits: *const [std::sync::atomic::AtomicU64; 3]) {
+        // SAFETY: the caller's contract is this method's own.
+        unsafe { self.host.count_visits(visits) };
+    }
+
     /// Has the hypervisor take up the pages of the kernel's memory that `pieces` name, before its code
     /// touches them: each piece by its first byte, with a bit for each page of it that is in memory, the
     /// first in the lowest. The first touch of a page costs about as much as taking up a whole piece. One
@@ -457,9 +467,6 @@ impl Compartment {
         unsafe { self.host.attach_part(guest, memory, at, len, access) }
     }
 
-    fn ways(&self) -> MutexGuard<'_, Ways<X64>> {
-        self.host.ways()
-    }
 
     /// Detaches what is attached in `len` bytes from `guest`.
     pub fn detach(&self, guest: u64, len: usize) -> Result<(), Error> {
@@ -1529,19 +1536,16 @@ impl Thread<'_> {
                 Ok(Some(Left::Memory { at, ring0, .. }))
                     if at >= x86_64::TABLES_END && !(ring0 && self.compartment.is_kernels(at)) =>
                 {
-                    let mut ways = self.compartment.ways();
-                    let hidden = ways.tables.hide(at);
-                    ways.hidden.extend(hidden);
                     // This one is for the host.
                     hid.get_or_insert(self.replace_hears(0));
-                    self.compartment.host.forget_ways(&|| ())?;
+                    self.compartment.host.hide(at)?;
                 }
                 Ok(Some(left)) => break Ok(left),
             }
         };
         if let Some(heard) = hid {
             self.replace_hears(heard);
-            self.compartment.ways().show();
+            self.compartment.host.show_all();
         }
         left
     }

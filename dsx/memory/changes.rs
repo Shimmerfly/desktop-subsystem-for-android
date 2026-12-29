@@ -27,11 +27,13 @@ use std::sync::Arc;
 // kernel's code writes too, the lock and beside it whether that code may ([`Changes::open`]), and how many
 // changes the queue holds, and how many were queued up to the last that is more than a note
 // ([`Changes::hold`]), and how many up to the last with which that code gave pages back
-// ([`Changes::drops_applied`]). Then the records. The kernel has the same as `struct hosted_queue`.
-const HEADER: u64 = 6;
-/// The last two of those words.
+// ([`Changes::drops_applied`]). Behind them is who is in the compartment ([`Changes::visits`]). Then the
+// records. The kernel has the same as `struct hosted_queue`.
+const HEADER: u64 = 10;
+/// The last of those words.
 const NEEDED: u64 = 4;
 const DROPPED: u64 = 5;
+const VISITS: u64 = 6;
 const RECORD: u64 = 4;
 const WORD: u64 = 8;
 
@@ -76,6 +78,8 @@ const COPY: u64 = 1 << 17;
 const STAYS: u64 = 1 << 18;
 /// With [`MAP`] and [`OWN`]: the pages are attached already ([`Change::Noted`]).
 const NOTED: u64 = 1 << 19;
+/// With [`READ_ONLY`] and [`NOTED`]: the kernel's code did it already ([`Change::Unwritten`]).
+const UNWRITTEN: u64 = READ_ONLY | NOTED;
 /// There is room for the whole piece of a page ([`Change::Whole`]).
 const WHOLE: u64 = 1 << 20;
 
@@ -341,6 +345,7 @@ impl Changes {
             Change::Whole { guest, at, own } => (guest, 1, at, WHOLE | slot(own)),
             Change::Unmap { guest, pages } => (guest, pages, 0, 0),
             Change::ReadOnly { guest, pages } => (guest, pages, 0, READ_ONLY),
+            Change::Unwritten { guest, pages } => (guest, pages, 0, UNWRITTEN),
             Change::Bring {
                 guest,
                 pages,
@@ -377,7 +382,7 @@ impl Changes {
         self.word(0)
             .store(written.wrapping_add(1), Ordering::Release);
         // Behind the count: what has to be applied is there to be taken.
-        if !matches!(change, Change::Noted { .. }) {
+        if !matches!(change, Change::Noted { .. } | Change::Unwritten { .. }) {
             self.word(NEEDED)
                 .store(written.wrapping_add(1), Ordering::Release);
         }
@@ -553,6 +558,14 @@ impl Changes {
         false
     }
 
+    /// Three words that the process and the kernel's code in its compartment keep there about each other, for as
+    /// long as this is there: how often a thread began to run code in the compartment, how often one was done with
+    /// that, and how often the kernel's code took something from the process's page tables itself.
+    #[cfg(windows)]
+    pub fn visits(&self) -> *const [AtomicU64; 3] {
+        (self.word(VISITS) as *const AtomicU64).cast()
+    }
+
     /// Whether a change that was queued so far is still to be applied, by whoever asks. It is not only
     /// that a piece could not be named ([`Changes::tell_idle`]): the kernel alone can change that, and has
     /// to hear from a thread first.
@@ -655,7 +668,10 @@ impl Changes {
         } else if flags & COPY != 0 {
             Change::Copy { at, from: guest }
         } else if flags & READ_ONLY != 0 {
-            Change::ReadOnly { guest, pages }
+            match flags & NOTED {
+                0 => Change::ReadOnly { guest, pages },
+                _ => Change::Unwritten { guest, pages },
+            }
         } else {
             Change::Unmap { guest, pages }
         }

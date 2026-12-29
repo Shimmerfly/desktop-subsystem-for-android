@@ -634,6 +634,12 @@ impl Process {
 
     /// The queue of the next program is `changes`, for which the lock is held.
     fn next_queue(&self, changes: &Arc<Changes>) {
+        // The kernel's code has no way to the page tables on ARM64 yet.
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: the only thread there is is this one, and the queue stays until the next one is given here.
+        unsafe {
+            self.compartment.count_visits(changes.visits())
+        };
         *(self.queue.write()).unwrap_or_else(|held| held.into_inner()) = changes.clone();
     }
 
@@ -849,6 +855,7 @@ fn run(
         stay: Mutex::default(),
         leaving: Leaving::default(),
     });
+    process.next_queue(&process.memory.first().1);
     // It sleeps on the line of stops, since only this process can take a thread out of its
     // compartment, and lets go of memory the kernel is done with while every guest thread waits:
     // the host has a piece of the pool back only when no process has it any more. The thread

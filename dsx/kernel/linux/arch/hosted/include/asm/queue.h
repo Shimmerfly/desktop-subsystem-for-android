@@ -24,9 +24,10 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 			       unsigned long at, unsigned int access);
 /*
  * In the compartment of `mm`: has its process write nothing in the `pages` pages from `guest` any more.
- * False when the host is to be told. With mm->context.lock held.
+ * False when the host is to be told. `holds` says whether that is so for every thread of it already, or is
+ * waited for. With mm->context.lock held.
  */
-bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages);
+bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages, bool *holds);
 /*
  * In the compartment of `mm`: has its process have nothing in the `pages` pages from `guest` any more, for a
  * call that takes them away there (door.takes_from). False when the host is to be told: it knows
@@ -49,7 +50,7 @@ static inline unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long
 	return 0;
 }
 static inline bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest,
-					  unsigned long pages)
+					  unsigned long pages, bool *holds)
 {
 	return false;
 }

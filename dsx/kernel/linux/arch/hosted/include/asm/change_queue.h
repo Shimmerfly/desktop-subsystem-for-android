@@ -136,6 +136,13 @@ struct hosted_queue {
 	 * back (HOSTED_CHANGE_DROP). Until that is applied the host reads and writes none in the process.
 	 */
 	unsigned long dropped;
+	/*
+	 * How often a thread of the process began to run in the compartment, and how often one was done with that:
+	 * the host counts both. And how often the kernel's code took something from the process's tables there by
+	 * itself, for a thread that was not in there then: its processor forgets the tables before it runs again. The
+	 * host counts nobody where the kernel's code has no way to the tables. The last word is for nothing yet.
+	 */
+	unsigned long entered, left, took, spare;
 	struct hosted_change changes[];
 };
 
@@ -167,7 +174,8 @@ struct hosted_offers {
 #define HOSTED_CHANGE_READ_ONLY	(1UL << 16)
 /*
  * With HOSTED_CHANGE_MAP and HOSTED_CHANGE_OWN: the pages are in the process's tables already, which the
- * kernel's code wrote (hosted_queue_at_once(), hosted_queue_written()).
+ * kernel's code wrote (hosted_queue_at_once(), hosted_queue_written()). With HOSTED_CHANGE_READ_ONLY: the tables
+ * say that too (hosted_queue_unwritten()).
  */
 #define HOSTED_CHANGE_NOTED	(1UL << 19)
 /*
@@ -193,6 +201,11 @@ bool hosted_entry_new(unsigned long guest, unsigned long beside, unsigned long o
  * compartment.
  */
 bool hosted_entry_written(unsigned long guest);
+/*
+ * As above: has the program write to nothing at `guest`, whatever its tables have there. False, with nothing done,
+ * outside of the compartment. A processor may remember the entry as it was.
+ */
+bool hosted_entry_unwritten(unsigned long guest);
 
 /*
  * Where the bytes of one page of the kernel's memory are. `space` is 0 when they are there, or
@@ -663,6 +676,55 @@ HOSTED_INLINE bool hosted_queue_range(struct hosted_queue *queue, unsigned long 
 	done = hosted_queue_has_room(queue, written);
 	if (done)
 		hosted_queue_put(queue, written, guest, pages, 0, flags);
+	hosted_lock_let_go(&queue->turn, hosted_lock_me);
+	return done;
+}
+
+/* The most pages whose entries the kernel's code changes at once, with the lock of the queue held. */
+#define HOSTED_QUEUE_ENTRIES	64
+
+/*
+ * Whether no thread is in the compartment but this one. One that begins to run after this looked finds what was
+ * counted in `took` before, and its processor forgets the tables first.
+ */
+HOSTED_STATIC bool hosted_queue_alone(const struct hosted_queue *queue)
+{
+	unsigned long left = __atomic_load_n(&queue->left, __ATOMIC_ACQUIRE);
+
+	return __atomic_load_n(&queue->entered, __ATOMIC_ACQUIRE) - left == 1;
+}
+
+/*
+ * As hosted_queue_no_writes(), where this thread is the only one in the compartment: the kernel's code changes the
+ * entries itself, and the process notes that later. The caller has this processor forget them before anybody uses
+ * the program's memory. False when the process has to do it. Where some entries were changed all the same, it finds
+ * in `took` that its processors have to forget them.
+ */
+HOSTED_STATIC bool hosted_queue_unwritten(struct hosted_queue *queue, unsigned long guest,
+					  unsigned long pages)
+{
+	unsigned long written, applied, at = 0;
+	bool done = 0;
+
+	if (pages > HOSTED_QUEUE_ENTRIES)
+		return 0;
+	hosted_lock_take(&queue->turn, hosted_lock_me);
+	written = HOSTED_LOAD(queue->written);
+	applied = __atomic_load_n(&queue->applied, __ATOMIC_ACQUIRE);
+	/* As in hosted_queue_at_once(). */
+	if (HOSTED_LOAD(queue->open) && HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS &&
+	    (long)(applied - HOSTED_LOAD(queue->needed)) >= 0 &&
+	    written - applied < HOSTED_LOAD(queue->capacity) / 2 && hosted_queue_alone(queue)) {
+		while (at < pages && hosted_entry_unwritten(guest + (at << PAGE_SHIFT)))
+			at++;
+		/* Written as a value, by whoever has the lock alone. */
+		HOSTED_STORE(queue->took, HOSTED_LOAD(queue->took) + 1);
+		hosted_lock_barrier();
+		done = at == pages && hosted_queue_alone(queue);
+		if (done)
+			hosted_queue_put(queue, written, guest, pages, 0,
+					 HOSTED_CHANGE_READ_ONLY | HOSTED_CHANGE_NOTED);
+	}
 	hosted_lock_let_go(&queue->turn, hosted_lock_me);
 	return done;
 }

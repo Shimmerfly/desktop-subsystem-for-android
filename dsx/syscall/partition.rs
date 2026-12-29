@@ -23,7 +23,7 @@ use crate::SyscallTrap;
 use dsx_memory::{Access, Memory};
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
@@ -257,6 +257,34 @@ pub(crate) enum Ran<L> {
     Canceled { stopped: L },
 }
 
+/// What the process and the kernel's code in its compartment tell each other, in the kernel's memory. That code
+/// takes entries out of the page tables itself, or rights, while the only thread in the compartment is its own:
+/// nobody else is to be told to forget them then.
+///
+/// It changes the entries, then counts that it did, and then looks who is there. A thread that begins to run
+/// counts itself, and then looks at what was taken. So one of the two sees the other, and a thread that the
+/// kernel's code did not see has its processor forget before it runs.
+#[derive(Clone, Copy)]
+pub(crate) struct Visits<'a>(&'a [AtomicU64; 3]);
+
+impl Visits<'_> {
+    /// A thread begins to run on a processor, or somebody else is about to have entries be other than the
+    /// kernel's code finds them.
+    fn begin(self) {
+        self.0[0].fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The same is over.
+    fn end(self) {
+        self.0[1].fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How often the kernel's code took something away.
+    pub(crate) fn took(self) -> u64 {
+        self.0[2].load(Ordering::SeqCst)
+    }
+}
+
 /// The ways from the process's addresses to its memory.
 pub(crate) struct Ways<F> {
     pub(crate) tables: Tables<F>,
@@ -266,7 +294,9 @@ pub(crate) struct Ways<F> {
     /// What the hypervisor is to take up before the code touches it.
     given: Vec<Given>,
     /// Entries that are out of the tables while a thread finds which of them it used.
-    pub(crate) hidden: Vec<(u64, u64)>,
+    hidden: Vec<(u64, u64)>,
+    /// That is counted in [`Visits`].
+    hides: bool,
 }
 
 impl<F: Format> Ways<F> {
@@ -278,6 +308,7 @@ impl<F: Format> Ways<F> {
             stale: false,
             given: Vec::new(),
             hidden: Vec::new(),
+            hides: false,
         }
     }
 
@@ -289,7 +320,7 @@ impl<F: Format> Ways<F> {
 
     /// Has the hidden entries be there again. A thread that did not use them yet hides them
     /// once more.
-    pub(crate) fn show(&mut self) {
+    fn show(&mut self) {
         for (guest, entry) in self.hidden.drain(..) {
             self.tables.show(guest, entry);
         }
@@ -328,6 +359,10 @@ pub struct Compartment<H: Hypervisor> {
     seats: Seats<H::Saved>,
     /// How often the processors were told to forget the ways their page tables led.
     forgets: AtomicU64,
+    /// Where [`Visits`] is, or nowhere.
+    visits: AtomicPtr<[AtomicU64; 3]>,
+    /// What of [`Visits::took`] every processor forgot, or was told to.
+    settled: AtomicU64,
     /// Where the one who tells waits for the threads that were inside.
     followed: (Mutex<()>, Condvar),
     #[cfg(feature = "counts")]
@@ -492,6 +527,8 @@ impl<H: Hypervisor> Compartment<H> {
             on_the_way: Mutex::default(),
             seats: Seats::default(),
             forgets: AtomicU64::new(0),
+            visits: AtomicPtr::new(std::ptr::null_mut()),
+            settled: AtomicU64::new(0),
             followed: (Mutex::new(()), Condvar::new()),
             #[cfg(feature = "counts")]
             settling: Default::default(),
@@ -518,6 +555,50 @@ impl<H: Hypervisor> Compartment<H> {
     fn took(&self, which: usize, from: std::time::Instant) {
         self.settling[which].fetch_add(1, Ordering::Relaxed);
         self.settling[which + 1].fetch_add(from.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    /// Counts at `visits` who is in the compartment from here on, for the kernel's code there ([`Visits`]).
+    ///
+    /// # Safety
+    /// No thread runs its code now. The words are there until this is called again or the compartment goes, and
+    /// are reached as atomics alone.
+    #[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+    pub unsafe fn count_visits(&self, visits: *const [AtomicU64; 3]) {
+        self.visits.store(visits.cast_mut(), Ordering::SeqCst);
+    }
+
+    fn visits(&self) -> Option<Visits<'_>> {
+        // SAFETY: what [`Compartment::count_visits`] was promised.
+        unsafe { self.visits.load(Ordering::SeqCst).as_ref() }.map(Visits)
+    }
+
+    /// Takes the entries that lead to the page at `at` of the compartment out of the tables until
+    /// [`Compartment::show`], and has every processor forget them. The kernel's code finds the thread that
+    /// calls this in the compartment meanwhile: it takes no entry for what the program has.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub(crate) fn hide(&self, at: u64) -> Result<(), Error> {
+        let mut ways = self.ways();
+        if let (false, Some(visits)) = (ways.hides, self.visits()) {
+            visits.begin();
+            ways.hides = true;
+        }
+        let hidden = ways.tables.hide(at);
+        ways.hidden.extend(hidden);
+        self.forget_ways(&|| ())
+    }
+
+    /// Has the hidden entries be there again. A thread that did not use them yet hides them once more.
+    fn show(&self, ways: &mut Ways<H::Format>) {
+        ways.show();
+        if let (true, Some(visits)) = (std::mem::take(&mut ways.hides), self.visits()) {
+            visits.end();
+        }
+    }
+
+    /// [`Compartment::show`], for the thread that found what it used.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub(crate) fn show_all(&self) {
+        self.show(&mut self.ways());
     }
 
     /// The partition, or `None` while the compartment rests.
@@ -882,7 +963,7 @@ impl<H: Hypervisor> Compartment<H> {
             return Err(UNALIGNED);
         }
         let mut ways = self.ways();
-        ways.show();
+        self.show(&mut ways);
         ways.not_given(guest, len);
         let mut done = 0;
         while done < len {
@@ -907,7 +988,7 @@ impl<H: Hypervisor> Compartment<H> {
     pub fn attach_there(&self, guest: u64, at: u64, len: u64, access: Access) -> Result<(), Error> {
         debug_assert!(guest + len <= H::Format::USER_END);
         let mut ways = self.ways();
-        ways.show();
+        self.show(&mut ways);
         ways.not_given(guest, len);
         self.lead(&mut ways, guest, at, len, access)
     }
@@ -965,7 +1046,7 @@ impl<H: Hypervisor> Compartment<H> {
     /// [`Compartment::settle`].
     pub fn detach_part(&self, guest: u64, len: u64) {
         let mut ways = self.ways();
-        ways.show();
+        self.show(&mut ways);
         ways.not_given(guest, len);
         let Ways { tables, stale, .. } = &mut *ways;
         tables.take(guest, guest + len, |_| *stale = true);
@@ -974,7 +1055,7 @@ impl<H: Hypervisor> Compartment<H> {
     /// The kernel's code wrote the entries of the `len` bytes at `guest` into the tables itself.
     pub fn noted(&self, guest: u64, len: u64) {
         let mut ways = self.ways();
-        ways.show();
+        self.show(&mut ways);
         ways.tables.noted(guest, len / PAGE);
     }
 
@@ -982,7 +1063,7 @@ impl<H: Hypervisor> Compartment<H> {
     /// ([`Tables::has_room`]).
     pub fn has_room(&self, guest: u64) {
         let mut ways = self.ways();
-        ways.show();
+        self.show(&mut ways);
         ways.tables.has_room(guest);
     }
 
@@ -998,6 +1079,11 @@ impl<H: Hypervisor> Compartment<H> {
     pub fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Error> {
         let mut ways = self.ways();
         self.take_up(&mut ways.given);
+        // What the kernel's code took away with another thread there is in the changes too, and the entries say so
+        // already: that a processor may remember more than they is seen by this alone.
+        if let Some(took) = self.visits().map(Visits::took) {
+            ways.stale |= self.settled.swap(took, Ordering::SeqCst) != took;
+        }
         if std::mem::take(&mut ways.stale) {
             self.forget_ways(asked)?;
             ways.tables.forgotten();
@@ -1243,7 +1329,10 @@ impl<H: Hypervisor> Thread<'_, H> {
         let held = self.sit()?;
         let processor = held.processor();
         processor.inside.store(true, Ordering::SeqCst);
+        let visits = compartment.visits();
+        visits.inspect(|visits| visits.begin());
         let left = self.run_inside(&held);
+        visits.inspect(|visits| visits.end());
         processor.inside.store(false, Ordering::SeqCst);
         #[cfg(feature = "counts")]
         self.counts_hypervisor(&held);
@@ -1259,7 +1348,9 @@ impl<H: Hypervisor> Thread<'_, H> {
     fn follow(&self, held: &Held<H>) -> Result<(), Error> {
         let processor = held.processor();
         let told = self.compartment.forgets.load(Ordering::SeqCst);
+        let took = self.compartment.visits().map_or(0, Visits::took);
         if processor.outdated.load(Ordering::Relaxed)
+            || processor.forgot_took.load(Ordering::Relaxed) != took
             || processor.forgot.load(Ordering::Relaxed) != told
         {
             let hypervisor = &held.partition().hypervisor;
@@ -1277,6 +1368,7 @@ impl<H: Hypervisor> Thread<'_, H> {
                 }
             }
             processor.outdated.store(false, Ordering::Relaxed);
+            processor.forgot_took.store(took, Ordering::Relaxed);
             processor.forgot.store(told, Ordering::SeqCst);
             self.compartment.moved();
         }
@@ -1523,6 +1615,8 @@ mod tests {
         static TAKEN_UP: RefCell<Vec<TakenUp>> = const { RefCell::new(Vec::new()) };
         /// The processors that ran an instruction of the compartment's own.
         static PASSES: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        /// How often a processor was told to forget.
+        static FORGOT: Cell<u32> = const { Cell::new(0) };
     }
 
     /// A hypervisor that runs nothing, whose processors are bound to a host thread or not.
@@ -1590,6 +1684,7 @@ mod tests {
             Ok(Ran::Left(()))
         }
         fn forget(&self, _: u32) -> Result<Option<u64>, Error> {
+            FORGOT.set(FORGOT.get() + 1);
             Ok(None)
         }
         fn forgets_with_tables(&self, _: u32) -> bool {
@@ -1740,6 +1835,43 @@ mod tests {
             }
             assert!(compartment.rest(Duration::ZERO).unwrap());
         }
+    }
+
+    /// The kernel's code takes a right away in the page tables itself where nobody else is in the compartment. A
+    /// thread that comes after has its processor forget before it runs, once, and who is there is counted. What it
+    /// changed with another thread there is waited for with the process's next changes.
+    #[test]
+    fn nfr4_what_the_kernels_code_took_by_itself_is_forgotten_by_whoever_runs_next() {
+        let (compartment, _page) = with_a_page::<false>();
+        let visits = [const { AtomicU64::new(0) }; 3];
+        // SAFETY: nothing runs, and the words outlive the compartment's last use of them below.
+        unsafe { compartment.count_visits(&visits) };
+        let seen = || [0, 1, 2].map(|word: usize| visits[word].load(Ordering::SeqCst));
+        let mut thread = compartment.thread().unwrap();
+        thread.run().unwrap();
+        assert_eq!(seen(), [1, 1, 0]);
+        FORGOT.set(0);
+        thread.run().unwrap();
+        assert_eq!(FORGOT.get(), 0, "nothing went");
+        visits[2].store(1, Ordering::SeqCst);
+        thread.run().unwrap();
+        thread.run().unwrap();
+        assert_eq!((FORGOT.get(), seen()), (1, [4, 4, 1]));
+        // One that looks for the page it touched counts as there until the entries are.
+        compartment.hide(0).unwrap();
+        compartment.hide(0).unwrap();
+        assert_eq!(seen(), [5, 4, 1]);
+        compartment.show_all();
+        assert_eq!(seen(), [5, 5, 1]);
+        let told = || compartment.forgets.load(Ordering::SeqCst);
+        compartment.settle().unwrap();
+        let before = told();
+        compartment.settle().unwrap();
+        assert_eq!(told(), before);
+        visits[2].store(2, Ordering::SeqCst);
+        compartment.settle().unwrap();
+        assert_eq!(told(), before + 1);
+        drop(thread);
     }
 
     /// Threads that run one after another at once have a processor each, unless the host has nothing

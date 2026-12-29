@@ -90,6 +90,16 @@ bool hosted_entry_written(unsigned long guest)
 #endif
 }
 
+bool hosted_entry_unwritten(unsigned long guest)
+{
+#ifdef CONFIG_HOSTED_X86_64
+	return hosted_is_inside() &&
+	       !hosted_direct_unwritten(guest, 0, 0, hosted_inside_window + HOSTED_INSIDE_GAP);
+#else
+	return false;
+#endif
+}
+
 unsigned long hosted_user_fixup(unsigned long at)
 {
 	const struct hosted_direct_way *way;

@@ -1691,7 +1691,7 @@ void hosted_entry_gone(void)
 bool hosted_space_not_written(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
 	const struct hosted_door *door = &current->thread.door;
-	bool queued;
+	bool queued, holds = false;
 
 	if (!hosted_is_inside() || mm != current->mm || !mm->context.space || door->gained ||
 	    door->lost != HOSTED_ACCESS_WRITE)
@@ -1702,9 +1702,9 @@ bool hosted_space_not_written(struct mm_struct *mm, unsigned long start, unsigne
 		return false;
 	/* As not_written(). */
 	spin_lock(&mm->context.lock);
-	queued = hosted_queue_read_only(mm, start, (end - start) >> PAGE_SHIFT);
+	queued = hosted_queue_read_only(mm, start, (end - start) >> PAGE_SHIFT, &holds);
 	spin_unlock(&mm->context.lock);
-	if (queued)
+	if (queued && !holds)
 		settle(mm);
 	return queued;
 }

@@ -92,6 +92,9 @@ pub enum Change {
     /// stays where it is, wherever it comes from, and nothing appears where none is: it is what
     /// a fork does to its maker, told once for a range however its pages lie in the pool.
     ReadOnly { guest: u64, pages: u64 },
+    /// As [`Change::ReadOnly`], which the kernel's code in the process's compartment did itself while no thread
+    /// but its own was in there. All that is left is to know of it, as with [`Change::Noted`].
+    Unwritten { guest: u64, pages: u64 },
     /// The process's own pages that the kernel has at `at` move into the pool, with what is in
     /// them. Those that are attached are at `guest`, and stay so, from the pool. The pool's
     /// pages are committed. This comes before anybody but the process uses them, and before
@@ -208,7 +211,9 @@ impl Change {
             Change::Drop { pages, at, own } => in_pool(at, pages) && in_pool(own, pages),
             Change::Copy { at, from } => in_pool(at, 1) && in_pool(from, 1) && at != from,
             Change::Give { at, .. } | Change::Take { at } => at % VIEW == 0 && at < pool_len,
-            Change::Unmap { guest, pages } | Change::ReadOnly { guest, pages } => {
+            Change::Unmap { guest, pages }
+            | Change::ReadOnly { guest, pages }
+            | Change::Unwritten { guest, pages } => {
                 guest % PAGE == 0 && pages > 0 && fits(guest, pages)
             }
         }

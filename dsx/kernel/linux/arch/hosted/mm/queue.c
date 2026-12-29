@@ -12,6 +12,7 @@
 #include <linux/spinlock.h>
 
 #include <asm/barrier.h>
+#include <asm/direct.h>
 #include <asm/host.h>
 #include <asm/inside.h>
 #include <asm/own.h>
@@ -86,7 +87,7 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 	return done;
 }
 
-bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages)
+bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages, bool *holds)
 {
 	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
 	struct hosted_door *door = &current->thread.door;
@@ -98,7 +99,15 @@ bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned 
 		return false;
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
-	done = hosted_queue_no_writes(queue, guest, pages);
+	done = hosted_queue_unwritten(queue, guest, pages);
+	*holds = done;
+#ifdef CONFIG_HOSTED_X86_64
+	/* The kernel's code goes by the same entries, and the program next. */
+	if (done)
+		hosted_direct_forget(HOSTED_DIRECT_TOLD);
+#endif
+	if (!done)
+		done = hosted_queue_no_writes(queue, guest, pages);
 	WRITE_ONCE(door->turn, 0);
 	local_irq_restore(flags);
 	return done;

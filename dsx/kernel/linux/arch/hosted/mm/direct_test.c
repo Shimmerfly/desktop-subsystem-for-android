@@ -47,7 +47,7 @@ static unsigned long goes_on(unsigned long fixup, unsigned long result, unsigned
 	return x0;
 }
 #else
-#define WAYS	12
+#define WAYS	13
 #define TOLD	true
 #define AC	0x40000
 
@@ -154,6 +154,8 @@ static const char *wrong_fixups(void)
 		return "a page that is not in the program's tables is said to be";
 	if (goes_on(goes_to(way_in(hosted_direct_written)), 0, 0, &old, &open, 0) != 1)
 		return "a page that can only be read is said to be one that can be written";
+	if (goes_on(goes_to(way_in(hosted_direct_unwritten)), 0, 0, &old, &open, 0) != 1)
+		return "a page that can be written is said to be one that can only be read";
 #endif
 #ifdef CONFIG_HOSTED_ARM64
 	if (goes_on(goes_to(way_in(hosted_direct_counter)), 9, 0, &old, &open, 0) != ~0UL)
@@ -184,7 +186,8 @@ static const char *wrong_outside(void)
 		return "a word was changed outside";
 	if (hosted_ring(0) || hosted_inside_send(0, HOSTED_IRQ_RESCHEDULE))
 		return "a processor is rung outside";
-	if (hosted_entry_new(PAGE_SIZE, 0, PAGE_SIZE) || hosted_entry_written(PAGE_SIZE))
+	if (hosted_entry_new(PAGE_SIZE, 0, PAGE_SIZE) || hosted_entry_written(PAGE_SIZE) ||
+	    hosted_entry_unwritten(PAGE_SIZE))
 		return "the compartment's tables are written outside";
 	memset(registers, 0x5a, sizeof(registers));
 #ifdef CONFIG_HOSTED_ARM64
