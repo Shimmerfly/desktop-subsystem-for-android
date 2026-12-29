@@ -42,8 +42,19 @@ class AgentStartPatchTests(unittest.TestCase):
                 self.assertIn("if (only != null && !only.equals(app.packageName)) continue;", added)
                 self.assertIn("startPersistentApps(matchFlags, null /* every one */);", added)
 
+    def test_nfr4_the_agent_waits_with_the_other_apps_until_processes_may_start(self):
+        for android in ANDROIDS:
+            with self.subTest(android=android):
+                files = changes(patch(android, "0058"))
+                self.assertEqual(set(files), {ACTIVITIES})
+                added, removed = files[ACTIVITIES]
+                self.assertEqual(removed.strip(), "return (ai.flags&ApplicationInfo.FLAG_PERSISTENT) != 0;")
+                code = " ".join(line.strip() for line in added.splitlines() if not line.strip().startswith("//"))
+                self.assertEqual(code, "return (ai.flags&ApplicationInfo.FLAG_PERSISTENT) != 0 "
+                                       "&& !DSA_AGENT_PACKAGE.equals(ai.packageName);")
+
     def test_nfr4_both_versions_make_the_same_change(self):
-        for number in ("0057",):
+        for number in ("0057", "0058"):
             both = [changes(patch(android, number)) for android in ANDROIDS]
             self.assertEqual(both[0], both[1], number)
 
@@ -54,6 +65,10 @@ class AgentStartPatchTests(unittest.TestCase):
         # Started before the user's storage opens, so it has to run without it.
         self.assertIn('android:directBootAware="true"', manifest)
         self.assertIn(f'package={AGENT}', manifest)
+
+    def test_nfr4_a_failed_start_of_the_agent_fails_the_boot_test(self):
+        lines = (HERE.parents[3] / ".github/scripts/kernel-boot/kernel-lines.tsv").read_text(encoding="utf-8")
+        self.assertIn("forbidden\tFailure starting process io.github.thisisthepy.dsa.agent\t", lines)
 
 
 if __name__ == "__main__":
