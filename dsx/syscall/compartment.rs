@@ -1317,6 +1317,22 @@ impl Thread<'_> {
         true
     }
 
+    /// After [`Exit::Outside`], where nobody took the work over: the thread goes on with it in the compartment as
+    /// it runs next, at the address on top of its stack. `false`, with nothing done, for one that did not leave so,
+    /// or was put elsewhere since.
+    ///
+    /// A stop that came as it left is not told. Whoever stops a thread for an interrupt wrote that before, and
+    /// the kernel's code that waited looks for it now.
+    pub fn goes_on(&mut self) -> bool {
+        let Some(slot) = self.slot.filter(|_| self.gone.get()) else {
+            return false;
+        };
+        // SAFETY: the slot is there as long as the compartment, and the code does not run.
+        unsafe { (&raw mut (*slot).back).write_volatile(door::GOES_ON) };
+        self.stop_owed = false;
+        true
+    }
+
     /// The thread takes the way back no more by itself ([`Thread::goes_back`]). Returns what it had for that.
     fn stays(&self) -> Option<[u64; x86_64::FRAME.len()]> {
         let frame = self.returns.take()?;
@@ -1728,8 +1744,11 @@ impl Thread<'_> {
         }
         let elsewhere =
             |registers: &[(Reg, Value)]| registers.iter().any(|(set, _)| *set == Reg::Rip);
-        if elsewhere(registers) || elsewhere(&others) {
-            self.gone.set(false);
+        if (elsewhere(registers) || elsewhere(&others)) && self.gone.replace(false) {
+            if let Some(slot) = self.slot {
+                // SAFETY: the slot is there as long as the compartment, and the code does not run.
+                unsafe { (&raw mut (*slot).back).write_volatile(0) };
+            }
         }
         if others.is_empty() {
             return self.host.set(registers);

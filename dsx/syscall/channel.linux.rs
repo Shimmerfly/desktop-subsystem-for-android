@@ -8,7 +8,7 @@
 //! Both sides make their calls without the C library, and as a guest thread's filter lets them run
 //! ([`crate::pass`]): the thread's side runs under one.
 
-use super::{Side, Slot};
+use super::{Side, Slot, Woken};
 use crate::own_call::{on_descriptor, own};
 use std::io::{Error, Result};
 use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
@@ -496,6 +496,18 @@ impl Shared {
         self.wake(side.other());
         self.sleep(side, most)
     }
+
+    /// As [`Shared::sleep`]. No thread of the guest's carries a processor of the kernel's on this host, so
+    /// nobody has anything beside its own word to sleep on.
+    pub(crate) fn sleep_beside(&self, side: Side, _beside: usize, most: Option<Duration>) -> Woken {
+        match self.sleep(side, most) {
+            true => Woken::Itself,
+            false => Woken::Late,
+        }
+    }
+
+    /// There is nothing to ring, as for [`Shared::sleep_beside`].
+    pub(crate) fn ring_beside(&self, _beside: usize) {}
 
     /// Sleeps until `side` is woken, or for `most` if that is shorter. Returns whether it was
     /// woken.

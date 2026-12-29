@@ -1311,7 +1311,12 @@ impl<P: Process> Thread<P> {
             if let Some(thread) = self.inside {
                 lock_wait::inside(processor, self.guest.host_id(), thread);
             }
-            let request = self.channel.reply_and_next(reply);
+            // The thread may come to sleep in the processor's place, and whatever wakes that is heard here then.
+            let ring = (self.inside).and_then(|_| dsx_kernel::start::ring_of(processor));
+            let request = match ring {
+                Some(ring) => self.channel.reply_and_next_beside(reply, ring),
+                None => self.channel.reply_and_next(reply),
+            };
             if self.inside.is_some() {
                 lock_wait::outside(processor);
             }
@@ -3219,11 +3224,13 @@ impl<H: Host> Guests<H> {
         locked(&self.running)
     }
 
-    /// Whether the code of a thread of `guest` runs, or is about to, but for the one on `processor`.
+    /// Whether the code of a thread of `guest` runs, or is about to, but for the one on `processor`. One that sleeps
+    /// in its processor's place is out of its code: it applies what is queued before it runs on.
     fn runs_beside(&self, guest: &Arc<H::Process>, processor: usize) -> bool {
         // In this order: a thread is let go before its processor is another's.
-        (self.running().iter()).any(|(&at, (its, ..))| at != processor && Arc::ptr_eq(its, guest))
-            || self.aways.has(guest)
+        (self.running().iter()).any(|(&at, (its, _, channel))| {
+            at != processor && Arc::ptr_eq(its, guest) && channel.runs_its_code()
+        }) || self.aways.has(guest)
     }
 
     /// Has the process of `space` apply every change queued for it. `false` when it is gone: none of its

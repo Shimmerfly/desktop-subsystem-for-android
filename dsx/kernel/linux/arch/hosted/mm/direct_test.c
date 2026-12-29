@@ -47,7 +47,7 @@ static unsigned long goes_on(unsigned long fixup, unsigned long result, unsigned
 	return x0;
 }
 #else
-#define WAYS	11
+#define WAYS	14
 #define TOLD	true
 #define AC	0x40000
 
@@ -150,6 +150,8 @@ static const char *wrong_fixups(void)
 #ifndef CONFIG_HOSTED_ARM64
 	if (goes_on(goes_to(way_in(hosted_direct_out)), 9, 5, &old, &open, 0) != 9)
 		return "code that was about to leave does not go on as it was";
+	if (goes_on(goes_to(way_in(hosted_direct_waits)), 9, 5, &old, &open, 0))
+		return "a thread that did not wait is said to be woken";
 	if (goes_on(goes_to(way_in(hosted_direct_entry)), 0, 0, &old, &open, 0) != 1)
 		return "a page that is not in the program's tables is said to be";
 #endif
@@ -198,7 +200,7 @@ static const char *wrong_outside(void)
 #endif
 #ifndef CONFIG_HOSTED_ARM64
 	hosted_direct_out(words);
-	if (memchr_inv(words, 0, sizeof(words)))
+	if (hosted_direct_waits(words) || memchr_inv(words, 0, sizeof(words)))
 		return "code that is outside leaves once more";
 #endif
 	if (hosted_direct_forget(TOLD))

@@ -65,6 +65,7 @@ SYM_FUNC_START(hosted_take_over)
 	pushq	%r14
 	pushq	%r15
 	movq	%rsp, HOSTED_DOOR_BACK(%rsi)
+.Lgoes_on:
 	movq	HOSTED_PT_R15(%rdi), %r15
 	movq	HOSTED_PT_R14(%rdi), %r14
 	movq	HOSTED_PT_R13(%rdi), %r13
@@ -89,3 +90,30 @@ SYM_FUNC_START(hosted_take_over)
 	popfq
 	ret
 SYM_FUNC_END(hosted_take_over)
+
+/*
+ * void hosted_take_over_idle(struct pt_regs *record, struct hosted_door *door, unsigned long irqs_on,
+ *			      struct task_struct *task)
+ *
+ * As hosted_take_over(), with a record that is on the stack of the processor's idle task, while `task` sleeps,
+ * whose stack this is called on. Once this is off that one, and not before, hosted_carried_over() says so of
+ * the task. It returns in the task, as its hosted_inside() is over.
+ */
+SYM_FUNC_START(hosted_take_over_idle)
+	pushq	%rbp
+	pushq	%rbx
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	movq	%rsp, HOSTED_DOOR_BACK(%rsi)
+	/* The record is at a multiple of 16. */
+	movq	%rdi, %rsp
+	movq	%rdi, %rbx
+	movq	%rdx, %r12
+	movq	%rcx, %rdi
+	call	hosted_carried_over
+	movq	%rbx, %rdi
+	movq	%r12, %rdx
+	jmp	.Lgoes_on
+SYM_FUNC_END(hosted_take_over_idle)

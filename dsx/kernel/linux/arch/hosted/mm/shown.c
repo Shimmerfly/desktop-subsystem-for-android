@@ -34,6 +34,7 @@
 #include <linux/slab.h>
 #include <linux/smp.h>
 
+#include <asm/carries.h>
 #include <asm/direct.h>
 #include <asm/door.h>
 #include <asm/host.h>
@@ -151,7 +152,7 @@ void hosted_shown_clear(unsigned long address)
 static bool may_remember(int cpu, void *unused)
 {
 	/* After the entry was cleared: a thread that begins later reads the tables later. */
-	return cpu_curr_snapshot(cpu)->mm;
+	return cpu_curr_snapshot(cpu)->mm || hosted_carrier(cpu);
 }
 
 static void nothing(void *unused)
@@ -163,7 +164,7 @@ void hosted_shown_visit(void)
 #ifdef CONFIG_HOSTED_ARM64
 	long *forgot = &current->mm->context.forgot;
 #else
-	long *forgot = &current->thread.door.forgot;
+	long *forgot = &hosted_door_here()->forgot;
 #endif
 	long flush;
 

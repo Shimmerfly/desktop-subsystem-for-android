@@ -207,6 +207,11 @@ struct thread_struct {
 	bool wanted;
 	/* The lock of tasks that the task waits for, with what kind it is in its lowest bits, or 0. */
 	unsigned long sleeps_for;
+	/*
+	 * Whether the task's thread carries a processor, HOSTED_CARRIED or one of those beside it, and which one
+	 * (kernel/carries.c).
+	 */
+	u32 carried, carried_on;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
 	/*

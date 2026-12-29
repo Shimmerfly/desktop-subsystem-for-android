@@ -113,6 +113,9 @@ pub trait Spaces: Sync {
     /// sleeps on the event of this process whose handle is `rings[n]`, which is good for as long as the
     /// kernel runs: the guest's processes started from here on are to set it when that code halts with n
     /// (`dsx_syscall::Exit::Rings`). `false` where they do not.
+    ///
+    /// Where programs' threads may carry processors as many handles follow, on which the threads sleep that do, and
+    /// one more, for a time that is asked for before the one that the kernel's process sleeps until.
     fn kernel_rings(&self, _rings: &[usize]) -> bool {
         false
     }

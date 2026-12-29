@@ -4314,6 +4314,23 @@ pub(crate) fn locks() -> Option<&'static Seats> {
     time().map(Shared::locks)
 }
 
+/// The variable of the kernel's process that has no program's thread carry a processor, with `off`, for whoever
+/// measures what that brings.
+pub const IDLE_CARRIED: &str = "DSX_IDLE_CARRIED";
+
+/// Whether a program's thread that sleeps in its compartment may sleep in its processor's place: where the
+/// kernel's code there goes on by itself behind the way out, and a thread sleeps on two events at once.
+fn idle_carried() -> bool {
+    cfg!(all(windows, target_arch = "x86_64"))
+        && std::env::var_os(IDLE_CARRIED).is_none_or(|said| said != "off")
+}
+
+/// What the kernel's `processor` sleeps on, for its thread to wait on beside the word of a program's thread that
+/// may carry it (`dsx_syscall::Channel::reply_and_next_beside`). `None` where no thread does.
+pub fn ring_of(processor: usize) -> Option<usize> {
+    time().and_then(|time| time.ring_of(processor))
+}
+
 /// Ends the host process `process`, whose thread holds a lock of the kernel's and does not come out of
 /// the kernel's code, though the host was asked to run it for twice [`crate::time::LONG`].
 pub(crate) fn end_holder(process: u32) {
@@ -5025,7 +5042,7 @@ fn run_from(
             }
             false => None,
         };
-        Time::new(pending, asks)
+        Time::carried(pending, asks, idle_carried())
     });
     let started = started.and_then(|time| {
         Watch::new(
@@ -5114,6 +5131,7 @@ fn run_from(
         empties_for_all: Pool::EMPTIES_FOR_ALL.into(),
         kernel_undefined: cfg!(windows).into(),
         memory_waits: cfg!(windows).into(),
+        carries: time.shared().carries().into(),
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(

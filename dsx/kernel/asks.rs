@@ -35,6 +35,9 @@ pub(crate) const TICK: usize = 1;
 /// In a processor's word: it wants no interrupt. 0 says that it asked for nothing since the last look.
 pub(crate) const NONE: u64 = 1;
 
+/// In a processor's word of sleep: not its own thread sleeps, but one that carries it.
+pub(crate) const CARRIED: u64 = 2;
+
 /// What a processor asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ask {
@@ -87,6 +90,13 @@ impl Asks {
     /// after it wrote an interrupt for the processor ([`crate::time::Shared::rings`]).
     pub(crate) fn sleeper(&self, processor: usize, sleeps: bool) {
         self.words[FIRST + 2 * self.processors + processor].store(sleeps.into(), Ordering::SeqCst);
+    }
+
+    /// Whether a program's thread sleeps in the place of `processor`, which the kernel's code in its compartment
+    /// says itself (`HOSTED_SLEEPS_CARRIED` and what is above it, in `asm/carries.h`).
+    pub(crate) fn is_carried(&self, processor: usize) -> bool {
+        let sleeps = &self.words[FIRST + 2 * self.processors + processor];
+        sleeps.load(Ordering::SeqCst) >= CARRIED
     }
 
     /// When the tick after the last time that `processor` asked for is, by the counter, and how long that
