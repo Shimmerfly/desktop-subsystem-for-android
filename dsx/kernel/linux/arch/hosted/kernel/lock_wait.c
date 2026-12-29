@@ -215,9 +215,37 @@ void notrace hosted_relaxed(void)
 }
 EXPORT_SYMBOL(hosted_relaxed);
 
+/* The processor that this one waits for awake, how often it looked, and the pauses it had made by then. */
+struct looks {
+	int cpu;
+	unsigned int count;
+	unsigned long relaxes;
+};
+
+static DEFINE_PER_CPU(struct looks, hosted_looks);
+
+/*
+ * Whether this processor has waited long enough for `cpu`. The scheduler asks this too, of processors that it
+ * looks for work for, and makes no pause between: each of those is a first look. An interrupt that asks
+ * meanwhile has the count begin again, which only makes the wait longer.
+ */
+bool hosted_looked_long(int cpu)
+{
+	unsigned long relaxes = hosted_stack_end()[-HOSTED_STACK_RELAXES];
+	struct looks *mine = raw_cpu_ptr(&hosted_looks);
+
+	if (mine->cpu != cpu || relaxes != mine->relaxes + 1)
+		mine->count = 0;
+	mine->cpu = cpu;
+	mine->relaxes = relaxes;
+	return ++mine->count >= HOSTED_OWNER_LOOKS;
+}
+EXPORT_SYMBOL(hosted_looked_long);
+
 /*
  * Locks of tasks: a mutex, a semaphore. Who waits for one is switched away from, and its processor runs
- * something else, so nobody sleeps on the host for the holder. But the holder may have it in the kernel's
+ * something else, so nobody sleeps on the host for the holder. Before that it waits awake for as long as the
+ * holder seems to run (hosted_looked_long()). But the holder may have it in the kernel's
  * code in its compartment, where it runs as the host has its process run.
  *
  * Such a holder took the lock in the call it is in: a task that sleeps leaves its compartment, and does the

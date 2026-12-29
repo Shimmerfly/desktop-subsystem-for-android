@@ -183,6 +183,8 @@ config HOSTED_LOCK_WAIT
 	bool "Sleep on the host while a lock is another processor's" if !HOSTED_INSIDE
 	depends on SMP
 	default y if HOSTED_INSIDE
+	# Who wants a mutex or a semaphore waits awake for a moment while its holder runs, before it sleeps.
+	select ARCH_SUPPORTS_ATOMIC_RMW
 	select TRACEPOINTS
 	help
 	  For a kernel whose code runs in the processes of its programs, where the host may keep the
