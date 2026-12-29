@@ -1,0 +1,88 @@
+Subject: DsaOnCallServices: say again that the device rests when a process has ended
+
+servicemanager ends the services that run only while they are used when the device rests, unless
+somebody holds one. The screen goes off with the last window, and the app of that window is ended
+half a minute later, so what it held (cameraserver, mediaserver, the codecs) ran on until the
+device rested the next time, which may be an hour away. The activity manager now tells
+DsaOnCallServices when the kernel says that a process is gone, and while the device rests
+servicemanager hears of it. No timer is involved.
+
+Applies to frameworks/base of Android 17, after 0043.
+---
+--- a/services/core/java/com/android/server/DsaOnCallServices.java
++++ b/services/core/java/com/android/server/DsaOnCallServices.java
+@@ -16,6 +16,7 @@
+ 
+ package com.android.server;
+ 
++import android.os.Handler;
+ import android.os.IBinder;
+ import android.os.Parcel;
+ import android.os.RemoteException;
+@@ -50,6 +51,13 @@ public final class DsaOnCallServices {
+ 
+     private static final List<BooleanSupplier> sHolders = new ArrayList<>();
+ 
++    // Whether the device rests, as servicemanager was last told.
++    private static volatile boolean sResting;
++
++    private static final Runnable sTellAgain = () -> {
++        if (sResting) tell(DEVICE_RESTS);
++    };
++
+     private DsaOnCallServices() {}
+ 
+     /**
+@@ -65,6 +73,7 @@ public final class DsaOnCallServices {
+ 
+     /** The device rests: the screen has gone off, or a wake in Doze has ended. */
+     public static void deviceRests() {
++        sResting = true;
+         BackgroundThread.getHandler().post(() -> {
+             final List<BooleanSupplier> holders;
+             synchronized (sHolders) {
+@@ -83,9 +92,22 @@ public final class DsaOnCallServices {
+ 
+     /** The screen has gone on. */
+     public static void screenOn() {
++        sResting = false;
+         BackgroundThread.getHandler().post(() -> tell(SCREEN_ON));
+     }
+ 
++    /**
++     * An app's process has ended. The last window closes as the screen goes off, and its app is
++     * ended a while after that, so what it held can end only now. Several that end together are
++     * told once.
++     */
++    public static void processDied() {
++        if (!sResting) return;
++        final Handler handler = BackgroundThread.getHandler();
++        handler.removeCallbacks(sTellAgain);
++        handler.post(sTellAgain);
++    }
++
+     /**
+      * Waits until the kernel no longer counts this process among those that hold what it has let
+      * go of. It does until the proxy is collected and the reference queue's daemon has freed its
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -499,6 +499,7 @@ import com.android.server.AlarmManagerInternal;
+ import com.android.server.BootReceiver;
+ import com.android.server.DeviceIdleInternal;
+ import com.android.server.DisplayThread;
++import com.android.server.DsaOnCallServices;
+ import com.android.server.IoThread;
+ import com.android.server.LocalManagerRegistry;
+ import com.android.server.LocalServices;
+@@ -4073,6 +4074,11 @@ public class ActivityManagerService extends IActivityManager.Stub
+     @GuardedBy("this")
+     final void appDiedLocked(ProcessRecord app, int pid, IApplicationThread thread,
+             boolean fromBinderDied, String reason) {
++        if (fromBinderDied) {
++            // DSA: the kernel has let go of what it held.
++            DsaOnCallServices.processDied();
++        }
++
+         // First check if this ProcessRecord is actually active for the pid.
+         final ProcessRecord curProc;
+         synchronized (mPidsSelfLocked) {
