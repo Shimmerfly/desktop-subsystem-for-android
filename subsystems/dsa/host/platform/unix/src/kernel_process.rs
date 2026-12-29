@@ -485,17 +485,17 @@ impl KernelLauncher {
     }
 
     fn run(&mut self, secret: &BootSecret) -> Result<Running, String> {
-        let boot = (self.boot)()?;
+        let (boot, disk_key) =
+            dsa_host_core::kernel_launch::boot_and_key(&mut self.boot, self.data_disk_key.as_mut());
+        let boot = boot?;
         // Android's data is never on the host's disk unencrypted: no key, no start.
         let data_disk_key = match dsa_host_core::data_disk::names_data_disk(&boot.cmdline) {
             true => Some(
-                match &mut self.data_disk_key {
-                    Some(key) => key(),
-                    None => Err("this host keeps no such key".to_owned()),
-                }
-                .map_err(|why| {
-                    format!("the key of the disk Android's data is on cannot be had: {why}")
-                })?,
+                disk_key
+                    .unwrap_or_else(|| Err("this host keeps no such key".to_owned()))
+                    .map_err(|why| {
+                        format!("the key of the disk Android's data is on cannot be had: {why}")
+                    })?,
             ),
             false => None,
         };

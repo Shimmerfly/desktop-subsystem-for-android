@@ -343,13 +343,6 @@ impl LetIn {
     }
 }
 
-/// What the thread `of` a start came to. One that ended in a panic stops the start, as an error
-/// of its work does.
-fn joined<T>(of: thread::ScopedJoinHandle<'_, Result<T, String>>) -> Result<T, String> {
-    of.join()
-        .unwrap_or_else(|_| Err("a part of the start ended before it was done".to_owned()))
-}
-
 /// One boot's first files, in a folder of their own: they hold the boot's secret, and the
 /// container is let into the whole folder.
 struct BootFolder {
@@ -622,13 +615,10 @@ impl KernelLauncher {
     }
 
     fn run(&mut self, secret: &BootSecret) -> Result<Running, String> {
-        // The computer's hardware takes its time to open the key, and nothing of what the start
-        // boots tells it anything, so both are asked at once.
-        let (config, disk_key) = (&mut self.config, self.data_disk_key.as_mut());
-        let (boot, disk_key) = thread::scope(|scope| {
-            let disk_key = disk_key.map(|key| scope.spawn(key));
-            (config(), disk_key.map(joined))
-        });
+        let (boot, disk_key) = dsa_host_core::kernel_launch::boot_and_key(
+            &mut self.config,
+            self.data_disk_key.as_mut(),
+        );
         let KernelBoot {
             guest: vm,
             folders,
@@ -678,7 +668,7 @@ impl KernelLauncher {
             let more = checked + &bootconfig(&vm) + &record.bootconfig();
             let files =
                 write_boot_initrd(&initrd, properties.as_deref(), secret, &more, &first_files);
-            (files, joined(let_in))
+            (files, dsa_host_core::kernel_launch::joined(let_in))
         });
         // What was written goes with `boot` when the container could not be let in, and the
         // container is closed out again when nothing was written.
