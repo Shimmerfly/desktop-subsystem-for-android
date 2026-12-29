@@ -3800,7 +3800,14 @@ impl<H: Host> Guests<H> {
         if to % PAGE != 0 || from % PAGE != 0 || to >= memory.len() || from >= memory.len() {
             return false;
         }
-        if owners.of(to) != Owner::Kernel || !owners.ready(to) {
+        // A new page has nothing in the kernel's memory, and the kernel has no memory put there for the
+        // copy: it is the process that makes it, or nobody.
+        let new = owners.of(to) == Owner::New;
+        let theirs = matches!(owners.of(from), Owner::Space { space: whose, .. } if whose == space);
+        if new && !(theirs && (H::OWN_COPIES || H::OWN_UNPLACED)) {
+            return false;
+        }
+        if !new && owners.of(to) != Owner::Kernel || !owners.ready(to) {
             return false;
         }
         let Some(its) = self.space(space) else {
@@ -3809,7 +3816,9 @@ impl<H: Host> Guests<H> {
         {
             let mut its = locked(&its);
             if its.guest.is_none() {
-                its.copied.insert(to);
+                if !new {
+                    its.copied.insert(to);
+                }
                 return false;
             }
         }

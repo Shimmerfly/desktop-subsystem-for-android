@@ -1206,7 +1206,8 @@ void __wrap_folio_add_new_anon_rmap(struct folio *folio, struct vm_area_struct *
  * keeps with it, page after page. Upstream copies each into the new page here, and only then says
  * that the page is a process's (__wrap_folio_add_new_anon_rmap()), so the bytes came out of the
  * process's memory and went back there, and the kernel's page had to be made and given back for
- * them. The host copies such a page from the one to the other while the task is in here.
+ * them. The host copies such a page from the one to the other while the task is in here, and the
+ * kernel has no memory put behind the new one (hosted_page_to_fill()).
  */
 ssize_t __real_mfill_atomic_copy(struct userfaultfd_ctx *ctx, unsigned long dst_start,
 				 unsigned long src_start, unsigned long len, uffd_flags_t flags);
@@ -1260,6 +1261,11 @@ bool hosted_page_fills(const void *to, unsigned long count)
 	/* An interrupt that reads the process's memory meanwhile reads it for itself. */
 	return current->thread.fills_pages && in_task() && count == PAGE_SIZE && PAGE_ALIGNED(to) &&
 	       virt_addr_valid(to) && !folio_test_large(virt_to_folio(to));
+}
+
+void hosted_page_to_fill(void *page)
+{
+	clear_for_one(page);
 }
 
 bool hosted_page_filled(void *to, const void *from)
