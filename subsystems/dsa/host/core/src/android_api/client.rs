@@ -16,8 +16,9 @@ use crate::settings::Settings;
 use crate::widevine::{WidevinePackage, WidevineStatus};
 
 use super::wire::{
-    gapps_progress_from_wire, package_to_wire, settings_from_wire, widevine_from_wire,
-    widevine_package_to_wire, ArmTranslationStatus, GappsStatus, SettingsReport,
+    gapps_progress_from_wire, kind_to_wire, package_to_wire, settings_from_wire,
+    widevine_from_wire, widevine_package_to_wire, ArmTranslationStatus, GappsStatus,
+    SettingsReport,
 };
 
 /// How long a client waits for the service to say how an install ended: one install waits for
@@ -56,7 +57,8 @@ pub trait AndroidClient {
         content: &mut dyn Read,
     ) -> Result<ArmTranslationStatus, ClientError>;
 
-    /// Where Google Play stands for the caller.
+    /// Where Google Play, or microG in its place, stands for the caller; [`GappsStatus::of`] says
+    /// it of one of them.
     fn gapps(&mut self) -> Result<GappsStatus, ClientError>;
 
     /// Where Widevine stands for the caller.
@@ -74,18 +76,36 @@ pub trait AndroidClient {
         content: &mut dyn Read,
     ) -> Result<WidevineStatus, ClientError>;
 
-    /// Removes the caller's Google apps; Android goes without them from its next start.
-    fn remove_gapps(&mut self) -> Result<GappsStatus, ClientError>;
+    /// Removes the caller's Google Play or microG (`kind`); Android goes without it from its next
+    /// start. A caller who has the other one keeps it.
+    fn remove_gapps_kind(&mut self, kind: gapps::Kind) -> Result<GappsStatus, ClientError>;
 
-    /// Installs Google Play for the caller: the service downloads the build for the caller's
-    /// Android and puts its image on the caller's add-on disk, which Android uses from its next
-    /// start. `progress`
-    /// hears what the service is doing on the way. The connection ends with the install, so
-    /// the client is used up.
+    /// [`remove_gapps_kind`](Self::remove_gapps_kind) for Google Play.
+    fn remove_gapps(&mut self) -> Result<GappsStatus, ClientError> {
+        self.remove_gapps_kind(gapps::Kind::GooglePlay)
+    }
+
+    /// Installs Google Play or microG (`kind`) for the caller: the service downloads the build for
+    /// the caller's Android and puts its image on the caller's add-on disk, which Android uses from
+    /// its next start. A newer microG over the one the running Android has in its system needs no
+    /// restart. `progress` hears what the service is doing on the way. The connection ends with the
+    /// install, so the client is used up.
+    fn install_gapps_kind(
+        self,
+        kind: gapps::Kind,
+        progress: &mut dyn FnMut(gapps::Progress),
+    ) -> Result<GappsStatus, ClientError>;
+
+    /// [`install_gapps_kind`](Self::install_gapps_kind) for Google Play.
     fn install_gapps(
         self,
         progress: &mut dyn FnMut(gapps::Progress),
-    ) -> Result<GappsStatus, ClientError>;
+    ) -> Result<GappsStatus, ClientError>
+    where
+        Self: Sized,
+    {
+        self.install_gapps_kind(gapps::Kind::GooglePlay, progress)
+    }
 
     /// Installs the app `package` of the caller's Android again with its native code for
     /// arm64-v8a (`on`) or x86_64, keeping its data unless `erase_data`, and says how it went.
@@ -332,8 +352,10 @@ impl AndroidClient for HostApiClient {
         }
     }
 
-    fn remove_gapps(&mut self) -> Result<GappsStatus, ClientError> {
-        let body = request::Body::RemoveGapps(types::RemoveGapps {});
+    fn remove_gapps_kind(&mut self, kind: gapps::Kind) -> Result<GappsStatus, ClientError> {
+        let body = request::Body::RemoveGapps(types::RemoveGapps {
+            kind: kind_to_wire(kind) as i32,
+        });
         match self.exchange(body, INSTALL_ANSWER_WAIT)? {
             response::Body::Gapps(status) => Ok(GappsStatus::from_wire(status)),
             _ => Err(ClientError::Malformed(
@@ -342,11 +364,14 @@ impl AndroidClient for HostApiClient {
         }
     }
 
-    fn install_gapps(
+    fn install_gapps_kind(
         mut self,
+        kind: gapps::Kind,
         progress: &mut dyn FnMut(gapps::Progress),
     ) -> Result<GappsStatus, ClientError> {
-        let id = self.send_request(request::Body::InstallGapps(types::InstallGapps {}))?;
+        let id = self.send_request(request::Body::InstallGapps(types::InstallGapps {
+            kind: kind_to_wire(kind) as i32,
+        }))?;
         loop {
             match self.answer(id, INSTALL_ANSWER_WAIT)? {
                 response::Body::GappsProgress(news) => {

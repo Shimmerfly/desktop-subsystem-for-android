@@ -237,6 +237,7 @@ fn download_to(
         // No image is made from it yet.
         image_format: 0,
         services: None,
+        permissions: String::new(),
     })
 }
 

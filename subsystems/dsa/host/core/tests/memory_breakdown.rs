@@ -258,6 +258,37 @@ fn nfr1_the_processes_of_an_app_are_one_row_with_its_name() {
 }
 
 #[test]
+fn fr43_microg_is_not_called_google_play_services() {
+    let guests = || {
+        vec![
+            guest(1, 10_110, 200, "com.google.android.gms"),
+            guest(2, 10_110, 200, "com.google.android.gms:persistent"),
+        ]
+    };
+    let google = of(guests());
+    assert_eq!(rows(&google, MemoryPart::Apps)[0].about, "google_play");
+    let measured = Measured {
+        processes: guests()
+            .iter()
+            .map(|guest| process(HostRole::GuestProcess, guest.pid, 10))
+            .collect(),
+        kernel: Some(kernel(guests())),
+        shared: None,
+    };
+    let named = [AppName {
+        package: "com.google.android.gms".into(),
+        label: "microG Settings".into(),
+    }];
+    let microg = breakdown(&measured, &named);
+    let row = &rows(&microg, MemoryPart::Apps)[0];
+    assert_eq!(
+        (row.about.as_str(), row.name.as_str()),
+        ("", "microG Settings")
+    );
+    assert_eq!(row.pids, [1, 2]);
+}
+
+#[test]
 fn nfr1_a_process_nobody_described_shows_its_name_in_android() {
     let memory = of(vec![
         guest(1, 0, -1000, "/system/bin/odd-daemon"),
