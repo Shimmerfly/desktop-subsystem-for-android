@@ -224,5 +224,8 @@ if [[ "$target" == wasm64-* ]]; then
     exit 0
 fi
 
+# Whether what guards the kernel's branches is what this revision asks for, and is in what was built.
+"$here/tests/defences.sh" source "$src"
 make -s ${DSX_KERNEL_KEEP_GOING:+-k} "${flags[@]}" vmlinux
+"$here/tests/defences.sh" built "$out/vmlinux" "$out/.config" "${target%%-*}" "$suffix"
 echo "built: $out/vmlinux" >&2

@@ -8,6 +8,11 @@ memory management, SELinux) is the kernel's own code, unchanged.
 The kernel's source is not kept here. `build.sh` fetches the revision that `revision` names
 into `.scratch/kernel-core/` and copies `arch/hosted/` into it.
 
+Before a newer revision is taken, `tests/defences.sh source` says whether the kernel chooses other guards
+for its branches than before on some processor. `build.sh` asks it too and stops then: read what changed,
+follow it here and in `dsx/syscall/`, and write `tests/defences.sums` anew. After the build it looks in the
+machine code whether the guards are there (`tests/defences.sh built`).
+
 ## Status
 
 The kernel starts: `build.sh vmlinux` makes an ELF of the real kernel with this architecture,
