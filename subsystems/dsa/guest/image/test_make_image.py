@@ -12811,11 +12811,11 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
         script = (self.HERE / "dsa-cacerts.rc").read_text()
         # init goes on while the certificates are copied, and waits for the copy, which ends in
         # "stopped" whatever came of it, before either bind, so the binds find whole folders.
-        early = self._block(script, "on post-fs-data\n")
         late = self._block(script, "on dsa-before-zygote\n")
-        self.assertEqual(early + late, [line.strip() for line in make_image.CACERTS_SCRIPT])
-        self.assertEqual(early[-1], "start dsa_cacerts_setup")
+        self.assertEqual(late, [line.strip() for line in make_image.CACERTS_SCRIPT])
         self.assertNotIn("exec_start", script)
+        # A post-fs-data of its own would run after all of init.rc's.
+        self.assertNotIn("\non post-fs-data", script)
         self.assertEqual(late[1], "wait_for_prop init.svc.dsa_cacerts_setup stopped")
         self.assertTrue(all(line.startswith("mount none ") for line in late[2:]), late)
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
@@ -12842,11 +12842,47 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
             files = {name: archive.read(name) for name in archive.namelist()}
         for android, late_init in self.LATE_INIT_BY_ANDROID.items():
             with self.subTest(android=android):
+                late_init += "\non post-fs-data\n    wait_for_prop apexd.status activated\n    perform_apex_config\n"
+                late_init = make_image.with_cacerts_early(late_init)
                 files[make_image.INIT_RC] = make_image.with_zygote_first(late_init, True).encode()
                 self.assertEqual(make_image.cacerts_problems(list(files), files.__getitem__), [])
                 files[make_image.INIT_RC] = late_init.encode()
                 self.assertTrue(any("in that order" in p for p in
                                     make_image.cacerts_problems(list(files), files.__getitem__)))
+
+    def test_nfr4_the_certificates_are_copied_as_soon_as_the_apexes_are_there(self):
+        for android, rc in {"17": ArmTranslationImageTests.WAITED_17, "16": ArmTranslationImageTests.WAITED_16}.items():
+            with self.subTest(android=android):
+                beside = make_image.with_work_beside(rc)
+                made = make_image.with_cacerts_early(beside)
+                before = dict(make_image.rc_sections(beside))["on post-fs-data"]
+                after = dict(make_image.rc_sections(made))["on post-fs-data"]
+                at = after.index("perform_apex_config") + 1
+                self.assertEqual(after[at:at + 3], make_image.CACERTS_START)
+                # Nothing else changes, and a second pass changes nothing.
+                self.assertEqual(after[:at] + after[at + 3:], before)
+                self.assertEqual(make_image.with_cacerts_early(made), made)
+                # Before the two longest pieces of work that the zygote waits for as well.
+                self.assertLess(at, after.index("start odsign"))
+                self.assertLess(at, after.index("init_user0"))
+
+                def problems(text):
+                    files = {make_image.INIT_RC: text.encode(),
+                             make_image.CACERTS_RC: (self.HERE / "dsa-cacerts.rc").read_bytes()}
+                    found = make_image.cacerts_problems(list(files), files.__getitem__)
+                    return [p for p in found if "copy of Android's certificates" in p or "for ever" in p
+                            or "before the APEX" in p]
+
+                self.assertEqual(problems(made), [])
+                self.assertIn("does not start the copy", problems(beside)[0])
+                self.assertIn("for ever", problems(beside)[1])
+                start = "".join(f"    {command}\n" for command in make_image.CACERTS_START)
+                early = made.replace(start, "").replace("    perform_apex_config\n", start + "    perform_apex_config\n")
+                self.assertIn("before the APEX", problems(early)[0])
+        # Only post-fs-data has the APEXes in place for good.
+        other = "on early-init\n    perform_apex_config\n\non post-fs-data\n    exec_start apexd\n"
+        self.assertEqual(make_image.with_cacerts_early(other), other)
+        self.assertIn("does not start the copy", problems(other)[0])
 
     def test_nfr5_a_service_init_cannot_start_holds_no_boot(self):
         # init says "running" and "stopped" of a service it started and nothing of one it could
@@ -12855,6 +12891,9 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
         waits = 0
         for script in sorted(folder.glob("*.rc")):
             sections = make_image.rc_sections(script.read_text())
+            if script.name == "dsa-cacerts.rc":
+                # init.rc starts this one, and says "stopped" before it.
+                sections.insert(0, ("on post-fs-data", make_image.CACERTS_START))
             waits += sum(c.startswith("wait_for_prop init.svc.dsa_") for _, commands in sections for c in commands)
             self.assertEqual(make_image.endless_waits(script.name, sections), [])
         self.assertEqual(waits, 6)

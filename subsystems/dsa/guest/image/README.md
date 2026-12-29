@@ -527,10 +527,10 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The root certificates a user or administrator added to the host (an internet filter's or a
   company proxy's) become system certificates, beside Android's own. Android reads its system
   certificates from `/apex/com.android.conscrypt/cacerts` and `/system/etc/security/cacerts`,
-  which are read only. `dsa-cacerts.rc` makes the tmpfs folder `/dev/dsa_cacerts` at
-  post-fs-data and has `dsa-channeld --cacerts-setup` copy both folders into it while init goes
-  on. At dsa-before-zygote, right before the zygote starts, it waits for the copy to be done and binds
-  each over the original, so every app's mount namespace has them.
+  which are read only. `make-image.py` has `init.rc` make the tmpfs folder `/dev/dsa_cacerts` at
+  post-fs-data, as soon as the APEXes are in place, and start `dsa-channeld --cacerts-setup`, which
+  copies both folders into it while init goes on. At dsa-before-zygote, right before the zygote
+  starts, `dsa-cacerts.rc` has init wait for the copy to be done and binds each over the original, so every app's mount namespace has them.
   The daemon then writes each root the host sends there, named as Android names its own
   (`<subject hash>.<n>`), and takes away those the host no longer names, or all of them when
   the user turns the setting off. It lists what it added in `/dev/dsa_cacerts/host-added`, so

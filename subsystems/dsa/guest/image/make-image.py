@@ -6045,6 +6045,23 @@ def with_signing_first(lines, find):
     return lines + ["", f"on {BEFORE_ZYGOTE}"] + [f"    {command}" for command in SIGNING_ENDS]
 
 
+def with_cacerts_early(init_rc):
+    """The system's init.rc with the copy of Android's certificate folders (dsa-cacerts.rc) started as soon as
+    the APEXes are in place, beside the class path, odsign and user 0's storage. An init.rc that starts it
+    already is returned as it is, and so is one without that place, which check-image.py refuses."""
+    if f"    {CACERTS_START[-1]}" in init_rc.splitlines():
+        return init_rc
+    lines = init_rc.splitlines()
+    section = None
+    for at, line in enumerate(lines):
+        if line.startswith(("on ", "service ", "import ")):
+            section = line.strip()
+        elif section == "on post-fs-data" and line.strip() == CACERTS_AFTER:
+            lines[at + 1:at + 1] = [f"    {command}" for command in CACERTS_START]
+            return "\n".join(lines) + "\n"
+    return init_rc
+
+
 def with_boot_told_first(init_rc):
     """The system's init.rc with the daemon told that Android has booted before init does anything
     else for it. init runs a trigger's actions one after another in the order it read them, init.rc's
@@ -6588,11 +6605,16 @@ CACERTS_RC = "SYSTEM/etc/init/dsa-cacerts.rc"
 CACERTS_SERVICE = "service dsa_cacerts_setup /vendor/bin/dsa-channeld --cacerts-setup"
 CACERTS_DIR = "/dev/dsa_cacerts"
 CACERTS_CONTEXT = f"{CACERTS_DIR}(/.*)? u:object_r:dsa_cacerts_file:s0"
+# init.rc starts the copy right after this line of its post-fs-data, where the APEXes, one of which has the
+# certificates, are in place for good. In a script of its own it began only after everything init.rc does for
+# post-fs-data, and in 98 of 102 starts on a PC the zygote waited for it, 0.11 s in the middle.
+CACERTS_AFTER = "perform_apex_config"
+CACERTS_START = [
+    f"mkdir {CACERTS_DIR} 0755 system system",
+    "setprop init.svc.dsa_cacerts_setup stopped",
+    "start dsa_cacerts_setup",
+]
 CACERTS_SCRIPT = [
-    "on post-fs-data",
-    f"    mkdir {CACERTS_DIR} 0755 system system",
-    "    setprop init.svc.dsa_cacerts_setup stopped",
-    "    start dsa_cacerts_setup",
     "on dsa-before-zygote",
     "    wait_for_prop init.svc.dsa_cacerts_setup stopped",
     f"    mount none {CACERTS_DIR}/conscrypt /apex/com.android.conscrypt/cacerts bind",
@@ -8467,9 +8489,19 @@ def cacerts_problems(names, read):
             if line not in script:
                 problems.append(f"{CACERTS_RC} lacks \"{line.strip()}\", so the host's root certificates do not "
                                 "reach Android's system certificates before the zygote starts")
-        problems += endless_waits(CACERTS_RC, rc_sections("\n".join(script)))
         if INIT_RC in names:
-            late = dict(rc_sections(read(INIT_RC).decode(errors="replace"))).get("on late-init", [])
+            sections = rc_sections(read(INIT_RC).decode(errors="replace"))
+            starts = [commands for trigger, commands in sections
+                      if trigger == "on post-fs-data" and CACERTS_START[-1] in commands]
+            begin = starts[0].index(CACERTS_START[0]) if starts and CACERTS_START[0] in starts[0] else 0
+            if len(starts) != 1 or starts[0][begin:begin + len(CACERTS_START)] != CACERTS_START:
+                problems.append(f"{INIT_RC} does not start the copy of Android's certificates in post-fs-data, so "
+                                "there is nothing to bind before the zygote starts")
+            elif CACERTS_AFTER not in starts[0][:begin]:
+                problems.append(f"{INIT_RC} copies Android's certificates before the APEX that has them is in place")
+            problems += endless_waits(CACERTS_RC, [("", commands) for commands in starts]
+                                      + rc_sections("\n".join(script)))
+            late = dict(sections).get("on late-init", [])
             order = [f"trigger {name}" for name in ("post-fs-data", BEFORE_ZYGOTE, "zygote-start")]
             if [command for command in late if command in order] != order:
                 problems.append(f"{INIT_RC} does not run post-fs-data, {BEFORE_ZYGOTE} and zygote-start in that "
@@ -9335,7 +9367,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 data = with_zygote_first(
                     data, waits_for_network_programs((framework or {}).get(ANDROID_RUNTIME)))
                 if channeld_payload is not None:
-                    data = with_boot_told_first(data)
+                    data = with_cacerts_early(with_boot_told_first(data))
                 data = data.encode()
             elif name == FLAGS_RC:
                 data = with_flags_beside(data.decode()).encode()
