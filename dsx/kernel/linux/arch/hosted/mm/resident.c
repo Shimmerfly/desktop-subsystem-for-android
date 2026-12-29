@@ -54,7 +54,9 @@
 #include <asm/own.h>
 #include <asm/records.h>
 #include <asm/report.h>
+#include <asm/processor.h>
 #include <asm/sections.h>
+#include <asm/tlbflush.h>
 
 #include "../fs/places.h"
 #include "../../../mm/slab.h"
@@ -569,6 +571,62 @@ static void say_sites(void)
 #endif
 }
 
+/*
+ * What sleeping threads have of their programs' stacks below their stack pointers, which nobody reads: only of
+ * stacks that Android's C library made, by the name it gives them, and behind the 128 bytes that code may use there.
+ * A thread that left for a call with the call alone has not said where its stack pointer is.
+ */
+static void say_stacks(void)
+{
+	unsigned long threads = 0, unknown = 0, below = 0, all = 0;
+	int number = 1;
+
+	for (;; number++) {
+		struct task_struct *task = NULL;
+		struct vm_area_struct *vma;
+		struct anon_vma_name *name;
+		unsigned long at, sp;
+		struct mm_struct *mm;
+		struct pid *pid;
+
+		rcu_read_lock();
+		pid = find_ge_pid(number, &init_pid_ns);
+		if (pid) {
+			number = pid_nr(pid);
+			task = get_pid_task(pid, PIDTYPE_PID);
+		}
+		rcu_read_unlock();
+		if (!pid)
+			break;
+		if (!task)
+			continue;
+		mm = READ_ONCE(task->on_rq) ? NULL : get_task_mm(task);
+		if (mm) {
+			sp = KSTK_ESP(task);
+			mmap_read_lock(mm);
+			vma = READ_ONCE(task->thread.whole) ? vma_lookup(mm, sp) : NULL;
+			name = vma && !vma->vm_file ? anon_vma_name(vma) : NULL;
+			if (name && strstarts(name->name, "stack_and_tls")) {
+				threads++;
+				for (at = vma->vm_start; at < vma->vm_end; at += PAGE_SIZE) {
+					if (!hosted_page_number(mm, at))
+						continue;
+					all++;
+					below += at + PAGE_SIZE <= sp - 128;
+				}
+			} else {
+				unknown++;
+			}
+			mmap_read_unlock(mm);
+			mmput_async(mm);
+		}
+		put_task_struct(task);
+		cond_resched();
+	}
+	pr_info("resident: stacks of %lu sleeping threads of programs: %lu KiB, %lu KiB of them below the stack pointers; %lu more threads have another stack or did not say where\n",
+		threads, KIB(all), KIB(below), unknown);
+}
+
 /* What there is much of, and what one of it takes: slabs and the per-CPU areas are mostly for these. */
 static void say_counts(void)
 {
@@ -599,6 +657,7 @@ static void say(struct work_struct *work)
 		say_names(it);
 		say_tables();
 		say_counts();
+		say_stacks();
 		say_pieces(it);
 		say_sites();
 	}
