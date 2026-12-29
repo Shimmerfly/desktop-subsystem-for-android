@@ -28,7 +28,7 @@ use crate::Start;
 use crate::{names, proxy};
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::{AddressSpace, Changes, OwnPages, Pool};
-use dsx_syscall::channel::Socket;
+use dsx_syscall::channel::{no_way, Socket};
 use dsx_syscall::door::Door;
 use dsx_syscall::{Channel, Compartment, Exit, Reply, Request, Stops, SyscallTrap};
 use inside::{Inside, Next};
@@ -471,6 +471,31 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 continue;
             }
             Reply::SetFrame(frame) => registers::set_frame(&mut thread, &frame)?,
+            Reply::Begin {
+                stack,
+                door,
+                enter,
+                state,
+                frame,
+            } => {
+                let door = Door {
+                    stack,
+                    state: door,
+                    enter,
+                };
+                let entered = inside.enter(&mut thread, &process.kernel, door, compartment)?;
+                if let Some(why) = no_way::says(entered) {
+                    return Err(format!("a thread has no way into the kernel: {why}").into());
+                }
+                if state != 0 {
+                    let _awake = compartment.awake()?;
+                    let area = channel.state_left(state).ok_or("its state was not left")?;
+                    if !thread.set_extended(&area)? {
+                        return Err("a thread did not take its maker's extended state".into());
+                    }
+                }
+                registers::set_frame(&mut thread, &frame)?;
+            }
             Reply::WantState => {
                 let area = thread.extended()?;
                 // One longer than the channel has room for is not told: the kernel hears 0.

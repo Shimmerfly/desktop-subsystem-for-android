@@ -1353,6 +1353,33 @@ fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
                 request = Request::Frame(registers::frame(thread)?);
                 continue;
             }
+            Reply::Begin {
+                stack,
+                door,
+                enter,
+                state,
+                frame,
+            } => {
+                let door = dsx_syscall::door::Door {
+                    stack,
+                    state: door,
+                    enter,
+                };
+                let entered = inside.enter(thread, &process.kernel, door, compartment)?;
+                if let Some(why) = no_way::says(entered) {
+                    return Err(format!("a thread has no way into the kernel: {why}").into());
+                }
+                let at = door.state - process.kernel[0];
+                place.door.store(at, Ordering::Release);
+                if state != 0 {
+                    let _awake = compartment.awake()?;
+                    let area = channel.state_left(state).ok_or("its state was not left")?;
+                    if !thread.set_extended(&area)? {
+                        return Err("a thread did not take its maker's extended state".into());
+                    }
+                }
+                registers::set_frame(thread, &frame)?;
+            }
             Reply::SetFrame(frame) => {
                 if !inside.goes_back(process, thread, &frame) {
                     registers::set_frame(thread, &frame)?;

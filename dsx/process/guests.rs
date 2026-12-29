@@ -69,6 +69,7 @@ use dsx_memory::slots::Places;
 use dsx_memory::{Access, Change, Changes, Opens, Pool, PAGE, VIEW};
 use dsx_syscall::channel::{no_way, Socket, Stayed, STATE};
 use dsx_syscall::{Channel, Frame, Reply, Request};
+use std::cell::RefCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -1218,6 +1219,20 @@ struct Thread<P> {
     end: Option<Box<dyn Send + Sync>>,
     /// Where the kernel's `struct hosted_door` of the thread is, from then on.
     door: u64,
+    /// The host's number of the thread, once a program that it ran had a way into the kernel's code: the
+    /// next one has it for certain.
+    had_way: Option<u32>,
+    /// What the thread is told only with its first registers ([`Reply::Begin`]).
+    first: RefCell<Option<FirstTold>>,
+}
+
+/// What a thread is owed that begins to run a program on a thread of the host's that ran another
+/// ([`Thread::had_way`]): each would cost two threads woken by itself.
+struct FirstTold {
+    /// [`Reply::Enter`].
+    door: spaces::Entrance,
+    /// The extended state that it begins with. Empty for one that begins with none.
+    state: Vec<u8>,
 }
 
 /// What a thread does before its code runs on, and says once it did.
@@ -1373,6 +1388,47 @@ impl<P: Process> Thread<P> {
     /// when the thread is gone. One that says something else runs what is no host process of a
     /// guest any more, which ends it.
     fn ask<T>(&self, reply: Reply, take: impl FnOnce(&Request) -> Option<T>) -> Option<T> {
+        self.first_apart()?;
+        self.ask_now(reply, take)
+    }
+
+    /// Tells the thread now what it was to be told with its first registers, if there is any:
+    /// something else is asked of it before. `None` when it is gone, or ended for what it said.
+    fn first_apart(&self) -> Option<()> {
+        let Some(FirstTold { door, state }) = self.first.take() else {
+            return Some(());
+        };
+        let spaces::Entrance { stack, door, enter } = door;
+        let entered = self.ask_now(Reply::Enter { stack, door, enter }, done)?;
+        if let Some(why) = no_way::says(entered) {
+            (self.guest).end(&format!(
+                "a thread has no way into the kernel any more: {why}"
+            ));
+            return None;
+        }
+        if state.is_empty() {
+            return Some(());
+        }
+        self.sets_state(&state).then_some(()).or_else(|| {
+            (self.guest).end("a thread did not take its maker's extended state");
+            None
+        })
+    }
+
+    /// [`Reply::SetState`] with `state`: whether the thread took it.
+    fn sets_state(&self, state: &[u8]) -> bool {
+        let len = state.len() as u64;
+        let taken = self.channel.leave_state(state).then(|| {
+            self.ask_now(Reply::SetState { len }, |it| match it {
+                Request::ExtendedSet { taken } => Some(*taken),
+                _ => None,
+            })
+        });
+        taken.flatten() == Some(true)
+    }
+
+    /// As [`Thread::ask`], of a thread that is owed nothing before.
+    fn ask_now<T>(&self, reply: Reply, take: impl FnOnce(&Request) -> Option<T>) -> Option<T> {
         let asked = reply.name();
         let waits = noted(self.guest.host_id(), wait_of(&reply));
         let said = self.channel.reply_and_next(reply);
@@ -2440,6 +2496,8 @@ impl<H: Host> Guests<H> {
             known.made.clear();
             known.inside = None;
             known.door = 0;
+            // One that ended before it ran.
+            known.first.take();
             known.renewed = true;
             known.channel.clone()
         };
@@ -3132,9 +3190,28 @@ impl<H: Host> Guests<H> {
             self.running().remove(&processor);
             return left(met.as_ref(), registers, &mut known.owed);
         }
+        // It has registers already, and is told by itself what comes before them.
+        if !matches!(known.owed, Owed::Frame(_)) && known.first_apart().is_none() {
+            known.guest.sets_off();
+            self.running().remove(&processor);
+            return Left::Gone;
+        }
         let owed = std::mem::replace(&mut known.owed, Owed::Nothing);
         let reply = match owed {
-            Owed::Frame(frame) => Reply::SetFrame(*frame),
+            Owed::Frame(frame) => match known.first.take() {
+                None => Reply::SetFrame(*frame),
+                Some(FirstTold { door, state }) => {
+                    // It was looked at as it came: there is room.
+                    known.channel.leave_state(&state);
+                    Reply::Begin {
+                        stack: door.stack,
+                        door: door.door,
+                        enter: door.enter,
+                        state: state.len() as u64,
+                        frame: *frame,
+                    }
+                }
+            },
             Owed::Returned(result) => Reply::Return(result),
             Owed::Nothing | Owed::Result => Reply::Resume,
         };
@@ -5099,6 +5176,18 @@ impl<H: Host> Spaces for Guests<H> {
         let spaces::Entrance { stack, door, enter } = door;
         self.thread(thread).is_some_and(|(_, known)| {
             let mut known = locked(&known);
+            // It is told as it runs. The host hears of the thread's end already, or does so now.
+            if let (Some(number), Owed::Nothing) = (known.had_way, &known.owed) {
+                known.first = RefCell::new(Some(FirstTold {
+                    door: spaces::Entrance { stack, door, enter },
+                    state: Vec::new(),
+                }));
+                (known.inside, known.door) = (Some(number), door);
+                if known.end.is_none() {
+                    known.end = known.guest.on_thread_end(number);
+                }
+                return true;
+            }
             let said = known.ask(Reply::Enter { stack, door, enter }, done);
             if let Some(why) = said.and_then(no_way::says) {
                 // Its calls would go on outside, slower by far, and nobody would hear of it.
@@ -5111,6 +5200,7 @@ impl<H: Host> Spaces for Guests<H> {
                 .and_then(|it| u32::try_from(it).ok());
             known.door = door;
             known.end = (known.inside).and_then(|it| known.guest.on_thread_end(it));
+            known.had_way = known.inside;
             known.inside.is_some()
         })
     }
@@ -6375,6 +6465,8 @@ impl<H: Host> Spaces for Guests<H> {
             inside: None,
             end: None,
             door: 0,
+            had_way: None,
+            first: RefCell::default(),
         };
         if self.host.host_thread_pages() == 0 {
             let asked = std::time::Instant::now();
@@ -6924,13 +7016,14 @@ impl<H: Host> Spaces for Guests<H> {
                 return false;
             }
             let known = locked(&known);
-            let taken = known.channel.leave_state(&area).then(|| {
-                known.ask(Reply::SetState { len }, |it| match it {
-                    Request::ExtendedSet { taken } => Some(*taken),
-                    _ => None,
-                })
-            });
-            return taken.flatten() == Some(true);
+            // It begins with it.
+            if let Some(first) = &mut *known.first.borrow_mut() {
+                if first.state.is_empty() && area.len() <= STATE {
+                    first.state = area;
+                    return true;
+                }
+            }
+            return known.first_apart().is_some() && known.sets_state(&area);
         }
         let taken = self.reaching(thread, at, len, || {
             let (_, known) = self.thread(thread)?;
@@ -7602,6 +7695,8 @@ mod tests {
             renewed: false,
             inside: None,
             door: 0,
+            had_way: None,
+            first: RefCell::default(),
         };
         (guests.aways).keep(5, &known, 70, (Doing::Code, true));
         assert!(guests.runs_beside(&guest, 1) && !guests.runs_beside(&other, 2));
@@ -7650,6 +7745,8 @@ mod tests {
             inside: None,
             end: None,
             door: 0,
+            had_way: None,
+            first: RefCell::default(),
         }));
         guests.held().threads.insert(5, (9, known.clone()));
         assert_eq!(guests.doing(1), "it runs no guest thread");
@@ -8601,6 +8698,8 @@ mod tests {
                 renewed: false,
                 inside: None,
                 door: 0,
+                had_way: None,
+                first: RefCell::default(),
             };
             let known = Arc::new(Mutex::new(known));
             guests.held().threads.insert(thread as u64, (space, known));
@@ -9500,6 +9599,8 @@ mod tests {
                     inside: None,
                     end: None,
                     door: 0,
+                    had_way: None,
+                    first: RefCell::default(),
                     narrow: None,
                     tagged: None,
                     telling: None,
