@@ -2861,6 +2861,9 @@ DSA liefert Widevine weder mit noch gibt es Widevine weiter.</value>
   <data name="AltStore_UserApp" xml:space="preserve">
     <value>Als App installiert, Version {0}. Installieren Sie es erneut, um es zu einem Teil von Android zu machen. Die Daten bleiben erhalten.</value>
   </data>
+  <data name="AltStore_Updated" xml:space="preserve">
+    <value>Zuletzt aktualisiert: {0}</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>Wird heruntergeladen und installiert…</value>
   </data>

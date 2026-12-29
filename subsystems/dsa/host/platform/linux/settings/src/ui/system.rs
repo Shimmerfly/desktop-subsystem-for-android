@@ -1634,7 +1634,14 @@ fn alt_stores(
                     .map(|(_, f)| f);
                 let this = installing.borrow().as_deref() == Some(store.id.as_str());
                 row.set_title_words(&store.name);
-                lock.set_subtitle_words(&view::alt_store_status(store, this, failure));
+                let mut status = view::alt_store_status(store, this, failure);
+                if !this && failure.is_none() {
+                    if let Some(updated) = view::alt_store_updated(store, super::backup::local_time)
+                    {
+                        status = format!("{status}\n{updated}");
+                    }
+                }
+                lock.set_subtitle_words(&status);
                 lock.set(!allowed.get());
                 install.set_visible(store.offers_install());
                 install.set_sensitive(store.can_install(busy));

@@ -1448,6 +1448,9 @@ pub struct AltStore {
     /// microG is an app of the user's, as a DSA from before installed it. Installing it makes it a
     /// part of the system and keeps its data.
     pub user_app: bool,
+    /// When microG was last installed or updated, in milliseconds since 1970; 0 for a store, and
+    /// where that is not known.
+    pub updated_unix_ms: i64,
 }
 
 impl AltStore {
@@ -1469,6 +1472,7 @@ impl AltStore {
                     foundation: store.role == dsa_host_core::alt_stores::Role::Foundation,
                     restart_needed: false,
                     user_app: false,
+                    updated_unix_ms: 0,
                 }
             })
             .collect()
@@ -1499,6 +1503,7 @@ impl AltStore {
                 foundation: text(s, "role") == "foundation",
                 restart_needed: is(s, "restart_needed"),
                 user_app: is(s, "user_app"),
+                updated_unix_ms: signed(s, "updated_unix_ms"),
             })
             .filter(|s| !s.id.is_empty())
             .collect()

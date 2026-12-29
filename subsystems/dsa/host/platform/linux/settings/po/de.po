@@ -1986,6 +1986,9 @@ msgstr "Installiert, Version {0}. Starten Sie Android neu, um dies zu übernehme
 msgid "Removed. Restart Android to apply this."
 msgstr "Entfernt. Starten Sie Android neu, um dies zu übernehmen."
 
+msgid "Last updated: {0}"
+msgstr "Zuletzt aktualisiert: {0}"
+
 msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
 msgstr "Als App installiert, Version {0}. Installieren Sie es erneut, um es zu einem Teil von Android zu machen. Die Daten bleiben erhalten."
 

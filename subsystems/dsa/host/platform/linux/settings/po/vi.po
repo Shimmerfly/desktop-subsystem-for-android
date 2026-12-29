@@ -1986,6 +1986,9 @@ msgstr "Đã cài đặt, phiên bản {0}. Khởi động lại Android để �
 msgid "Removed. Restart Android to apply this."
 msgstr "Đã gỡ. Khởi động lại Android để áp dụng."
 
+msgid "Last updated: {0}"
+msgstr "Cập nhật lần cuối: {0}"
+
 msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
 msgstr "Đã cài đặt dưới dạng ứng dụng, phiên bản {0}. Cài đặt lại để đưa vào Android. Dữ liệu được giữ lại."
 
