@@ -180,7 +180,7 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		 */
 		if (unused || ((attached || (access & HOSTED_ACCESS_WRITE) ||
 				!hosted_space_shown(vma, address)) &&
-			       !hosted_space_given(vma, address)))
+			       !hosted_space_given(vma, address, told)))
 				hosted_space_around(vma, address,
 					    told && hosted_page_attached(mm, address, access));
 		if (access & HOSTED_ACCESS_WRITE)
