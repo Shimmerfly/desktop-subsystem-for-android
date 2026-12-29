@@ -59,6 +59,8 @@
     <Compile Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\VirtualizationOffer.cs" Link="Linked\SetupVirtualizationOffer.cs" />
     <!-- The cancel of a run of setup, shared by its window and the engine: plain C#. -->
     <Compile Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\SetupRun.cs" Link="Linked\SetupRun.cs" />
+    <!-- When setup opens the settings app: plain C#. -->
+    <Compile Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\SettingsAfterSetup.cs" Link="Linked\SettingsAfterSetup.cs" />
   </ItemGroup>
 
   <!-- Whether the ARM64 setup stops for want of .NET Framework 4.8.1: plain C# with no registry

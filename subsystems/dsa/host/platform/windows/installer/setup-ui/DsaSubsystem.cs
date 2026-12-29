@@ -81,6 +81,13 @@ namespace Dsa.Setup
 
         internal override IOptionsPage OptionsPage(MainWindow window) => new FoldersPage(window, this);
 
+        internal override string SettingsProgram => Path.Combine(this.InstalledFolder, "DsaSettings.exe");
+
+        /// <summary>The program folder, or where it is by default when the engine cannot say.</summary>
+        private string InstalledFolder => string.IsNullOrEmpty(this.ProgramFolder)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "DSA")
+            : this.ProgramFolder;
+
         internal override string SuccessText(LaunchAction action) =>
             action == LaunchAction.Uninstall ? Text.SuccessUninstallText
             : action == LaunchAction.Repair || this.bundledImage ? Text.SuccessInstallTextBundledImage
@@ -102,12 +109,7 @@ namespace Dsa.Setup
         {
             try
             {
-                var installFolder = this.ProgramFolder;
-                if (string.IsNullOrEmpty(installFolder))
-                {
-                    installFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "DSA");
-                }
-
+                var installFolder = this.InstalledFolder;
                 var exePath = Path.Combine(installFolder, "dsa-wm.exe");
                 if (File.Exists(exePath))
                 {
