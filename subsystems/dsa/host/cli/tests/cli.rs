@@ -6038,6 +6038,13 @@ fn fr17_dsa_first_setup_is_due_until_it_is_closed() {
 
     let status = json_of(&dsa(&endpoint, "first-setup --json"));
     assert_eq!(status["due"], true, "{status}");
+    let due =
+        |endpoint: &str| json_of(&dsa(endpoint, "settings --json"))["first_setup_due"].clone();
+    assert_eq!(
+        due(&endpoint),
+        true,
+        "the settings app reads it with its settings"
+    );
     let steps = status["steps"].as_array().unwrap();
     assert_eq!(steps.first().unwrap()["id"], "welcome");
     assert_eq!(steps.last().unwrap()["id"], "check");

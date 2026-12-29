@@ -5439,11 +5439,16 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             }
         }
     }
-    Ok(if invocation.json {
-        settings_json(&report).to_string()
-    } else {
-        describe_settings(&report)
-    })
+    if !invocation.json {
+        return Ok(describe_settings(&report));
+    }
+    let mut json = settings_json(&report);
+    if invocation.change.is_none() {
+        // The settings app reads its settings as it opens, so this tells it whether to go through
+        // the first setup without a command of its own each time.
+        json["first_setup_due"] = client.first_setup_due().unwrap_or(false).into();
+    }
+    Ok(json.to_string())
 }
 
 /// One task of `list`, as [`tasks_json`] has it.
