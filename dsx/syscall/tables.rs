@@ -167,12 +167,12 @@ impl<F: Format> Tables<F> {
             .zip((0..).step_by(ENTRIES as usize))
             .zip(&self.live);
         // Those that count none may have some that are yet to be noted.
-        let bare: Vec<u64> = (self.bare.iter())
+        let bare: Vec<u32> = (self.bare.iter())
             .filter_map(|&guest| self.way(guest)[3].flatten())
-            .map(|table| u64::from(table) * ENTRIES)
+            .map(|table| table * ENTRIES as u32)
             .collect();
         // One that has none may never have been touched, and to look would have it take memory.
-        let there = |first: u64, live: u16| live != 0 || bare.contains(&first);
+        let there = |first: u32, live: u16| live != 0 || bare.contains(&first);
         let there = tables.filter(|&((_, first), &live)| there(first, live));
         let entries = there.flat_map(|((table, first), _)| {
             let words = table.chunks_exact(8);
