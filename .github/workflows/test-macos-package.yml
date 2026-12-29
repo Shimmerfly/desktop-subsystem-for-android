@@ -267,6 +267,7 @@ jobs:
           test -x "$payload/DSA.app/Contents/MacOS/dsa-process"
           test -s "$payload/DSA.app/Contents/Resources/kernel/vmlinux"
           test -f "$payload/DSA.app/Contents/Resources/DSA.icns"
+          test -x expanded/DSA-component.pkg/Scripts/preinstall
           test -x expanded/DSA-component.pkg/Scripts/postinstall
           grep -Fq 'welcome file="welcome.html"' expanded/Distribution
           test -f expanded/Resources/background.png
