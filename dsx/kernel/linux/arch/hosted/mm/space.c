@@ -1482,12 +1482,15 @@ static bool emptied(struct mm_struct *mm)
 	return true;
 }
 
-void hosted_gather_flush(struct mm_struct *mm, unsigned long start, unsigned long end)
+void hosted_gather_flush(struct mmu_gather *tlb, unsigned long start, unsigned long end)
 {
+	struct mm_struct *mm = tlb->mm;
+
 	if (emptied(mm))
 		return;
 	sync(mm, start, end, HOSTED_SPENT_FLUSH_RANGE, false);
 	hosted_gather_told(mm, start, end);
+	hosted_pages_leave(tlb);
 	settle(mm);
 }
 
@@ -1560,12 +1563,15 @@ static void tell_gathered(struct mm_struct *mm)
 	hosted_spent_told(HOSTED_SPENT_FLUSH_BESIDE, run.calls, run.told, run.passed);
 }
 
-void hosted_gather_flush_all(struct mm_struct *mm)
+void hosted_gather_flush_all(struct mmu_gather *tlb)
 {
+	struct mm_struct *mm = tlb->mm;
+
 	if (emptied(mm))
 		return;
 	tell_gathered(mm);
 	hosted_gather_told(mm, 0, ULONG_MAX);
+	hosted_pages_leave(tlb);
 	/* Also when nothing was left to say, as in take_away(). */
 	settle(mm);
 }

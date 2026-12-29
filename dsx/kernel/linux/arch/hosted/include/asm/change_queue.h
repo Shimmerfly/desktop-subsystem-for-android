@@ -131,6 +131,11 @@ struct hosted_queue {
 	 * the process only notes them, in their turn, when it comes to it.
 	 */
 	unsigned long needed;
+	/*
+	 * How many were queued up to the last one with which the kernel's code gave pages of the process's own
+	 * back (HOSTED_CHANGE_DROP). Until that is applied the host reads and writes none in the process.
+	 */
+	unsigned long dropped;
 	struct hosted_change changes[];
 };
 
@@ -156,6 +161,8 @@ struct hosted_offers {
 /* They are the process's own, at this place of its own memory, in pages. */
 #define HOSTED_CHANGE_OWN	(1UL << 10)
 #define HOSTED_CHANGE_SLOT	32
+/* The process's own pages at that place are free: their memory is the host's again. They are nowhere by then. */
+#define HOSTED_CHANGE_DROP	(1UL << 12)
 /* What is there is not written any more. */
 #define HOSTED_CHANGE_READ_ONLY	(1UL << 16)
 /*
@@ -449,6 +456,8 @@ HOSTED_STATIC void hosted_queue_put(struct hosted_queue *queue, unsigned long wr
 	HOSTED_STORE(change->flags, flags);
 	/* Whoever sees the count finds the change. */
 	__atomic_store_n(&queue->written, written + 1, __ATOMIC_RELEASE);
+	if (flags & HOSTED_CHANGE_DROP)
+		__atomic_store_n(&queue->dropped, written + 1, __ATOMIC_RELEASE);
 	/* Behind the count: what has to be applied is there to be taken. */
 	if (!(flags & HOSTED_CHANGE_NOTED))
 		__atomic_store_n(&queue->needed, written + 1, __ATOMIC_RELEASE);
@@ -632,6 +641,26 @@ HOSTED_INLINE bool hosted_queue_nothing(struct hosted_queue *queue, unsigned lon
 }
 
 /*
+ * Has the process give the host back its own `pages` pages from `at`, which nothing leads to once what was
+ * queued before is applied. For pages whose place goes by their number alone. The caller has them to itself
+ * until their entries say that they are the kernel's again. False when there is no room for that.
+ */
+HOSTED_STATIC bool hosted_queue_gone(struct hosted_queue *queue, unsigned long at, unsigned long pages)
+{
+	unsigned long written;
+	bool done;
+
+	hosted_lock_take(&queue->turn, hosted_lock_me);
+	written = HOSTED_LOAD(queue->written);
+	done = HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS && hosted_queue_has_room(queue, written);
+	if (done)
+		hosted_queue_put(queue, written, 0, pages, at,
+				 HOSTED_CHANGE_DROP | (at >> PAGE_SHIFT) << HOSTED_CHANGE_SLOT);
+	hosted_lock_let_go(&queue->turn, hosted_lock_me);
+	return done;
+}
+
+/*
  * Whether the process has changes to apply that were queued so far, before its code goes on. What it only has to
  * note waits for those.
  */
@@ -731,6 +760,21 @@ HOSTED_STATIC bool hosted_owner_stays(const struct hosted_owner *owner, unsigned
 }
 
 /*
+ * Whether the page whose entry is `owner` is one of the process of `space` that the kernel's code may give back
+ * by itself (hosted_queue_gone()). The caller has the page to itself: nobody else holds it, or can come to.
+ *
+ * The host may be about to take back what the kernel's memory holds of a page that is a process's. It has the
+ * entry say EMPTY only after it did, and does so with none that says it already. So with the mark there, the page
+ * may be anything else at once. Of one that a driver holds, or that is in both memories, the host has more to do.
+ */
+HOSTED_STATIC bool hosted_owner_leaves(const struct hosted_owner *owner, unsigned long space)
+{
+	return HOSTED_LOAD(owner->space) == space &&
+	       (HOSTED_LOAD(owner->guest) &
+		(HOSTED_PAGE_EMPTY | HOSTED_PAGE_DOUBLE | HOSTED_PAGE_HELD)) == HOSTED_PAGE_EMPTY;
+}
+
+/*
  * The new page at `at` is the process's of the host's space `space` from here on, at `guest`. False
  * when it is no such page.
  *
@@ -752,6 +796,9 @@ HOSTED_INLINE bool hosted_owner_goes(unsigned long at, unsigned long space, unsi
 	if (!hosted_owner_new(owner, said))
 		return 0;
 	says = guest | (said & ((1UL << PAGE_SHIFT) - 1));
+	/* Nobody writes to it there from here on, whatever comes to be behind the pages beside it. */
+	if (!hosted_part_ready(at))
+		says |= HOSTED_PAGE_EMPTY;
 	had_space = HOSTED_PAGE_NEW;
 	had_guest = said;
 #ifdef __x86_64__

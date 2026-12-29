@@ -653,6 +653,11 @@ impl AddressSpace {
     fn drop_own<T: Attach>(&mut self, to: &T, gone: &mut Vec<(u64, u64)>) -> Result<(), T::Error> {
         // A page may be one the kernel put there and never mapped: a copy for this process that
         // turned out not to be needed. With no places made yet, nobody put one there.
+        if self.left && !gone.is_empty() {
+            // What led to them may have gone just before. A thread that still knows the way may touch one until
+            // it has forgotten, and is not to find it without memory.
+            self.settle(to)?;
+        }
         if let (Some(own), false) = (&self.own, gone.is_empty()) {
             gone.sort_unstable();
             gone.dedup_by(|next, before| {

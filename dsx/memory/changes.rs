@@ -26,10 +26,12 @@ use std::sync::Arc;
 // Two counters, each of which counts changes since the queue was made. Then, for a queue that the
 // kernel's code writes too, the lock and beside it whether that code may ([`Changes::open`]), and how many
 // changes the queue holds, and how many were queued up to the last that is more than a note
-// ([`Changes::hold`]). Then the records. The kernel has the same as `struct hosted_queue`.
-const HEADER: u64 = 5;
-/// The last of those words.
+// ([`Changes::hold`]), and how many up to the last with which that code gave pages back
+// ([`Changes::drops_applied`]). Then the records. The kernel has the same as `struct hosted_queue`.
+const HEADER: u64 = 6;
+/// The last two of those words.
 const NEEDED: u64 = 4;
+const DROPPED: u64 = 5;
 const RECORD: u64 = 4;
 const WORD: u64 = 8;
 
@@ -459,6 +461,14 @@ impl Changes {
     /// many or more, as counters that wrap compare.
     pub fn applied(&self) -> u64 {
         self.word(1).load(Ordering::Acquire)
+    }
+
+    /// Whether the process has applied every [`Change::Drop`] that the kernel's code queued by itself. For the
+    /// side that queues, which knows of its own.
+    pub fn drops_applied(&self) -> bool {
+        // Counters that wrap, as in [`Changes::hold`].
+        let last = self.word(DROPPED).load(Ordering::Acquire);
+        self.applied().wrapping_sub(last) < 1 << 63
     }
 
     /// The changes the process may not have applied yet, oldest first, for the side that queues,

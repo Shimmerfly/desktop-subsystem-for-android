@@ -99,10 +99,10 @@ struct hosted_door {
 	 */
 	unsigned int lost, gained;
 	/*
-	 * From where to where the call takes away what the program has of files alone, both 0 for a call that
-	 * does anything else (kernel/door.c).
+	 * From where to where the call takes away what the program has of files and for itself alone, both 0
+	 * for a call that does anything else (kernel/door.c).
 	 */
-	unsigned long files_from, files_to;
+	unsigned long takes_from, takes_to;
 };
 
 /* The host reads it there. */
