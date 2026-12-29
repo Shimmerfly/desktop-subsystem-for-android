@@ -146,6 +146,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body};
 use dsa_transport::{Closer, Connection, FrameSender, Listener, Stop, TransportError};
+use dsx_process::orders::Quiet;
 
 use crate::accessibility::{
     AccessibilityTarget, AccessibilityWatch, ActionRequest, ActionResult, GuestAccessibility,
@@ -629,7 +630,9 @@ pub trait GuestLauncher: Send + 'static {
     /// It returns before they did.
     /// The session calls it once for each time the screen goes off so, once as the guest comes into
     /// Doze after that, and once for each wake and each maintenance window that ends while it dozes.
-    fn let_go_of_unused(&mut self);
+    /// `quiet` says which: only a guest that dozes rests, and what its processes have of their own may be
+    /// put away. As its screen goes off it is about to work for that.
+    fn let_go_of_unused(&mut self, quiet: Quiet);
 
     /// The user opened the app `package`, and the running guest was just told so. A launcher that
     /// makes a process of the host for each of the guest's begins the app's now, if none of it runs:
@@ -6516,7 +6519,7 @@ impl Worker {
                     self.send_body(Body::ScreenState(control::ScreenState { on }));
                     // While the host sleeps, a window that is shown goes on where it was.
                     if !on && !self.lifecycle.shown() && !self.lifecycle.host_asleep() {
-                        self.launcher.let_go_of_unused();
+                        self.launcher.let_go_of_unused(Quiet::Soon);
                     }
                 }
             }
@@ -8498,12 +8501,21 @@ impl Worker {
     }
 
     /// The guest dozes now and is done with what it did before: with its screen going off, or with
-    /// what it woke for. What the processes read for it goes as it did when the screen went off,
-    /// unless a window is shown meanwhile or was when the host went to sleep: its app goes on
-    /// where it was.
+    /// what it woke for. What the processes read for it goes as it did when the screen went off, now with
+    /// what they have of their own, unless a window is shown meanwhile or was when the host went to
+    /// sleep: its app goes on where it was.
     fn done_in_doze(&mut self) {
         if self.state() == SessionState::Dozing && !self.lifecycle.shown() {
-            self.launcher.let_go_of_unused();
+            self.launcher.let_go_of_unused(Quiet::Rests);
+            // This process has as little to do from here on.
+            match dsx_process::service_rest::rest() {
+                Ok(0) => {}
+                Ok(bytes) => eprintln!(
+                    "memory: {} KiB of the service's own were put away",
+                    bytes >> 10
+                ),
+                Err(why) => eprintln!("memory: the service keeps what it has: {why}"),
+            }
         }
     }
 

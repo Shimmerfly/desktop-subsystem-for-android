@@ -52,6 +52,7 @@ use crate::cold;
 use crate::ending::{self, Unexpected, Work};
 use crate::kernel::wait_of;
 use crate::named::{Named, Program};
+use crate::orders::Quiet;
 use crate::priority::{Level, Speed};
 use crate::registers::{self, from_frame, to_frame};
 use dsx_base::allowed::{Allowed, Use};
@@ -229,6 +230,12 @@ pub trait Host: Send + Sync + 'static {
     /// pages of the kernel's image file, each until it is touched again.
     fn rest(_pool: &Pool) {
         dsx_base::heap::give_back();
+    }
+
+    /// Has the host put away what this process alone has, as [`Process::put_away`] does for a guest's.
+    /// [`std::io::ErrorKind::Unsupported`] on a host that has no such call.
+    fn put_own_away(goes_on: &dyn Fn() -> bool) -> std::io::Result<(u64, bool)> {
+        dsx_memory::peer::put_own_away(goes_on)
     }
 
     /// Where each piece of `pool` is that holds memory now: the parts a guest process is given
@@ -687,14 +694,14 @@ pub trait Process: Send + Sync + 'static {
         None
     }
 
-    /// Has the host put away up to `most` bytes of the memory that the process alone has, as its pages of
-    /// before that are looked at last. They keep what is in them, and one is there again as the process
-    /// touches it. The process does not run for this, and one that did not run since all of its memory went
-    /// is left alone.
+    /// Has the host put away all the memory that the process alone has, for as long as `goes_on` says so.
+    /// The pages keep what is in them, and one is there again as the process touches it. The process does
+    /// not run for this, and one that did not run since all of its memory went is left alone.
     ///
-    /// Returns how many bytes went. [`std::io::ErrorKind::Unsupported`] on a host that lets no ordinary
-    /// program ask for this for another process.
-    fn put_away(&self, _most: u64) -> std::io::Result<u64> {
+    /// Returns how many bytes went, and whether it came to the end.
+    /// [`std::io::ErrorKind::Unsupported`] on a host that lets no ordinary program ask for this for another
+    /// process.
+    fn put_away(&self, _goes_on: &dyn Fn() -> bool) -> std::io::Result<(u64, bool)> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -1817,9 +1824,7 @@ impl End {
 /// What is known from one time that the processes' memory was put away to the next.
 #[derive(Default)]
 struct Cold {
-    budget: cold::Budget,
-    /// The space to begin with.
-    next: u64,
+    tally: cold::Tally,
     /// It was said that the host has no such thing.
     said: bool,
     /// How much the process of each space had worked at the rest before, in a guest that says no states.
@@ -1835,8 +1840,8 @@ enum Round {
     /// A thread tells one process after another.
     Goes,
     /// It was asked for again meanwhile: a process may have been told before it did what this is for,
-    /// so the thread goes round once more.
-    GoesAndAgain,
+    /// so the thread goes round once more, for a guest that is as quiet as this.
+    GoesAndAgain(Quiet),
 }
 
 /// The queue at `at`, for as long as its space is there or a process may read and write it.
@@ -2268,7 +2273,7 @@ impl<H: Host> Guests<H> {
         self.opened.fetch_add(1, Ordering::Relaxed);
         {
             let mut round = locked(&self.letting_go);
-            if *round == Round::GoesAndAgain {
+            if matches!(*round, Round::GoesAndAgain(_)) {
                 *round = Round::Goes;
             }
         }
@@ -2576,27 +2581,39 @@ impl<H: Host> Guests<H> {
     /// kernel's memory any more ([`Process::rest_pieces`]): where the kernel's code runs in the
     /// processes, each of them holds what that code touched there, and the host would keep the memory
     /// of what the kernel frees for as long.
-    pub fn rest(&'static self, frees: fn()) {
+    ///
+    /// Once the guest is as `quiet` as it gets, the memory that the processes that rest have of their own
+    /// goes too, and what this process has ([`crate::cold`]).
+    pub fn rest(&'static self, quiet: Quiet, frees: fn()) {
         {
             let mut round = locked(&self.letting_go);
-            if *round != Round::Over {
-                *round = Round::GoesAndAgain;
+            *round = match *round {
+                Round::Over => Round::Goes,
+                Round::Goes => Round::GoesAndAgain(quiet),
+                Round::GoesAndAgain(before) => Round::GoesAndAgain(before.max(quiet)),
+            };
+            if *round != Round::Goes {
                 return;
             }
-            *round = Round::Goes;
         }
         // Whoever gives the kernel its orders also takes its power away, and a process that does
         // not listen is not to hold that up.
-        let asks = move || loop {
-            let opened = self.opened.load(Ordering::Relaxed);
-            self.rest_once(frees);
-            self.put_away(opened);
-            let mut round = locked(&self.letting_go);
-            if *round != Round::GoesAndAgain {
-                *round = Round::Over;
-                return;
+        let asks = move || {
+            let mut quiet = quiet;
+            loop {
+                let opened = self.opened.load(Ordering::Relaxed);
+                self.rest_once(frees);
+                if quiet == Quiet::Rests {
+                    self.put_away(opened);
+                }
+                let mut round = locked(&self.letting_go);
+                let Round::GoesAndAgain(next) = *round else {
+                    *round = Round::Over;
+                    return;
+                };
+                quiet = next;
+                *round = Round::Goes;
             }
-            *round = Round::Goes;
         };
         let asked = (std::thread::Builder::new().name("files let go".into()))
             .stack_size(256 << 10)
@@ -2638,14 +2655,15 @@ impl<H: Host> Guests<H> {
         }
     }
 
-    /// Has the host put away what the processes that rest have of their own ([`crate::cold`]). It begins
-    /// after the process it came to the last time, so that each has its turn when not all of it may go at
-    /// once. An app that the user opens ends it: `opened` is how many there were as the rest began.
+    /// Has the host put away what the processes that rest have of their own ([`crate::cold`]), and then what
+    /// this process has. An app that the user opens ends it: `opened` is how many there were as the rest
+    /// began.
     fn put_away(&self, opened: u64) {
-        let now = std::time::Instant::now();
+        let began = std::time::Instant::now();
+        let goes_on = || self.opened.load(Ordering::Relaxed) == opened;
         let mut cold = locked(&self.cold);
-        let may = cold.budget.left(now);
-        let mut spaces: Vec<_> = {
+        let cold = &mut *cold;
+        let spaces: Vec<_> = {
             let held = self.held();
             (held.spaces.iter())
                 .map(|(&number, space)| (number, space.clone()))
@@ -2662,11 +2680,9 @@ impl<H: Host> Guests<H> {
             still.extend((worked.iter()).filter_map(|(at, now)| (!ran(at, now)).then_some(*at)));
             cold.worked = worked;
         }
-        let first = spaces.partition_point(|&(number, _)| number < cold.next);
-        spaces.rotate_left(first);
-        let (mut gone, mut processes) = (0, 0);
+        cold.tally.begins(spaces.iter().map(|&(number, _)| number));
         for (number, space) in spaces {
-            if gone >= may || self.opened.load(Ordering::Relaxed) != opened {
+            if !goes_on() {
                 break;
             }
             // Asked for each: the user may have started something meanwhile.
@@ -2682,13 +2698,8 @@ impl<H: Host> Guests<H> {
             let Some(guest) = guest else {
                 continue;
             };
-            match guest.put_away(may - gone) {
-                Ok(bytes) => {
-                    gone += bytes;
-                    processes += usize::from(bytes != 0);
-                    // One that was cut short is the first the next time.
-                    cold.next = number + u64::from(gone < may);
-                }
+            match guest.put_away(&goes_on) {
+                Ok((bytes, whole)) => cold.tally.went(number, bytes, whole),
                 Err(why) if why.kind() == std::io::ErrorKind::Unsupported => {
                     if !std::mem::replace(&mut cold.said, true) {
                         eprintln!(
@@ -2702,15 +2713,26 @@ impl<H: Host> Guests<H> {
                 Err(_) => {}
             }
         }
-        cold.budget.spent(now, gone);
-        if gone != 0 || may == 0 {
-            eprintln!(
-                "memory: {} KiB of {processes} processes at rest were put away, in {} us; {} KiB more may \
-                 go at the next rest",
-                gone >> 10,
-                now.elapsed().as_micros(),
-                cold.budget.left(now) >> 10
-            );
+        if !cold.tally.is_empty() {
+            let took = began.elapsed().as_micros();
+            eprintln!("memory: {}, in {took} us", cold.tally);
+        }
+        // A guest that says nothing of its processes says no more than that nobody looks at it. It may be
+        // wanted again at once, as by a script's next command, and all that it does needs this process.
+        if !says {
+            return;
+        }
+        // Last: all of the above is done with it.
+        let began = std::time::Instant::now();
+        match H::put_own_away(&goes_on) {
+            Ok((0, _)) => {}
+            Ok((bytes, _)) => eprintln!(
+                "memory: {} KiB of the kernel's process's own were put away, in {} us",
+                bytes >> 10,
+                began.elapsed().as_micros()
+            ),
+            Err(why) if why.kind() == std::io::ErrorKind::Unsupported => {}
+            Err(why) => eprintln!("memory: the kernel's process keeps what it has: {why}"),
         }
     }
 
@@ -7169,6 +7191,11 @@ mod tests {
 
         const HOLDS_FILES_TO_ITS_END: bool = true;
 
+        /// The tests' own process, which has other tests in it.
+        fn put_own_away(_goes_on: &dyn Fn() -> bool) -> std::io::Result<(u64, bool)> {
+            Ok((0, true))
+        }
+
         fn held(_pool: &Pool) -> Vec<file::Held> {
             vec![part(1, 0, 0b1001), part(file::POOL, VIEW, 0b0110)]
         }
@@ -7188,10 +7215,11 @@ mod tests {
             Some(self.ran.load(Ordering::Relaxed))
         }
 
-        fn put_away(&self, most: u64) -> std::io::Result<u64> {
-            let own = self.own.load(Ordering::Relaxed);
-            self.own.fetch_sub(own.min(most), Ordering::Relaxed);
-            Ok(own.min(most))
+        fn put_away(&self, goes_on: &dyn Fn() -> bool) -> std::io::Result<(u64, bool)> {
+            Ok(match goes_on() {
+                true => (self.own.swap(0, Ordering::Relaxed), true),
+                false => (0, false),
+            })
         }
 
         fn rest_pieces(&self) -> usize {
@@ -7642,10 +7670,10 @@ mod tests {
         };
         let quiet = locked(&silent);
         // It returns while the first process does not answer, and those behind it have their turn.
-        guests.rest(|| ());
+        guests.rest(Quiet::Rests, || ());
         until([0, 1, 1, 1]);
         // The next time that one is not told again: it still has to answer the first time.
-        guests.rest(|| ());
+        guests.rest(Quiet::Rests, || ());
         until([0, 2, 2, 2]);
         assert_eq!(locked(&guests.not_through).len(), 1);
         assert_eq!(locked(&at_once).1, 1);
@@ -7656,7 +7684,7 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(20));
             std::thread::yield_now();
         }
-        guests.rest(|| ());
+        guests.rest(Quiet::Rests, || ());
         until([2, 3, 3, 3]);
         assert_eq!(*locked(&at_once), (0, 1));
     }
@@ -7678,7 +7706,9 @@ mod tests {
         }
         // A space whose program has not started yet has no process.
         guests.open(0, 1).unwrap();
-        guests.rest(|| BEFORE.store(RESTS.load(Ordering::Relaxed), Ordering::Relaxed));
+        guests.rest(Quiet::Rests, || {
+            BEFORE.store(RESTS.load(Ordering::Relaxed), Ordering::Relaxed)
+        });
         let began = std::time::Instant::now();
         while *locked(&guests.letting_go) != Round::Over {
             assert!(began.elapsed() < Duration::from_secs(20));
@@ -7688,7 +7718,7 @@ mod tests {
     }
 
     #[test]
-    fn nfr1_only_processes_that_nobody_notices_have_their_memory_put_away_a_part_at_each_rest() {
+    fn nfr1_each_process_that_nobody_notices_has_all_its_memory_put_away_at_one_rest() {
         const MIB: u64 = 1 << 20;
         let guests = Guests::with_host(NoHost);
         guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
@@ -7717,9 +7747,45 @@ mod tests {
         guests.put_away(1);
         assert_eq!(left(), [20; 4], "the user opened an app meanwhile");
         guests.put_away(0);
-        assert_eq!(left(), [20, 0, 8, 20]);
-        guests.put_away(0);
         assert_eq!(left(), [20, 0, 0, 0]);
+    }
+
+    /// Android's screen goes off some seconds before it dozes, and it works for that in between.
+    #[test]
+    fn nfr1_no_process_has_its_memory_put_away_before_the_guest_is_done() {
+        let guests: &'static _ = Box::leak(Box::new(Guests::with_host(NoHost)));
+        guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
+        let silent = Arc::new(Mutex::new(()));
+        let number = guests.open(0, 1).unwrap();
+        guests.state(number, State::Unseen);
+        let process = Arc::new(NoProcess {
+            holds: Some(Vec::new()),
+            silent: silent.clone(),
+            own: AtomicU64::new(PAGE),
+            ..NoProcess::default()
+        });
+        locked(&guests.space(number).unwrap()).guest = Some(process.clone());
+        let left_once_over = || {
+            let began = std::time::Instant::now();
+            while *locked(&guests.letting_go) != Round::Over {
+                assert!(began.elapsed() < Duration::from_secs(20));
+                std::thread::yield_now();
+            }
+            process.own.load(Ordering::Relaxed)
+        };
+        guests.rest(Quiet::Soon, || ());
+        assert_eq!(left_once_over(), PAGE);
+        // It rests while the first round still goes on, and a word that says less does not undo it.
+        let quiet = locked(&silent);
+        guests.rest(Quiet::Soon, || ());
+        guests.rest(Quiet::Rests, || ());
+        guests.rest(Quiet::Soon, || ());
+        assert_eq!(
+            *locked(&guests.letting_go),
+            Round::GoesAndAgain(Quiet::Rests)
+        );
+        drop(quiet);
+        assert_eq!(left_once_over(), 0);
     }
 
     /// A guest whose programs are all alike, as a Linux distribution's are.
@@ -7772,16 +7838,19 @@ mod tests {
         };
         // The process is at it when the word comes twice more: one round more is for both.
         let quiet = locked(&silent);
-        guests.rest(|| ());
-        guests.rest(|| ());
-        guests.rest(|| ());
-        assert_eq!(*locked(&guests.letting_go), Round::GoesAndAgain);
+        guests.rest(Quiet::Rests, || ());
+        guests.rest(Quiet::Rests, || ());
+        guests.rest(Quiet::Rests, || ());
+        assert_eq!(
+            *locked(&guests.letting_go),
+            Round::GoesAndAgain(Quiet::Rests)
+        );
         drop(quiet);
         assert_eq!(until_over(), 2);
         // An app that was opened meanwhile keeps what it reads.
         let quiet = locked(&silent);
-        guests.rest(|| ());
-        guests.rest(|| ());
+        guests.rest(Quiet::Rests, || ());
+        guests.rest(Quiet::Rests, || ());
         guests.opens(Some("com.example.app"));
         drop(quiet);
         assert_eq!(until_over(), 3);
