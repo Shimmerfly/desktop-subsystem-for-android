@@ -36,6 +36,7 @@ use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBu
 use dsa_host_core::device_names as device;
 use dsa_host_core::diagnostics::HostFile;
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
+use dsa_host_core::first_boot::FirstBoot;
 use dsa_host_core::guest_display::{display_or_smallest, with_display_density, with_display_size};
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{PerUser, ServiceFacts, UserAndroid, UserGuests};
@@ -334,8 +335,9 @@ pub fn create_user_android(
         updates,
         power,
         guest_files,
-        user_disks: crate::hosted_disks::user_disk_folder(&user.android_disk),
     };
+    // The folder of the user's disk, which the kernel reads.
+    let user_disks = crate::hosted_disks::user_disk_folder(&user.android_disk);
     let rights = disk_rights(&user, sid);
     let owner = sid.to_string();
     // Set each time a start's command line is made, which says whether the guest traces input.
@@ -357,7 +359,7 @@ pub fn create_user_android(
                 .user_dir(sid)
                 .join("verified-boot.json"),
         )),
-        user_disks: host.user_disks.clone(),
+        user_disks: user_disks.clone(),
         addon_disk: AddonDisk::of_user(user.addon_disk, Format::Vhd),
         data_disk_size_gb: user.data_disk_size_gb,
         make_sparse: crate::sparse_file::make_sparse,
@@ -398,6 +400,8 @@ pub fn create_user_android(
         sid,
     );
     let modem = Arc::clone(&cellular);
+    let first_boot = Arc::new(FirstBoot::new(&user_disks));
+    let starts_with = Arc::clone(&first_boot);
     let own_programs = Arc::clone(&programs);
     let launcher = crate::kernel_process::KernelLauncher::new(
         &user.name,
@@ -419,14 +423,16 @@ pub fn create_user_android(
             Ok(boot)
         }),
         Box::new(move |guest: &KernelGuest| {
-            dsa_host_core::bootconfig::for_boot(
+            let more = dsa_host_core::bootconfig::for_boot(
                 &*store,
                 &key_owner,
                 guest.initrd.as_deref().and_then(std::path::Path::parent),
                 &guest.addons,
                 &crate::power::ComputerFacts,
                 &crate::compositor::system_settings::SignedInUser(key_owner.clone()),
-            ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
+            );
+            starts_with.starts_with(&dsa_host_core::bootconfig::addons_in(&more));
+            more + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
                 + &modem.bootconfig()
         }),
     )
@@ -455,6 +461,7 @@ pub fn create_user_android(
         log_signs: launcher.log_signs(),
         image_restart,
         cellular,
+        first_boot,
     };
     serve_android(
         host, launcher, running, shares, identity, trace_on, programs,
@@ -469,8 +476,6 @@ struct Host<'a> {
     updates: Option<&'a Updates>,
     power: Option<&'a PowerHub>,
     guest_files: Option<&'a Arc<GuestFiles>>,
-    /// The folder of the user's disk, which the kernel reads.
-    user_disks: PathBuf,
 }
 
 /// The key of the disk the Android data of the user `sid` is on, when the kernel is a program
@@ -542,6 +547,8 @@ struct Running {
     image_restart: Arc<ImageRestart>,
     /// The computer's modem, which said what each boot has of telephony.
     cellular: Arc<dsa_host_core::cellular::AndroidCellular>,
+    /// Whether Android has opened the user's data, and with which add-ons.
+    first_boot: Arc<FirstBoot>,
 }
 
 /// Tells `programs` which apps come with the image that `guest`, the Android of `sid`, is about to
@@ -614,7 +621,6 @@ fn serve_android(
         updates,
         power,
         guest_files,
-        user_disks,
     } = host;
     let Running {
         guest,
@@ -622,6 +628,7 @@ fn serve_android(
         log_signs,
         image_restart,
         cellular,
+        first_boot,
     } = running;
     // What the guest asks the service itself for, each as a device of its kernel: in the
     // protocol's messages, or as plain bytes.
@@ -644,7 +651,7 @@ fn serve_android(
     let session = Session::new(launcher, Box::new(listener), handshake, session_config);
     // The PC's name becomes the guest's device name.
     session.set_device_name_source(Arc::new(move || boot_identity.device_name()));
-    session.follow_first_boot(dsa_host_core::first_boot::FirstBoot::new(&user_disks));
+    session.follow_first_boot(first_boot);
     // The host cannot open a socket of the guest: what the host reaches in it, the guest
     // connects to through its kernel.
     let links = dsa_host_core::adb_links::AdbLinks::start(Box::new(served_as(

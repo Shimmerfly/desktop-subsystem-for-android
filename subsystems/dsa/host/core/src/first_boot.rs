@@ -6,7 +6,8 @@
 //! session writes down how the first starts with it go:
 //!
 //! ```json
-//! {"format": 1, "attempts": 1, "outcome": "opened", "detail": "", "file_system": "9d1f0c6e5a7b2384"}
+//! {"format": 1, "attempts": 1, "outcome": "opened", "detail": "",
+//!  "file_system": "9d1f0c6e5a7b2384", "addons": ["gapps.img"]}
 //! ```
 //!
 //! - `attempts` counts the starts begun with the data. It is on the disk before each of them,
@@ -17,6 +18,12 @@
 //! - `file_system` is the ID of the file system Android has the data on (`f_fsid` of `/data`,
 //!   sixteen hexadecimal digits). A file system that was made anew in place of one that did not
 //!   mount has another ID, so nobody takes an empty one for the data that was there.
+//!
+//! - `addons` names the add-ons ([`Addon::file_name`]) Android had in every start with the data
+//!   so far. It is on the disk before Android runs, and an add-on whose image Android did not
+//!   mount is taken out. Android forgets the apps of an add-on, with their data, at the first
+//!   start without it, so one that comes back later does not come back here. Absent until a
+//!   start came as far as Android.
 //!
 //! A start that someone stopped before it could tell is no attempt and is taken back. A start
 //! the host could not make (its hypervisor is off) says nothing about the data either; it stays
@@ -30,6 +37,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
+use crate::addon_disk::Addon;
 use crate::session::StopReason;
 
 /// The file's name, in the folder of the user's disk.
@@ -58,6 +66,8 @@ pub struct Report {
     pub detail: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file_system: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addons: Option<Vec<String>>,
 }
 
 impl Report {
@@ -68,6 +78,7 @@ impl Report {
             outcome: None,
             detail: String::new(),
             file_system: String::new(),
+            addons: None,
         }
     }
 }
@@ -114,10 +125,45 @@ impl FirstBoot {
         }
         now.report = Report {
             attempts: now.report.attempts.saturating_add(1),
+            addons: now.report.addons.take(),
             ..Report::none()
         };
         now.trying = true;
         self.write(&now.report);
+    }
+
+    /// Android is about to run with `addons` and no others. It is on the disk before this returns.
+    pub fn starts_with(&self, addons: &[Addon]) {
+        let mut now = self.now();
+        if !now.trying {
+            return;
+        }
+        let given = addons.iter().map(|addon| addon.file_name());
+        now.report.addons = Some(match now.report.addons.take() {
+            None => given.map(str::to_owned).collect(),
+            Some(before) => given
+                .filter(|name| before.iter().any(|had| had == name))
+                .map(str::to_owned)
+                .collect(),
+        });
+        self.write(&now.report);
+    }
+
+    /// Android runs without `addon`, whatever it was given.
+    pub fn runs_without(&self, addon: Addon) {
+        let mut now = self.now();
+        if !now.trying {
+            return;
+        }
+        let Some(addons) = &mut now.report.addons else {
+            return;
+        };
+        let had = addons.len();
+        addons.retain(|name| name != addon.file_name());
+        if addons.len() != had {
+            eprintln!("data: Android did not take {}", addon.what());
+            self.write(&now.report);
+        }
     }
 
     /// Whether the start under way has still to show that Android can use the data.
@@ -307,6 +353,48 @@ mod tests {
             (json["attempts"].as_u64(), json.get("outcome")),
             (Some(2), None)
         );
+    }
+
+    #[test]
+    fn fr56_an_add_on_missing_from_one_start_is_missing_from_the_report() {
+        let folder = Folder::new("addons");
+        let first = folder.first();
+        first.starts_with(&[Addon::Gapps]);
+        assert!(!folder.0.join(REPORT_FILE).exists(), "no start is made");
+        first.begin();
+        assert!(folder.json().get("addons").is_none());
+        first.starts_with(&[Addon::Gapps, Addon::Widevine]);
+        assert_eq!(
+            folder.json()["addons"],
+            serde_json::json!(["gapps.img", "widevine.img"])
+        );
+        // Android may have scanned its apps by the time the start is stopped.
+        first.stopped(None);
+        let first = folder.first();
+        first.begin();
+        first.starts_with(&[Addon::Gapps]);
+        first.stopped(Some(&died()));
+        first.begin();
+        first.starts_with(&Addon::ALL);
+        first.runs_without(Addon::ArmTranslation);
+        first.checked(7, 3, "");
+        assert_eq!(folder.json()["outcome"], "opened");
+        assert_eq!(folder.json()["addons"], serde_json::json!(["gapps.img"]));
+        // The next start says nothing of this one.
+        first.begin();
+        first.starts_with(&[]);
+        assert_eq!(folder.json()["addons"], serde_json::json!(["gapps.img"]));
+    }
+
+    #[test]
+    fn fr56_an_image_android_did_not_mount_is_not_reported() {
+        let folder = Folder::new("not-mounted");
+        let first = folder.first();
+        first.begin();
+        first.starts_with(&[Addon::Gapps]);
+        first.runs_without(Addon::Gapps);
+        first.checked(7, 3, "");
+        assert_eq!(folder.json()["addons"], serde_json::json!([]));
     }
 
     #[test]
