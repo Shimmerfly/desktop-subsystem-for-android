@@ -98,7 +98,7 @@ fn fr32_a_boot_that_maps_the_add_on_disk_mounts_each_image_from_its_own_partitio
     use dsa_host_core::addon_disk::{Addon, AttachedAddons};
     use dsa_host_core::android_settings::AndroidSettings;
     use dsa_host_core::arm_translation::Package;
-    use dsa_host_core::bootconfig::for_boot;
+    use dsa_host_core::bootconfig::{addons_in, for_boot};
     use dsa_host_core::settings::MemorySettings;
     let store = MemorySettings::default();
     let package = Package {
@@ -130,7 +130,11 @@ fn fr32_a_boot_that_maps_the_add_on_disk_mounts_each_image_from_its_own_partitio
         );
         let image = format!("androidboot.dsa.arm_translation_image = \"{place}\"\n");
         assert!(text.contains(&image), "{text}");
+        assert_eq!(addons_in(&text), [Addon::ArmTranslation]);
     }
+    // The disk is attached, and no record says to use what is on it.
+    store.set_arm_translation("user", None).unwrap();
+    assert!(addons_in(&text(true)).is_empty());
 }
 
 /// A user whose system is in Korean.

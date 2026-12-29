@@ -153,6 +153,7 @@ use crate::accessibility::{
 };
 use crate::adb_bridge::{AdbBridge, BridgeStream, GuestAdb};
 use crate::adb_discovery::{AdbAdvertise, AdbServerLink, AutoConnectState, AutoConnectWatcher};
+use crate::addon_disk::Addon;
 use crate::apk::{self, InstallOutcome, InstallPart, InstalledPackage};
 use crate::app_audio::{self, AppAudioHub, AppAudioWatch, AppStream, VolumeChange};
 use crate::apps::UninstallOutcome;
@@ -1715,6 +1716,7 @@ impl Shared {
     /// that is not under way is dropped and logged.
     /// Hands the control daemon's word on ARM translation to whoever waits for it.
     fn arm_translation_event(&self, state: control::ArmTranslationState) {
+        let asked = self.tell_first_boot(Addon::ArmTranslation, state.active);
         let waiting = self
             .arm_translation
             .lock()
@@ -1723,6 +1725,7 @@ impl Shared {
             Some(waiting) => {
                 let _ = waiting.send(state);
             }
+            None if asked => {}
             None => {
                 eprintln!("arm translation: the guest's word came after the wait for it");
                 // Whoever asked and heard nothing in time asks again now that it answers.
@@ -1733,16 +1736,30 @@ impl Shared {
 
     /// Hands the control daemon's word on the Google apps to whoever waits for it.
     fn gapps_event(&self, state: control::GappsState) {
+        let asked = self.tell_first_boot(Addon::Gapps, state.active);
         let waiting = self.gapps.lock().unwrap_or_else(|e| e.into_inner());
         match waiting.as_ref() {
             Some(waiting) => {
                 let _ = waiting.send(state);
             }
+            None if asked => {}
             None => {
                 eprintln!("gapps: the guest's word came after the wait for it");
                 self.state_bells.ring();
             }
         }
+    }
+
+    /// Tells whoever follows the first starts whether this boot runs with `addon`, `active`, and
+    /// returns whether anybody does.
+    fn tell_first_boot(&self, addon: Addon, active: bool) -> bool {
+        let Some(first) = self.first_boot().filter(|first| first.asks()) else {
+            return false;
+        };
+        if !active {
+            first.runs_without(addon);
+        }
+        true
     }
 
     /// Hands the control daemon's part of an add-on image to whoever reads it.
@@ -3653,12 +3670,12 @@ impl Session {
     /// Keeps, in `first_boot`, how the starts go until Android has opened the user's data: each
     /// start is counted before it is made, and once Android has booted its agent is asked to
     /// read its apps' files. Set before the first start.
-    pub fn follow_first_boot(&self, first_boot: crate::first_boot::FirstBoot) {
+    pub fn follow_first_boot(&self, first_boot: impl Into<Arc<crate::first_boot::FirstBoot>>) {
         *self
             .shared
             .first_boot
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(first_boot));
+            .unwrap_or_else(|e| e.into_inner()) = Some(first_boot.into());
     }
 
     /// Gives the guest's agent the device name `source` says each time it connects, which the
@@ -8506,6 +8523,9 @@ impl Worker {
             && boot.agent_connected
             && self.shared.first_boot().is_some_and(|first| first.asks())
         {
+            // The control daemon answers these itself, before the agent's word on the data.
+            self.send_body(Body::GappsQuery(control::GappsQuery {}));
+            self.send_body(Body::ArmTranslationQuery(control::ArmTranslationQuery {}));
             self.send_body(Body::CheckData(control::CheckData {}));
         }
         // A new agent takes the screen to be on, so what the last one said of Doze is over.

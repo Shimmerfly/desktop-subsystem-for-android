@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::addon_disk::Addon;
 use dsa_host_core::android_api::conformance::Waited;
 use dsa_host_core::first_boot::{FirstBoot, REPORT_FILE};
 use dsa_host_core::handshake::ControlHandshake;
@@ -26,6 +27,7 @@ const WAIT: Duration = Duration::from_secs(10);
 struct FakeLauncher {
     secret: Arc<Waited<Option<BootSecret>>>,
     folder: PathBuf,
+    first: Arc<FirstBoot>,
 }
 
 impl TestGuest for FakeLauncher {
@@ -34,6 +36,7 @@ impl TestGuest for FakeLauncher {
             self.folder.join(REPORT_FILE).exists(),
             "a start is counted before it is made"
         );
+        self.first.starts_with(&Addon::ALL);
         self.secret.set(Some(secret.clone()));
         Ok(())
     }
@@ -58,6 +61,7 @@ impl Rig {
         let launcher = FakeLauncher {
             secret: Arc::default(),
             folder: folder.clone(),
+            first: Arc::new(FirstBoot::new(&folder)),
         };
         let (listener, connector) = memory::pair();
         let config = SessionConfig {
@@ -71,7 +75,7 @@ impl Rig {
             ControlHandshake::new("dsa-host test", WAIT),
             config,
         );
-        session.follow_first_boot(FirstBoot::new(&folder));
+        session.follow_first_boot(Arc::clone(&launcher.first));
         Rig {
             folder,
             launcher,
@@ -182,6 +186,37 @@ fn fr56_the_data_is_opened_once_the_agent_read_its_apps() {
     assert_eq!(report["outcome"], "opened");
     assert_eq!(report["file_system"], "4ccfe82443325efa");
     assert_eq!(report["attempts"], 1);
+}
+
+#[test]
+fn fr56_an_add_on_android_says_it_runs_without_is_not_in_the_report() {
+    let mut rig = Rig::new("addons");
+    let mut guest = rig.boot();
+    next(&mut guest, "GappsQuery", |body| {
+        matches!(body, Body::GappsQuery(_))
+    });
+    send(&mut guest, Body::GappsState(control::GappsState::default()));
+    next(&mut guest, "ArmTranslationQuery", |body| {
+        matches!(body, Body::ArmTranslationQuery(_))
+    });
+    send(
+        &mut guest,
+        Body::ArmTranslationState(control::ArmTranslationState {
+            active: true,
+            ..Default::default()
+        }),
+    );
+    next(&mut guest, "CheckData", |body| {
+        matches!(body, Body::CheckData(_))
+    });
+    send(&mut guest, checked(""));
+    rig.agent_goes(&mut guest);
+    let report = rig.report();
+    assert_eq!(report["outcome"], "opened");
+    assert_eq!(
+        report["addons"],
+        serde_json::json!(["arm-translation.img", "widevine.img"])
+    );
 }
 
 #[test]
