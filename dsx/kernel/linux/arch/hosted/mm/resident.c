@@ -13,7 +13,8 @@
  * are in the memory of the process that uses it. After that come the caches of the slab allocator by
  * name, with what their objects need and how many there are; the areas of vmalloc by who made them;
  * the lowest page tables of all processes by what is in them, as one that has only pages of files could
- * be made again from the files, and by what their mappings are, with how many mappings there are; and the
+ * be made again from the files, by how small a part of them has an entry, and by what their mappings are,
+ * with how many mappings there are; how many threads and cgroups there are, and what each takes; and the
  * pieces by how many of their pages keep them. A piece goes back to the host as a whole, so the
  * last table says how much one page that stays costs.
  *
@@ -27,6 +28,7 @@
 #include <linux/cpumask.h>
 #include <linux/fs.h>
 #include <linux/log2.h>
+#include <linux/memcontrol.h>
 #include <linux/memory_hotplug.h>
 #include <linux/mm.h>
 #include <linux/mm_inline.h>
@@ -39,6 +41,7 @@
 #include <linux/pid_namespace.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
+#include <linux/sched/stat.h>
 #include <linux/sched/task.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
@@ -53,6 +56,7 @@
 #include <asm/report.h>
 #include <asm/sections.h>
 
+#include "../fs/places.h"
 #include "../../../mm/slab.h"
 
 enum use {
@@ -424,6 +428,8 @@ struct tables {
 	unsigned long empty, files, own;
 	/* Entries that are there, in the tables of files alone and in the others. */
 	unsigned long files_in, own_in;
+	/* Parts of 512 bytes, and of 1 KiB, that have an entry. */
+	unsigned long eighths, quarters;
 };
 
 static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, struct mm_walk *walk)
@@ -432,7 +438,7 @@ static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, s
 	struct tables *tables = walk->private;
 	struct vm_area_struct *vma = NULL;
 	unsigned long base = address & PMD_MASK;
-	unsigned int seen = 0;
+	unsigned int seen = 0, parts = 0;
 	pte_t *start, *pte;
 	enum kind kind;
 	spinlock_t *lock;
@@ -450,6 +456,7 @@ static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, s
 		if (pte_none(entry))
 			continue;
 		there++;
+		parts |= BIT(at / (PTRS_PER_PTE / 8));
 		if (!vma || base + at * PAGE_SIZE >= vma->vm_end) {
 			vma = vma_lookup(walk->mm, base + at * PAGE_SIZE);
 			seen |= BIT(kind_of(vma));
@@ -466,6 +473,8 @@ static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, s
 		tables->among[kind] += (seen & BIT(kind)) && !is_power_of_2(seen);
 	}
 	tables->mixed += seen && !is_power_of_2(seen);
+	tables->eighths += hweight8(parts);
+	tables->quarters += hweight8((parts | parts >> 1) & 0x55);
 	if (!there) {
 		tables->empty++;
 	} else if (!own) {
@@ -530,6 +539,8 @@ static void say_tables(void)
 		KIB(tables.files), tables.files_in, KIB(tables.own), tables.own_in, KIB(tables.empty));
 	pr_info("resident: page tables of %lu processes: %lu KiB in all levels, %lu KiB of the lowest have more than one kind\n",
 		tables.spaces, tables.bytes >> 10, KIB(tables.mixed));
+	pr_info("resident: the parts of the lowest page tables that have an entry: %lu KiB in parts of 512 bytes, %lu KiB in parts of 1 KiB\n",
+		tables.eighths / 2, tables.quarters);
 	for (kind = 0; kind < KINDS; kind++)
 		pr_info("resident: lowest page tables for %-32s %8lu KiB alone, %8lu KiB among others; %8lu mappings\n",
 			kinds[kind], KIB(tables.alone[kind]), KIB(tables.among[kind]),
@@ -558,6 +569,20 @@ static void say_sites(void)
 #endif
 }
 
+/* What there is much of, and what one of it takes: slabs and the per-CPU areas are mostly for these. */
+static void say_counts(void)
+{
+	struct mem_cgroup *group = NULL;
+	unsigned long groups = 0;
+
+	/* Those that ended and are still held by something are in it too. */
+	while ((group = mem_cgroup_iter(NULL, group, NULL)))
+		groups++;
+	pr_info("resident: %d threads with a record of %zu bytes; %lu cgroups that count memory%s\n", nr_threads,
+		sizeof(struct task_struct), groups, mem_cgroup_kmem_disabled() ? ", not the kernel's own" : "");
+	pr_info("resident: records of pages of files of the host: %lu KiB there\n", places_records() >> 10);
+}
+
 static void say(struct work_struct *work)
 {
 	struct resident *it = kvzalloc(sizeof(*it), GFP_KERNEL);
@@ -573,6 +598,7 @@ static void say(struct work_struct *work)
 		say_uses(it);
 		say_names(it);
 		say_tables();
+		say_counts();
 		say_pieces(it);
 		say_sites();
 	}
