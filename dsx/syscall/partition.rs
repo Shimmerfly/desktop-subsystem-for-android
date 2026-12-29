@@ -884,13 +884,6 @@ impl<H: Hypervisor> Compartment<H> {
         let mut ways = self.ways();
         ways.show();
         ways.not_given(guest, len);
-        let Ways {
-            tables,
-            blocks,
-            stale,
-            given,
-            ..
-        } = &mut *ways;
         let mut done = 0;
         while done < len {
             let from = at + done;
@@ -898,44 +891,72 @@ impl<H: Hypervisor> Compartment<H> {
             let here = (BLOCK - within).min(len - done);
             let whole = (memory.len - index * BLOCK).min(BLOCK);
             let base = memory.base as usize;
-            let (place, new) = blocks.place(base, index, whole).ok_or(FULL)?;
+            let (place, new) = (ways.blocks.place(base, index, whole)).ok_or(FULL)?;
             if new {
                 let start = memory.base.add((index * BLOCK) as usize);
                 self.attach(place, start, whole as usize, memory.write)?;
             }
-            let first = place + within;
-            let table = |at, table, len| {
-                if at + len as u64 > H::Format::TABLES_END {
-                    return Err(FULL);
-                }
-                // SAFETY: a table's memory lives as long as `tables`, as the fixed pages do, or
-                // until a rest, after which the host is told of the new one.
-                unsafe { self.attach(at, table, len, true) }
-            };
-            let mut kept = 0;
-            tables.put(
-                guest + done,
-                here / PAGE,
-                |page| H::Format::page_entry(first + page * PAGE, access),
-                table,
-                |before, now| {
-                    *stale |= H::Format::takes_away(before, now);
-                    kept += u64::from(H::Format::leads_to(before) == H::Format::leads_to(now));
-                },
-            )?;
-            // Pages that were there already, with another access, were taken up then.
-            if kept * PAGE < here {
-                given.push(Given {
-                    guest: guest + done,
-                    at: first,
-                    len: here,
-                    write: access.write,
-                });
-                if given.len() == GIVEN {
-                    self.take_up(given);
-                }
-            }
+            self.lead(&mut ways, guest + done, place + within, here, access)?;
             done += here;
+        }
+        Ok(())
+    }
+
+    /// As [`Compartment::attach_part`], for memory that is attached at `at` of the compartment already, or
+    /// whose addresses are ([`Compartment::attach_addresses`]).
+    pub fn attach_there(&self, guest: u64, at: u64, len: u64, access: Access) -> Result<(), Error> {
+        debug_assert!(guest + len <= H::Format::USER_END);
+        let mut ways = self.ways();
+        ways.show();
+        ways.not_given(guest, len);
+        self.lead(&mut ways, guest, at, len, access)
+    }
+
+    /// Has the page tables lead from the `len` bytes at `guest` to those at `at` of the compartment.
+    fn lead(
+        &self,
+        ways: &mut Ways<H::Format>,
+        guest: u64,
+        at: u64,
+        len: u64,
+        access: Access,
+    ) -> Result<(), Error> {
+        let Ways {
+            tables,
+            stale,
+            given,
+            ..
+        } = ways;
+        let table = |at, table, len| {
+            if at + len as u64 > H::Format::TABLES_END {
+                return Err(FULL);
+            }
+            // SAFETY: a table's memory lives as long as `tables`, as the fixed pages do, or
+            // until a rest, after which the host is told of the new one.
+            unsafe { self.attach(at, table, len, true) }
+        };
+        let mut kept = 0;
+        tables.put(
+            guest,
+            len / PAGE,
+            |page| H::Format::page_entry(at + page * PAGE, access),
+            table,
+            |before, now| {
+                *stale |= H::Format::takes_away(before, now);
+                kept += u64::from(H::Format::leads_to(before) == H::Format::leads_to(now));
+            },
+        )?;
+        // Pages that were there already, with another access, were taken up then.
+        if kept * PAGE < len {
+            given.push(Given {
+                guest,
+                at,
+                len,
+                write: access.write,
+            });
+            if given.len() == GIVEN {
+                self.take_up(given);
+            }
         }
         Ok(())
     }

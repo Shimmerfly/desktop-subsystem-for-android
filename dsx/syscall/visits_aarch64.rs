@@ -272,12 +272,12 @@ impl Visits {
                     address,
                     syndrome,
                 } => match kernels(at) {
-                    Some(from) => Came::To(Exit::KernelMemory { from }),
+                    // A page of the program's may be the kernel's memory too, and its own code reaches for
+                    // that by an address of the program's.
+                    Some(from) if !self.in_own(on)? => Came::To(Exit::KernelMemory { from }),
                     // A page of the program's that the kernel's code reached for: its process goes on.
-                    None if self.in_kernel(on)? => {
-                        Came::To(Exit::KernelFault { syndrome, address })
-                    }
-                    None => Came::Other(Left::Memory {
+                    _ if self.in_kernel(on)? => Came::To(Exit::KernelFault { syndrome, address }),
+                    _ => Came::Other(Left::Memory {
                         at,
                         address,
                         syndrome,
@@ -297,10 +297,19 @@ impl Visits {
     }
 
     fn in_kernel(&self, on: &impl Processor) -> Result<bool, Error> {
+        Ok(self.stands_in(on)? == Stands::Kernel)
+    }
+
+    /// Whether the thread is in its own code.
+    fn in_own(&self, on: &impl Processor) -> Result<bool, Error> {
+        Ok(self.stands_in(on)? == Stands::Own)
+    }
+
+    fn stands_in(&self, on: &impl Processor) -> Result<Stands, Error> {
         let [at, state] = on.get(&[Reg::Pc, Reg::Pstate])?[..] else {
             unreachable!("two registers")
         };
-        Ok(stands(at, state) == Stands::Kernel)
+        Ok(stands(at, state))
     }
 
     /// A stop took the thread out at `at`. `None` when it is on the way in or out, from where it goes on:
@@ -768,6 +777,8 @@ mod tests {
                 }),
             ),
             (0x5000, false, None),
+            // The program's own page, which is in the kernel's memory.
+            (0x9000, false, None),
         ] {
             let (mut thread, visits) = Thread::raised(way::CALL, Kernel::Returns);
             (thread.cpu.pc, thread.el1) = (way::ENTER, in_kernel);
