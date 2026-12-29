@@ -48,6 +48,8 @@ It adds:
 - streams of apps that may use the color buffers and Vulkan objects of
   their own process alone, and the color buffers another process gave
   them the key of, where the embedder says which streams are an app's;
+- a color buffer read from the layout a render pass left it in, for a
+  guest that presents it without a barrier;
 - a render thread that sleeps, rather than spins, while it waits for a
   guest call's turn, and stops waiting once the guest process has ended;
 - memory that is returned to the host: retired resources, device
