@@ -218,7 +218,16 @@ function Test-AppGroup([string]$When) {
     $parents = @($all | Where-Object { $_.ExecutablePath -like '*\group\*' })
     $guests = @($all | Where-Object { $_.ExecutablePath -like '*\process\*' })
     $windows = @($all | Where-Object { $_.ExecutablePath -notlike '*\group\*' -and $_.ExecutablePath -notlike '*\process\*' })
-    if ($parents.Count -ne 1) { $problems.Add("$When`: $($parents.Count) processes group those of $Package, not one") ; return }
+    if ($parents.Count -ne 1) {
+        # The kernel's console and the window manager say why an app has no such process.
+        $why = foreach ($log in @(Get-ChildItem -LiteralPath $logs -Filter 'android-*.log') + @(Get-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'DSA\logs\dsa-wm.log') -ErrorAction SilentlyContinue)) {
+            Select-String -LiteralPath $log.FullName -SimpleMatch -Pattern "$Package is shown one process at a time", 'is no child of its app' -ErrorAction SilentlyContinue |
+                ForEach-Object { "$($log.Name): $($_.Line)" }
+        }
+        $why | Select-Object -Unique -Last 4 | ForEach-Object { Write-Host "$When`: $_" }
+        $problems.Add("$When`: $($parents.Count) processes group those of $Package, not one: $($why ? @($why)[-1] : 'no log says why')")
+        return
+    }
     if ($guests.Count -eq 0) { $problems.Add("$When`: no process of $Package runs from the app's own program") }
     if ($windows.Count -ne 1) { $problems.Add("$When`: $($windows.Count) processes show the windows of $Package, not one") }
     foreach ($one in $guests + $windows) {
