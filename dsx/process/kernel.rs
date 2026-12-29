@@ -54,7 +54,7 @@ fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) fn wait_of(reply: &Reply) -> Wait {
     match reply {
         Reply::Return(_) | Reply::Resume | Reply::SetFrame(_) | Reply::Pass(_) => Wait::Code,
-        Reply::End | Reply::Exit(_) => Wait::Code,
+        Reply::End | Reply::Again | Reply::Exit(_) => Wait::Code,
         Reply::Apply => Wait::Changes,
         Reply::Renew { .. } => Wait::Program,
         Reply::Empty => Wait::Empty,

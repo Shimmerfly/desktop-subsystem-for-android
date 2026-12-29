@@ -86,6 +86,12 @@ void hosted_regs_whole(struct task_struct *task)
 		syscall_set_return_value(task, &thread->regs, 0, result);
 }
 
+void hosted_regs_general(void)
+{
+	if (!hosted_is_inside())
+		hosted_regs_whole(current);
+}
+
 void hosted_regs_change(struct task_struct *task)
 {
 	hosted_regs_whole(task);
@@ -216,8 +222,7 @@ static void guest_signals(struct pt_regs *regs)
 	 * A frame has the general registers, which are all here in the compartment too, and the extended ones,
 	 * which hosted_signal_frame() takes itself. Whoever wants more takes it, and leaves for that.
 	 */
-	if (!hosted_is_inside())
-		hosted_regs_whole(current);
+	hosted_regs_general();
 	handled = get_signal(&signal);
 	/* A debugger that gave the thread other registers says so here: no call is made again. */
 	if (syscall_get_nr(current, regs) == -1)
@@ -285,7 +290,8 @@ static bool all_handled(void)
 	spin_lock_irq(&task->sighand->siglock);
 	waits = (task->pending.signal.sig[0] | shared->shared_pending.signal.sig[0]) &
 		~task->blocked.sig[0];
-	all = waits && !shared->flags && !shared->group_exec_task && !task->jobctl;
+	/* The first program is kept from signals that it has no handler for, and only from those. */
+	all = waits && !(shared->flags & ~SIGNAL_UNKILLABLE) && !shared->group_exec_task && !task->jobctl;
 	for_each_set_bit(number, &waits, _NSIG) {
 		__sighandler_t handler = task->sighand->action[number].sa.sa_handler;
 
@@ -303,7 +309,7 @@ bool hosted_signals_inside(void)
 	 * A call that changed the program's memory ends first: the frame is written to that memory, and the
 	 * program's process may still have it as it was. So with what another thread changed.
 	 */
-	if (!hosted_is_inside() || current->ptrace || door->owes || door->changes_only || door->files_to ||
+	if (!hosted_is_inside() || current->ptrace || door->owes || door->changes_only || door->takes_to ||
 	    hosted_queue_waits(current->mm) || !all_handled())
 		return false;
 	guest_signals(&current->thread.regs);

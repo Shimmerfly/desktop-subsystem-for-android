@@ -929,12 +929,19 @@ impl std::fmt::Display for Told<'_> {
                 us(Work::PieceAttaching)
             )?;
         }
-        let left = [Work::LeftAtFault, Work::LeftStopped, Work::LeftWithoutPiece].map(count);
+        let left = [
+            Work::LeftByItself,
+            Work::LeftAtFault,
+            Work::LeftStopped,
+            Work::LeftWithoutPiece,
+        ]
+        .map(count);
         if left.iter().any(|&one| one != 0) {
-            let [fault, stopped, without] = left;
+            let [itself, fault, stopped, without] = left;
             write!(
                 to,
-                ", left the kernel's code {fault} times by itself, {stopped} stopped and {without} \
+                ", left the kernel's code {itself} times by itself, {fault} at a fault, {stopped} \
+                 stopped and {without} \
                  without a piece, {} of them in no call",
                 count(Work::LeftNoCall)
             )?;
@@ -1167,7 +1174,7 @@ mod tests {
             "{second}"
         );
         assert!(
-            second.contains(" 0 times by itself, 1 stopped and 0 without a piece,"),
+            second.contains(" 0 times by itself, 0 at a fault, 1 stopped and 0 without a piece,"),
             "{second}"
         );
         assert!(

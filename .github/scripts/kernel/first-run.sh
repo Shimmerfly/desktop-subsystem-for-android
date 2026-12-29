@@ -9,7 +9,8 @@
 #     <folder of the built programs> [<archive of first files> [<seconds>]]
 #
 # DATA_KEY is the key of the data's disk, ECHO_PIPE the pipe that the host's program answers at, and
-# PROCESSOR_TIME the file for what used the host's processors (cpu-use.ps1).
+# PROCESSOR_TIME the file for what used the host's processors (cpu-use.ps1). GUEST_MEMORY is how many MiB the kernel
+# has, 96 where nothing is said, and KERNEL_WORDS what is on its command line besides.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1
@@ -43,5 +44,5 @@ export PEER_ADDRESS="$shared/peer.addr"
 # The program reads a line from its console: the host process is given it on its own input, which it
 # passes to the kernel, after the key of the data's disk. A file in the folder is lost while the program has
 # it mapped.
-printf '%sdsx\n' "$DATA_KEY" | "$here/timed.sh" "$seconds" "$built/examples/lose.exe" "$shared" "$built/examples/echo.exe" dsx.test.echo "$built/dsx-process-kernel.exe" --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$shared" --memory 96 --first-files "$archive" "$out/vmlinux" "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$said" 2>&1 || status=$?
+printf '%sdsx\n' "$DATA_KEY" | "$here/timed.sh" "$seconds" "$built/examples/lose.exe" "$shared" "$built/examples/echo.exe" dsx.test.echo "$built/dsx-process-kernel.exe" --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$shared" --memory "${GUEST_MEMORY:-96}" --first-files "$archive" "$out/vmlinux" "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img${KERNEL_WORDS:+ $KERNEL_WORDS}" > "$said" 2>&1 || status=$?
 echo "the host process ended with $status (124: it was still running after $seconds seconds)"

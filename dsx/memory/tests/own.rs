@@ -299,6 +299,46 @@ fn fr48_a_page_is_there_again_only_once_no_thread_knows_the_one_before() {
     assert_eq!(code.2.get() - before, 1);
 }
 
+/// A call that takes much away says so a part at a time: these pages are nowhere, and their memory goes back.
+/// The threads that run are told once before the memory of all of them goes, and not for each part.
+#[test]
+fn x_fr33_the_parts_a_call_takes_away_are_told_to_the_threads_together() {
+    let (_pool, mut space, code) = space();
+    space
+        .apply(&code, [own(AT, 8, 4, Access::READ_WRITE)])
+        .unwrap();
+    for page in 0..8 {
+        code.write(AT + page * PAGE, 7);
+    }
+    let parts = (0..4).flat_map(|part| {
+        [
+            Change::Unmap {
+                guest: AT + 2 * part * PAGE,
+                pages: 2,
+            },
+            Change::Drop {
+                pages: 2,
+                at: (4 + 2 * part) * PAGE,
+                own: (4 + 2 * part) * PAGE,
+            },
+        ]
+    });
+    let told = code.2.get();
+    space.apply(&code, parts).unwrap();
+    assert_eq!(
+        code.2.get() - told,
+        2,
+        "before the memory goes, and at the end"
+    );
+    assert_eq!(code.3.get(), 1, "they lie side by side");
+    space
+        .apply(&code, [own(AT, 8, 4, Access::READ_WRITE)])
+        .unwrap();
+    for page in 0..8 {
+        assert_eq!(code.read(AT + page * PAGE), 0);
+    }
+}
+
 /// Those that begin to run are told as soon as everything is in place, and not before: also what is
 /// attached last, and never when a page was left out.
 #[test]
@@ -458,6 +498,62 @@ fn nfr4_a_page_that_the_kernels_code_attached_is_the_processs_as_any_other() {
     assert_eq!(code.read(there), 0);
     // There is no room to speak of where the page is not.
     space.apply(&code, [whole(AT + 4 * PAGE, 1)]).unwrap();
+}
+
+/// The kernel's code takes a page away and gives it back in one go. No thread knows the way to it any more by the
+/// time its memory goes.
+#[test]
+fn x_fr33_a_page_that_goes_at_once_keeps_its_memory_until_it_is_forgotten() {
+    /// Whether something was taken away since the threads forgot last.
+    struct Known<'a>(&'a Pages, Cell<bool>, Cell<u32>);
+    impl Attach for Known<'_> {
+        type Error = Error;
+        unsafe fn attach(&self, to: u64, of: Memory, at: u64, len: u64, how: Access) -> Result<()> {
+            // SAFETY: the caller's contract.
+            unsafe { self.0.attach(to, of, at, len, how) }
+        }
+        fn detach(&self, guest: u64, len: u64) -> Result<()> {
+            self.1.set(true);
+            self.0.detach(guest, len)
+        }
+        fn settle(&self) -> Result<()> {
+            self.1.set(false);
+            self.0.settle()
+        }
+        fn release(&self, memory: Memory) -> Result<()> {
+            self.0.release(memory)
+        }
+        fn host<T>(&self, step: Step, work: impl FnOnce() -> T) -> T {
+            if matches!(step, Step::Drop) {
+                assert!(!self.1.get(), "a thread may still know the way");
+                self.2.set(self.2.get() + 1);
+            }
+            work()
+        }
+    }
+    let (_pool, mut space, code) = space();
+    let code = Known(&code, Cell::default(), Cell::default());
+    space
+        .apply(&code, [own(AT, 2, 1, Access::READ_WRITE)])
+        .unwrap();
+    code.0.write(AT, 7);
+    let gone = [
+        Change::Unmap {
+            guest: AT,
+            pages: 2,
+        },
+        Change::Drop {
+            pages: 2,
+            at: PAGE,
+            own: PAGE,
+        },
+    ];
+    space.apply(&code, gone).unwrap();
+    assert_eq!(code.2.get(), 1, "both pages go together");
+    space
+        .apply(&code, [own(AT, 1, 1, Access::READ_WRITE)])
+        .unwrap();
+    assert_eq!(code.0.read(AT), 0, "the page comes back as zeros");
 }
 
 /// A compartment that counts how often the host is asked to have pages of the process's own be there.

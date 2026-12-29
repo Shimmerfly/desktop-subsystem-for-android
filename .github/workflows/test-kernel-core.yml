@@ -22,6 +22,10 @@
 #
 # With the input spawns_only there are only build and windows-spawns: to look for what goes wrong once in
 # thousands of processes, on one branch after another, without all the rest.
+#
+# With the input shortage_only there are only windows-lost, which needs no kernel and starts at once, and build ->
+# windows-shortage and windows-told. The first two fill the memory of the computer they run on. With told_only as well
+# there is only the last, on many computers, to say how often something goes wrong.
 
 name: Core kernel test
 
@@ -58,6 +62,16 @@ on:
         type: boolean
         required: false
         default: false
+      shortage_only:
+        description: "Only fill the memory of Windows computers on x64: what becomes of pages that were given back, and of the kernel meanwhile"
+        type: boolean
+        required: false
+        default: false
+      told_only:
+        description: "With shortage_only: fill no memory, and only tell the kernel of a shortage, on many Windows computers"
+        type: boolean
+        required: false
+        default: false
   # Checks (checks.yml) runs it as one of its jobs when asked to.
   workflow_call:
     inputs:
@@ -88,6 +102,16 @@ on:
         default: false
       spawns_only:
         description: "Only build the kernel for Windows on x64 and start thousands of children on it"
+        type: boolean
+        required: false
+        default: false
+      shortage_only:
+        description: "Only fill the memory of Windows computers on x64: what becomes of pages that were given back, and of the kernel meanwhile"
+        type: boolean
+        required: false
+        default: false
+      told_only:
+        description: "With shortage_only: fill no memory, and only tell the kernel of a shortage, on many Windows computers"
         type: boolean
         required: false
         default: false
@@ -240,7 +264,7 @@ jobs:
       # how long some things take. So its whole run on Windows is with a kernel that has none, as the
       # products' have. The first program and its disks are the same.
       - name: Build the same kernel without the checks
-        if: ${{ inputs.against == '' }}
+        if: ${{ inputs.against == '' && !inputs.shortage_only }}
         run: |
           cp dsx/kernel/linux/tests/init.config "$DSX_KERNEL_CONFIG"
           dsx/kernel/linux/build.sh config
@@ -250,6 +274,7 @@ jobs:
           bash .github/scripts/kernel/core-build.sh build
 
       - name: Upload the kernel without the checks
+        if: ${{ !inputs.shortage_only }}
         uses: actions/upload-artifact@v4
         with:
           name: core-kernel-image-without-checks
@@ -279,7 +304,7 @@ jobs:
   # wait for it.
   linux:
     name: Start the core's kernel in a host process (linux, x86_64)
-    if: ${{ !inputs.spawns_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -834,7 +859,7 @@ jobs:
   # code, so it is compiled natively there, as the x86-64 one is on x86-64.
   build-arm64:
     name: Build the core's kernel (arm64)
-    if: ${{ !inputs.spawns_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     env:
@@ -958,7 +983,7 @@ jobs:
   # Mac's runner has no hypervisor to run it with, and a kernel's build needs no Mac.
   build-macos:
     name: Build the core's kernel for macOS (arm64)
-    if: ${{ !inputs.spawns_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     env:
@@ -1607,7 +1632,7 @@ jobs:
 
   build-tests:
     name: Build the kernel that tests itself (x86_64)
-    if: ${{ !inputs.spawns_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -1687,7 +1712,7 @@ jobs:
 
   build-locks:
     name: Build the kernel whose waiters for a lock sleep (${{ matrix.arch }})
-    if: ${{ !inputs.spawns_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -1826,7 +1851,7 @@ jobs:
 
   build-android:
     name: Build the kernel with Android's options (x86_64)
-    if: ${{ !inputs.spawns_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -1912,7 +1937,7 @@ jobs:
   # The code of the host is made for Windows on ARM64 too. It needs no kernel.
   windows-arm64:
     name: Compile the code for Windows on ARM64 (windows, x64)
-    if: ${{ !inputs.spawns_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -1965,7 +1990,7 @@ jobs:
 
   windows:
     name: Start the core's kernel in a host process (windows, x64)
-    if: ${{ !inputs.spawns_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
     needs: build
     runs-on: windows-latest
     timeout-minutes: 30
@@ -2153,7 +2178,7 @@ jobs:
   # not start, and a program that has no way into it is ended, so each run that passes had it there.
   windows-first:
     name: Run the kernel's first programs (windows, x64)
-    if: ${{ !inputs.spawns_only }}
+    if: ${{ !inputs.spawns_only && !inputs.shortage_only }}
     needs: build
     runs-on: windows-latest
     timeout-minutes: 45
@@ -2481,6 +2506,7 @@ jobs:
   # are left and entered more slowly than a PC's, and it has seen such orders that no PC had.
   windows-spawns:
     name: Start thousands of children one after another (windows, x64, computer ${{ matrix.computer }})
+    if: ${{ !inputs.shortage_only }}
     needs: build
     runs-on: windows-latest
     timeout-minutes: 60
@@ -2608,6 +2634,181 @@ jobs:
         working-directory: dsx
         run: |
           bash ../.github/scripts/kernel/spawns.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/spawns.txt" ../.github/scripts/kernel/timed.sh 600 target/debug/dsx-process-kernel.exe
+
+  # Whether a write of a guest process's is lost when the kernel's process gave the page back before and memory is
+  # really short. All cases go once with memory to spare before that: whether the program itself works. It says what
+  # it finds with memory short, and fails only when it cannot be run.
+  windows-lost:
+    name: Look for writes that are lost when memory is short (windows, x64, computer ${{ matrix.computer }})
+    if: ${{ inputs.shortage_only && !inputs.told_only }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The runners' processors differ from one computer to the next.
+        computer: [1, 2]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Say which processor this computer has
+        shell: pwsh
+        run: ./.github/scripts/ci/processor.ps1
+
+      # The cache of the job `windows`, which keeps it.
+      - name: Take the cargo cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
+          restore-keys: |
+            core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
+            core-kernel-cargo-windows-${{ runner.os }}-
+
+      - name: Go through all cases once with memory to spare
+        timeout-minutes: 15
+        working-directory: dsx
+        run: |
+          cargo build -q --release -p dsx-syscall --example lost
+          timeout 300 target/release/examples/lost.exe try
+
+      - name: See whether what is written after a page was given back stays
+        timeout-minutes: 30
+        working-directory: dsx
+        run: |
+          status=0
+          timeout 1500 target/release/examples/lost.exe fill > "$RUNNER_TEMP/lost.txt" 2>&1 || status=$?
+          echo "it ended with $status" >> "$RUNNER_TEMP/lost.txt"
+          cat "$RUNNER_TEMP/lost.txt"
+          { echo '```'; cat "$RUNNER_TEMP/lost.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+  # The kernel with the checks while Windows is short of memory again and again, with only some of what it does then:
+  # which of them breaks it is what is asked.
+  windows-shortage:
+    name: Run many processes while memory is short (windows, x64, ${{ matrix.does }})
+    if: ${{ inputs.shortage_only && !inputs.told_only }}
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        does: ["none", "files", "round", "files,round", "files,walks,round"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Say which processor this computer has
+        shell: pwsh
+        run: ./.github/scripts/ci/processor.ps1
+
+      # The cache of the job `windows`, which keeps it.
+      - name: Take the cargo cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
+          restore-keys: |
+            core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
+            core-kernel-cargo-windows-${{ runner.os }}-
+
+      - name: Download the kernel with the checks
+        uses: actions/download-artifact@v4
+        with:
+          name: core-kernel-image
+          path: .scratch/kernel-core/out
+
+      # Each run is made whatever became of the ones before. How often Windows said that memory is low, and how often
+      # the kernel heard of it, is said too: a run without that says nothing.
+      - name: Have the first program run another in thousands of processes while memory is short
+        timeout-minutes: 80
+        working-directory: dsx
+        env:
+          ECHO_PIPE: '\\.\pipe\dsx.test.echo'
+          GUEST_MEMORY: "2048"
+          KERNEL_WORDS: "hosted_shortage_test=${{ matrix.does }}"
+          RUN_SECONDS: "600"
+        run: |
+          cargo build -q --release -p dsx-memory --example short
+          cargo build -q -p dsx-process --example lose --example echo
+          cargo build -q -p dsx-process --bins --features settle-dump
+          target/release/examples/short.exe 3 6 4500 > "$RUNNER_TEMP/short.txt" 2>&1 &
+          short=$!
+          failed=0
+          bash ../.github/scripts/kernel/again.sh many ../.scratch/kernel-core/out "$RUNNER_TEMP" 6 target/debug || failed=1
+          kill "$short" 2> /dev/null || true
+          tail -n 40 "$RUNNER_TEMP/short.txt"
+          for said in "$RUNNER_TEMP"/guest-*.txt; do
+            echo "$(basename "$said"): the kernel heard $(grep -ac "hosted_shortage: the host's memory is short" "$said" || true) times that memory is short"
+          done | tee "$RUNNER_TEMP/heard.txt"
+          { echo '```'; echo "$KERNEL_WORDS"; cat "$RUNNER_TEMP/heard.txt"; tail -n 3 "$RUNNER_TEMP/short.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $failed
+
+  # The same with much of a file mapped by many programs, and a kernel that is only told of a shortage: no memory is
+  # filled. Every table of every program is compared with the records of its pages before and after.
+  windows-told:
+    name: Drop files that programs have mapped again and again (windows, x64, ${{ matrix.does }}, computer ${{ matrix.computer }})
+    if: ${{ inputs.shortage_only }}
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # Without `round` nothing hurries a round of reports, and `look` waits for its end.
+        does: ${{ fromJSON(inputs.told_only && '["used,walks,round", "used,walks,round,look", "round", "used,walks"]' || '["files,walks,round,look", "used,look", "round,look", "used,walks,round"]') }}
+        computer: ${{ fromJSON(inputs.told_only && '[1, 2, 3, 4]' || '[1]') }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Say which processor this computer has
+        shell: pwsh
+        run: ./.github/scripts/ci/processor.ps1
+
+      # The cache of the job `windows`, which keeps it.
+      - name: Take the cargo cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
+          restore-keys: |
+            core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
+            core-kernel-cargo-windows-${{ runner.os }}-
+
+      - name: Download the kernel with the checks
+        uses: actions/download-artifact@v4
+        with:
+          name: core-kernel-image
+          path: .scratch/kernel-core/out
+
+      - name: Have programs use a file while its pages are dropped
+        timeout-minutes: 45
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process --bins --features settle-dump
+          failed=0
+          for between in 2000 200; do
+            bash ../.github/scripts/kernel/shortage.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/told-$between" "$between" "${{ matrix.does }}" ../.github/scripts/kernel/timed.sh 900 target/debug/dsx-process-kernel.exe || failed=1
+          done
+          exit $failed
 
   windows-tests:
     name: Run the kernel's own tests of BPF's programs, its memory and its mappings (windows, x64)
@@ -2963,7 +3164,7 @@ jobs:
           # An allocation that needs the free blocks the host is being told of waits for them and
           # gets them, instead of the kernel being out of memory with most of it free.
           grep -a "hosted_report: " "$RUNNER_TEMP/tests.txt" || true
-          if [ "$(grep -a -c "hosted_report: PASSED" "$RUNNER_TEMP/tests.txt")" -ne 2 ]; then
+          if [ "$(grep -a -c "hosted_report: PASSED" "$RUNNER_TEMP/tests.txt")" -ne 3 ]; then
             echo "an allocation did not get the free memory that a report held" >&2
             grep -a "hosted_report\|oom\|deadlocked on memory" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
