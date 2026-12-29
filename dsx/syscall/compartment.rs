@@ -776,6 +776,13 @@ fn repeats(instruction: [u8; 3]) -> Option<Repeats> {
 }
 
 impl Thread<'_> {
+    /// Has this thread and `other` have a processor each, as two that run at once do.
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    pub(crate) fn sits_beside(&self, other: &Thread<'_>) {
+        let used = self.host.sit().unwrap();
+        drop((other.host.sit().unwrap(), used));
+    }
+
     /// After [`Exit::Memory`] and [`Exit::Touched`]: how many bytes the instruction that touched is
     /// still to write, and whether it copies them, where it is one that repeats.
     #[cfg(feature = "counts")]

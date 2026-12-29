@@ -1477,6 +1477,7 @@ impl<H: Hypervisor> Drop for Thread<'_, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::processors::AT_ONCE;
     use crate::x86_64::{TABLES_AT, X64};
     use crate::Pages;
     use std::cell::{Cell, RefCell};
@@ -1490,6 +1491,8 @@ mod tests {
     thread_local! {
         static MEANWHILE: RefCell<Option<Meanwhile>> = const { RefCell::new(None) };
         static MADE: Cell<u32> = const { Cell::new(0) };
+        /// What a test does as a processor is made.
+        static MAKING: RefCell<Option<Meanwhile>> = const { RefCell::new(None) };
         /// The most processors of a partition, and whether the host refuses to make one.
         static MOST: Cell<u32> = const { Cell::new(1) };
         static REFUSES: Cell<bool> = const { Cell::new(false) };
@@ -1545,6 +1548,9 @@ mod tests {
             Ok(())
         }
         fn make(&self, _: u32) -> Result<(), Error> {
+            if let Some(meanwhile) = MAKING.take() {
+                meanwhile();
+            }
             match REFUSES.get() {
                 true => Err(Error {
                     call: "making a processor",
@@ -1746,27 +1752,64 @@ mod tests {
     #[test]
     fn x_fr2_a_processor_that_is_made_later_runs_after_one_that_was_there_did() {
         MOST.set(2);
-        // A thread takes the other one's processor when that rested for long, as on a busy computer.
-        let two = (0..1000).any(|_| {
-            let (compartment, _page) = with_a_page::<false>();
-            let mut first = compartment.thread().unwrap();
-            let mut second = compartment.thread().unwrap();
-            first.run().unwrap();
-            first.run().unwrap();
-            assert!(PASSES.take().is_empty(), "there is no later one");
-            second.run().unwrap();
-            if compartment.processors() < 2 {
-                assert!(PASSES.take().is_empty());
-                return false;
-            }
-            assert_eq!(PASSES.take(), [0]);
-            for thread in [&mut first, &mut second] {
+        let (compartment, _page) = with_a_page::<false>();
+        let mut first = compartment.thread().unwrap();
+        let mut second = compartment.thread().unwrap();
+        first.run().unwrap();
+        first.run().unwrap();
+        // The second is made while the first is used.
+        drop((first.sit().unwrap(), second.sit().unwrap()));
+        assert_eq!(compartment.processors(), 2);
+        assert!(PASSES.take().is_empty(), "nothing ran on the later one");
+        second.run().unwrap();
+        assert_eq!(PASSES.take(), [0]);
+        for thread in [&mut first, &mut second] {
+            thread.run().unwrap();
+        }
+        assert!(PASSES.take().is_empty(), "it is over");
+    }
+
+    /// The hypervisor keeps memory for each processor. With as many as the host runs threads at once, those
+    /// that rest go round, however short that was, and only a thread that finds all in use has one more.
+    #[test]
+    fn nfr1_no_more_processors_than_the_host_runs_threads_at_once_unless_all_are_used() {
+        MOST.set(8);
+        AT_ONCE.set(Some(2));
+        let (compartment, _page) = with_a_page::<false>();
+        let mut threads = [(); 6].map(|()| compartment.thread().unwrap());
+        drop((threads[0].sit().unwrap(), threads[1].sit().unwrap()));
+        for _ in 0..50 {
+            for thread in &mut threads {
                 thread.run().unwrap();
             }
-            assert!(PASSES.take().is_empty(), "it is over");
-            true
-        });
-        assert!(two, "the threads always shared a processor");
+        }
+        assert_eq!(compartment.processors(), 2);
+        let used = (threads[0].sit().unwrap(), threads[1].sit().unwrap());
+        // It may have what the other two wait for.
+        drop(threads[2].sit().unwrap());
+        assert_eq!(compartment.processors(), 3);
+        drop(used);
+    }
+
+    /// To make a processor takes the host milliseconds. A thread that needs one meanwhile has the first that
+    /// comes to rest.
+    #[test]
+    fn nfr4_a_processor_that_rests_is_had_while_another_one_is_made() {
+        MOST.set(8);
+        let (compartment, _page) = with_a_page::<false>();
+        // What a test does as a processor is made outlives what borrows the compartment.
+        let compartment: &'static Compartment<_> = Box::leak(Box::new(compartment));
+        let [first, second, mut third] = [(); 3].map(|()| compartment.thread().unwrap());
+        let first: &'static Thread<'_, _> = Box::leak(Box::new(first));
+        let used = first.sit().unwrap();
+        MAKING.set(Some(Box::new(move || {
+            drop(used);
+            third.run().unwrap();
+            assert_eq!(compartment.processors(), 1);
+        })));
+        assert_eq!(second.sit().unwrap().index, 1);
+        assert!(MAKING.take().is_none());
+        assert_eq!(compartment.processors(), 2);
     }
 
     /// A thread that begins to run need not wait for one that runs already. Whoever took something

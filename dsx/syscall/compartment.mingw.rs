@@ -1645,8 +1645,8 @@ mod tests {
     }
 
     /// A thread that begins now finds the page that is there, and writes to that one.
-    fn a_later_thread_has_the_new_page(compartment: &crate::Compartment, data: &Pages) {
-        let mut later = swaps(compartment, 0, WROTE);
+    /// `later` is one that writes [`WROTE`].
+    fn a_later_thread_has_the_new_page(mut later: crate::Thread<'_>, data: &Pages) {
         assert_eq!(later.run().unwrap(), Exit::Syscall);
         let found = later.get(&[Reg::Rax]).unwrap()[0] as u8;
         assert_eq!(found, NEW, "it found the page that went");
@@ -1658,27 +1658,26 @@ mod tests {
     #[test]
     fn x_fr2_a_later_thread_reaches_no_page_that_went_while_the_others_wait() {
         let Some(_turn) = hypervisor() else { return };
-        let mut two = 0;
         for _ in 0..20 {
             let (compartment, _text, data) = with_a_page_that_goes();
             let mut first = swaps(&compartment, 0, OLD);
             assert_eq!(first.run().unwrap(), Exit::Syscall);
             goes(&data);
-            a_later_thread_has_the_new_page(&compartment, &data);
+            let later = swaps(&compartment, 0, WROTE);
+            first.sits_beside(&later);
+            assert_eq!(compartment.processors(), 2);
+            a_later_thread_has_the_new_page(later, &data);
             // It goes on with its own registers, whoever had its processor.
             assert_eq!(first.get(&[Reg::Rbx, Reg::Rcx]).unwrap()[0], SWAPPED);
             first.set(&[(Reg::Rip, Value::Word(CODE))]).unwrap();
             assert_eq!(first.run().unwrap(), Exit::Syscall);
             assert_eq!(first.get(&[Reg::Rax]).unwrap()[0] as u8, WROTE);
-            two += usize::from(compartment.processors() == 2);
         }
-        assert_ne!(two, 0, "the threads always shared a processor");
     }
 
     #[test]
     fn x_fr2_a_later_thread_reaches_no_page_that_went_after_the_compartment_rested() {
         let Some(_turn) = hypervisor() else { return };
-        let mut two = 0;
         for _ in 0..20 {
             let (compartment, _text, data) = with_a_page_that_goes();
             let mut first = swaps(&compartment, 0, OLD);
@@ -1689,10 +1688,11 @@ mod tests {
             first.set(&[(Reg::Rip, Value::Word(CODE))]).unwrap();
             assert_eq!(first.run().unwrap(), Exit::Syscall);
             goes(&data);
-            a_later_thread_has_the_new_page(&compartment, &data);
-            two += usize::from(compartment.processors() == 2);
+            let later = swaps(&compartment, 0, WROTE);
+            first.sits_beside(&later);
+            assert_eq!(compartment.processors(), 2);
+            a_later_thread_has_the_new_page(later, &data);
         }
-        assert_ne!(two, 0, "the threads always shared a processor");
     }
 
     #[test]
@@ -1712,7 +1712,7 @@ mod tests {
                     std::thread::yield_now();
                 }
                 goes(&data);
-                a_later_thread_has_the_new_page(&compartment, &data);
+                a_later_thread_has_the_new_page(swaps(&compartment, 0, WROTE), &data);
                 assert_eq!(compartment.processors(), 2);
                 assert!(!runs.is_finished(), "it goes on by itself");
                 compartment.stop(place.recv().unwrap()).unwrap();
@@ -1950,6 +1950,67 @@ mod tests {
         for page in (0..PIECE).step_by(4096) {
             enter_kernel(&thread, &kernel, kernel.base + DATA + page);
             assert!(matches!(thread.run().unwrap(), Exit::Broken { .. }));
+        }
+    }
+
+    /// A thread may wait where the kernel's code left the compartment, with all that it has there. It goes on
+    /// at that place when the partition went meanwhile.
+    #[test]
+    fn nfr1_a_thread_in_the_kernels_code_goes_on_there_after_the_partition_went() {
+        const LEAVES: usize = 10;
+        #[rustfmt::skip]
+        const CODE: &[u8] = &[
+            // mov rax, [rbx]; inc rax; mov [rbx], rax; hlt
+            0x48, 0x8B, 0x03, 0x48, 0xFF, 0xC0, 0x48, 0x89, 0x03, 0xF4,
+            // swapgs; add rax, r15; add rax, gs:[0]; mov [rbx], rax; hlt
+            0x0F, 0x01, 0xF8, 0x4C, 0x01, 0xF8,
+            0x65, 0x48, 0x03, 0x04, 0x25, 0, 0, 0, 0,
+            0x48, 0x89, 0x03, 0xF4,
+        ];
+        const HALTED: Exit = Exit::Fault { vector: 13 };
+        const BEHIND_GS: usize = 64;
+        let Some(_turn) = hypervisor() else {
+            return;
+        };
+        let (kernel, mut pieces) = kernel_with(CODE);
+        let compartment = crate::Compartment::resting_with(kernel.clone());
+        let Some(compartment) = compartment.unwrap() else {
+            eprintln!("skipped: this processor has too few addresses");
+            return;
+        };
+        pieces[2].bytes_mut()[BEHIND_GS..][..8].copy_from_slice(&1000u64.to_le_bytes());
+        for (from, piece) in [(0, 0), (DATA, 2)] {
+            let memory = pieces[piece].bytes_mut().as_mut_ptr();
+            // SAFETY: the pieces outlive the threads' last run.
+            unsafe { compartment.attach_kernel(from, memory, PIECE as usize) }.unwrap();
+        }
+        let threads = [(); 3].map(|()| compartment.thread(0x40_0000, 0x60_0000).unwrap());
+        let mut threads: Vec<_> = (1u64..).zip(threads).collect();
+        for _ in 0..3 {
+            for (number, thread) in &mut threads {
+                enter_kernel(thread, &kernel, kernel.base + DATA + 8 * *number);
+                let behind = kernel.base + DATA + BEHIND_GS as u64;
+                (thread.set(&[
+                    (Reg::R15, Value::Word(100 * *number)),
+                    (Reg::KernelGsBase, Value::Word(behind)),
+                ]))
+                .unwrap();
+                assert_eq!(thread.run().unwrap(), HALTED);
+                let next = kernel.base + LEAVES as u64;
+                thread.set(&[(Reg::Rip, Value::Word(next))]).unwrap();
+            }
+            assert!(compartment.rest(std::time::Duration::ZERO).unwrap());
+            for (number, thread) in &mut threads {
+                assert_eq!(thread.run().unwrap(), HALTED, "thread {number}");
+                let place = 8 * *number as usize;
+                // SAFETY: the code that writes there does not run now.
+                let cell = unsafe {
+                    let data = pieces[2].bytes().as_ptr().add(place);
+                    data.cast::<u64>().read_volatile()
+                };
+                assert_eq!(cell, 1 + 100 * *number + 1000, "thread {number}");
+                pieces[2].bytes_mut()[place..][..8].fill(0);
+            }
         }
     }
 
