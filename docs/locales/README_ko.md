@@ -431,9 +431,9 @@ DSA가 Android에 하는 일을 다른 운영체제에 합니다. 앱마다 호�
 
 | 서브시스템 | 게스트 | 호스트 |
 | --- | --- | --- |
-| DSL, Desktop Subsystem for Linux | Linux 배포판, 기본은 Ubuntu Server | Windows, macOS, Linux, Android |
-| DSW, Windmill | Microsoft Windows용 앱 | Windows, macOS, Linux |
-| DSG, Galápagos | macOS와 iOS용 앱 | Windows, macOS, Linux |
+| DSL, Desktop Subsystem for Linux | Linux 배포판, 기본은 Ubuntu Server | Windows, macOS, Linux, Android, WASM |
+| DSW, Windmill | Microsoft Windows용 앱 | Windows, macOS, Linux, Android |
+| DSG, Galápagos | macOS와 iOS용 앱 | Windows, macOS, Linux, Android, WASM |
 
 DSA와 DSX는 코어 하나(`dsx/` 폴더)를 함께 쓰고, 두 저장소가 그 폴더를 똑같이 유지합니다.
 Android에 관한 질문, 이슈, 풀 리퀘스트는 이 저장소에서 받고, 다른 게스트에 관한 것은 DSX
