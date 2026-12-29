@@ -15,6 +15,7 @@ mod uses;
 use super::{Start, Use};
 use crate::above::host::{Above, Handed};
 use crate::child::{pipe, Attributes, Child};
+use crate::pipe::Allowed;
 use crate::tie::host::Tie;
 use dsx_base::user::{current_user_sid, text_of_sid, token_user_sid, user_token, OwnedHandle};
 use std::ffi::{c_void, OsString};
@@ -24,7 +25,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED,
@@ -239,11 +240,28 @@ fn failed(result: i32) -> Error {
 /// their programs are in, and one would write the list back without what the other had changed.
 struct Turn(HANDLE);
 
+/// Whom an object is open to that programs know each other by: this program's user, with or without the
+/// rights of an administrator, and the host's services. What an administrator's program makes is closed by
+/// itself to the same user's others, which would then have no container at all.
+fn of_this_user() -> Result<Allowed> {
+    // Once: it stays the same, and a thread that acts for somebody else may not ask.
+    static USER: OnceLock<String> = OnceLock::new();
+    let user = match USER.get() {
+        Some(user) => user,
+        None => {
+            let user = current_user_sid()?;
+            USER.get_or_init(|| user)
+        }
+    };
+    Allowed::new(&format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{user})"))
+}
+
 impl Turn {
     fn take() -> Result<Self> {
         let name = wide("Local\\dsx.rights-to-folders".as_ref());
-        // SAFETY: the name ends with a zero, and no attributes are given.
-        let turn = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+        let allowed = of_this_user()?;
+        // SAFETY: the name ends with a zero, and the attributes outlive the call.
+        let turn = unsafe { CreateMutexW(&allowed.attributes(), 0, name.as_ptr()) };
         if turn.is_null() {
             return Err(Error::last_os_error());
         }
@@ -332,8 +350,13 @@ impl Container {
         // The host keeps containers for each user apart. A start finds the container among those
         // of the user who starts the program, and the program's own folders are in the one of
         // the user it runs as.
-        user.act(|| Self::open(name))??;
+        //
+        // The user has it made and nothing else: who uses it is this program, and what says so is open to
+        // no user that a service runs programs for. It is said first, so that nobody has the host forget it.
         let mut container = Self::open(name)?;
+        let theirs = user.act(|| Self::profile(name))??;
+        // SAFETY: the identifier was made above, and nothing else holds it.
+        unsafe { FreeSid(theirs) };
         container.user = Some(user);
         Ok(container)
     }
