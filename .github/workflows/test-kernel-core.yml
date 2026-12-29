@@ -2945,6 +2945,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # And next to nothing is taken for a host that says every second that it is short.
+          if ! grep -a "hosted_shortage_turns: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel took what little there was each time the host ran short, or not when there was more" >&2
+            grep -a "hosted_shortage" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # A guest that was started to lets go of the files nothing used since it last did.
           if ! grep -a "hosted_let_go: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "files that nothing uses stayed as nobody looked at the guest, or ones that are used went" >&2
