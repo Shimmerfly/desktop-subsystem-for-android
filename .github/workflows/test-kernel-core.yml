@@ -24,7 +24,8 @@
 # thousands of processes, on one branch after another, without all the rest.
 #
 # With the input shortage_only there are only windows-lost, which needs no kernel and starts at once, and build ->
-# windows-shortage and windows-told. The first two fill the memory of the computer they run on.
+# windows-shortage and windows-told. The first two fill the memory of the computer they run on. With told_only as well
+# there is only the last, on many computers, to say how often something goes wrong.
 
 name: Core kernel test
 
@@ -66,6 +67,11 @@ on:
         type: boolean
         required: false
         default: false
+      told_only:
+        description: "With shortage_only: fill no memory, and only tell the kernel of a shortage, on many Windows computers"
+        type: boolean
+        required: false
+        default: false
   # Checks (checks.yml) runs it as one of its jobs when asked to.
   workflow_call:
     inputs:
@@ -101,6 +107,11 @@ on:
         default: false
       shortage_only:
         description: "Only fill the memory of Windows computers on x64: what becomes of pages that were given back, and of the kernel meanwhile"
+        type: boolean
+        required: false
+        default: false
+      told_only:
+        description: "With shortage_only: fill no memory, and only tell the kernel of a shortage, on many Windows computers"
         type: boolean
         required: false
         default: false
@@ -2629,7 +2640,7 @@ jobs:
   # it finds with memory short, and fails only when it cannot be run.
   windows-lost:
     name: Look for writes that are lost when memory is short (windows, x64, computer ${{ matrix.computer }})
-    if: ${{ inputs.shortage_only }}
+    if: ${{ inputs.shortage_only && !inputs.told_only }}
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
@@ -2682,7 +2693,7 @@ jobs:
   # which of them breaks it is what is asked.
   windows-shortage:
     name: Run many processes while memory is short (windows, x64, ${{ matrix.does }})
-    if: ${{ inputs.shortage_only }}
+    if: ${{ inputs.shortage_only && !inputs.told_only }}
     needs: build
     runs-on: windows-latest
     timeout-minutes: 100
@@ -2748,7 +2759,7 @@ jobs:
   # The same with much of a file mapped by many programs, and a kernel that is only told of a shortage: no memory is
   # filled. Every table of every program is compared with the records of its pages before and after.
   windows-told:
-    name: Drop files that programs have mapped again and again (windows, x64, ${{ matrix.does }})
+    name: Drop files that programs have mapped again and again (windows, x64, ${{ matrix.does }}, computer ${{ matrix.computer }})
     if: ${{ inputs.shortage_only }}
     needs: build
     runs-on: windows-latest
@@ -2756,7 +2767,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        does: ["files,walks,round,look", "used,look", "round,look", "used,walks,round"]
+        # Without `round` nothing hurries a round of reports, and `look` waits for its end.
+        does: ${{ fromJSON(inputs.told_only && '["used,walks,round", "used,walks,round,look", "round", "used,walks"]' || '["files,walks,round,look", "used,look", "round,look", "used,walks,round"]') }}
+        computer: ${{ fromJSON(inputs.told_only && '[1, 2, 3, 4]' || '[1]') }}
     defaults:
       run:
         shell: bash

@@ -108,6 +108,9 @@ static inline bool hosted_report_now(void)
 }
 #endif
 
+/* For the test of mm/report.c: whether there ever were two rounds of reports at once. */
+bool hosted_report_test_two(void);
+
 /* For the test of mm/shortage.c: what the host's word asked for is done when this returns. */
 void hosted_shortage_test_wait(void);
 /*

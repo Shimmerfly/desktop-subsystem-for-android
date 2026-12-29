@@ -281,14 +281,52 @@ static struct notifier_block reported_back = {
 /* A round as reporting does it, which `round` calls. NULL until there can be one. */
 static work_func_t reports;
 
-/* A round of reports, and what is done once its blocks are back on the allocator's lists. */
+#if defined(CONFIG_HOSTED_TEST_MEMORY) || defined(CONFIG_HOSTED_TEST_PAGES_USED)
+/* The rounds that are under way, and whether there ever were two at once. */
+static atomic_t under_way = ATOMIC_INIT(0);
+static bool two_at_once;
+
+bool hosted_report_test_two(void)
+{
+	return READ_ONCE(two_at_once);
+}
+
+static void round_begins(void)
+{
+	if (atomic_inc_return(&under_way) == 1)
+		return;
+	WRITE_ONCE(two_at_once, true);
+	if (IS_ENABLED(CONFIG_HOSTED_TEST_PAGES_USED))
+		panic("hosted: a round of reports begins while another one is under way\n");
+}
+
+static void round_ends(void)
+{
+	atomic_dec(&under_way);
+}
+#else
+static inline void round_begins(void)
+{
+}
+
+static inline void round_ends(void)
+{
+}
+#endif
+
+/*
+ * A round of reports, and what is done once its blocks are back on the allocator's lists. There is one at a time:
+ * the pieces that one holds (away.c) are kept in one place for all.
+ */
 static void round(struct work_struct *work)
 {
+	round_begins();
 	hosted_records_tell_again();
 	reports(work);
 	hosted_lists_bound();
 	hosted_small_give_back(reporting.order);
 	hosted_lists_give_back();
+	round_ends();
 	if (hosted_records_stayed())
 		hosted_report_round();
 	/* Also when nothing went: who waited for the round goes on. */
