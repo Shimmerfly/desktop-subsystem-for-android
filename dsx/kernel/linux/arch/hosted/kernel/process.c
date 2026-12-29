@@ -38,9 +38,16 @@
  */
 static int copy_extended(struct thread_struct *thread)
 {
-	unsigned long area = __get_free_pages(GFP_KERNEL, HOSTED_EXTENDED_ORDER);
-	unsigned long length, parts;
+	unsigned long length, parts, area;
 
+	/* The maker's own, which the call kept as it began (hosted_maker_begins()). */
+	if (current->thread.extended) {
+		thread->extended = current->thread.extended;
+		thread->extended_length = current->thread.extended_length;
+		current->thread.extended = 0;
+		return 0;
+	}
+	area = __get_free_pages(GFP_KERNEL, HOSTED_EXTENDED_ORDER);
 	if (!area)
 		return -ENOMEM;
 	length = hosted_host->guest_extended(current->thread.guest, __pa(area),
@@ -53,6 +60,31 @@ static int copy_extended(struct thread_struct *thread)
 	thread->extended_length = length;
 	return 0;
 }
+
+#ifdef CONFIG_HOSTED_DOOR
+void hosted_maker_begins(void)
+{
+	unsigned long area = __get_free_pages(GFP_KERNEL, HOSTED_EXTENDED_ORDER), length;
+
+	if (!area)
+		return;
+	length = hosted_extended_here(area);
+	if (!length) {
+		free_pages(area, HOSTED_EXTENDED_ORDER);
+		return;
+	}
+	current->thread.extended = area;
+	current->thread.extended_length = length;
+}
+
+void hosted_maker_ends(void)
+{
+	/* The call made no task. Its next one may have other values. */
+	if (current->thread.extended)
+		free_pages(current->thread.extended, HOSTED_EXTENDED_ORDER);
+	current->thread.extended = 0;
+}
+#endif
 
 /*
  * A new task starts as if it had been switched away from: a frame on top of its own kernel

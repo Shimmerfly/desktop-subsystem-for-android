@@ -140,6 +140,18 @@ static unsigned long extended_here(unsigned long area, unsigned long *features)
 	return length;
 }
 
+#ifdef CONFIG_HOSTED_DOOR
+unsigned long hosted_extended_here(unsigned long area)
+{
+	unsigned long parts, length = extended_here(area, &parts);
+
+	/* The processor wrote the first two parts, also where it says that they are as at its start. */
+	if (length)
+		*(u64 *)(area + EXTENDED_LEGACY) |= EXTENDED_FIRST_PARTS;
+	return length;
+}
+#endif
+
 /*
  * Whether the processor takes the `length` bytes at `area`, which are the program's word, for a thread that
  * has `parts`: as the host looks them over (takes() in dsx/syscall/extended.rs). The rest of the header, which

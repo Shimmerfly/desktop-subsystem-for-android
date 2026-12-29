@@ -410,12 +410,29 @@ static void begins(bool changes_only)
 	door->takes_to = 0;
 }
 
+/* Whether the call makes a task, which starts with the caller's extended state. */
+static bool makes_task(long number)
+{
+	switch (number) {
+	case __NR_clone:
+	case __NR_clone3:
+#ifdef __NR_fork
+	case __NR_fork:
+	case __NR_vfork:
+#endif
+		return true;
+	default:
+		return false;
+	}
+}
+
 /* One call. */
 asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
 {
 	struct pt_regs *regs = &current->thread.regs;
 	unsigned long arguments[6];
 	long number;
+	bool makes;
 
 	hosted_shown_visit();
 	*regs = *at;
@@ -425,9 +442,15 @@ asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
 	begins(number == __NR_mprotect || number == __NR_pkey_mprotect);
 	local_irq_enable();
 	takes_pages(number, arguments);
+	/* Whoever watches the thread may change its registers before the call is made. */
+	makes = makes_task(number) && !(read_thread_flags() & WATCHED);
+	if (makes)
+		hosted_maker_begins();
 	if (begins_outside(number, arguments) || (read_thread_flags() & WATCHED))
 		hosted_go_outside();
 	hosted_guest_syscall(regs);
+	if (makes)
+		hosted_maker_ends();
 	return ends(at);
 }
 

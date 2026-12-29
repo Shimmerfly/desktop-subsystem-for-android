@@ -176,6 +176,17 @@ bool hosted_inside_send(unsigned int cpu, unsigned long interrupt);
  * (INTERRUPTED in the host's door.rs). No page fault's error code or syndrome has this bit.
  */
 #define HOSTED_INSIDE_INTERRUPT	(1UL << 63)
+/*
+ * As a call that makes a task begins in a compartment: keeps the thread's extended state for the new task,
+ * so that the host is not asked for it (kernel/process.c). What no task took goes as the call ends.
+ */
+void hosted_maker_begins(void);
+void hosted_maker_ends(void);
+/*
+ * In a compartment: writes the thread's extended state to `area` as the host does, and returns its length. 0
+ * where the host is to be asked (kernel/signal_x86_64.c, kernel/signal_arm64.c).
+ */
+unsigned long hosted_extended_here(unsigned long area);
 /* What is the processor's own of it (kernel/door_x86_64.c, kernel/door_arm64.c). */
 struct thread_struct;
 /* Finds out what the processor does with a program's memory (asm/inside.h). */
