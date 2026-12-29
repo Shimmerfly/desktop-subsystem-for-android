@@ -23,6 +23,7 @@ uv run subsystems/dsa/guest/framework/test_start_without_home_patches.py
 uv run subsystems/dsa/guest/framework/test_storage_ahead_patches.py
 uv run subsystems/dsa/guest/framework/test_storage_opens_uncollected_patches.py
 uv run subsystems/dsa/guest/framework/test_still_colours_patches.py
+uv run subsystems/dsa/guest/framework/test_more_steps_beside_patches.py
 uv run subsystems/dsa/guest/framework/test_apexd_ahead_patches.py
 uv run subsystems/dsa/guest/framework/test_boot_record_patches.py
 uv run subsystems/dsa/guest/framework/test_forced_density_views_patches.py
