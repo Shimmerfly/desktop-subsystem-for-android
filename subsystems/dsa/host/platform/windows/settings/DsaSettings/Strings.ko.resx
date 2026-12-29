@@ -2850,6 +2850,15 @@ DSA는 Widevine을 싣거나 다시 배포하지 않습니다.</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>설치됨, 버전 {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>설치됨, 버전 {0}. 적용하려면 Android를 다시 시작하세요.</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>제거됨. 적용하려면 Android를 다시 시작하세요.</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>앱으로 설치됨, 버전 {0}. 다시 설치하면 Android의 일부가 됩니다. 데이터는 그대로 남습니다.</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>받아서 설치하는 중…</value>
   </data>
@@ -2863,10 +2872,263 @@ DSA는 Widevine을 싣거나 다시 배포하지 않습니다.</value>
     <value>열기</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>Google Play가 설치되어 있어 설치할 수 없습니다. microG는 같은 패키지 이름을 씁니다. 먼저 Google Play를 제거하세요.</value>
+    <value>Google Play가 설치되어 있어 설치할 수 없습니다. microG는 같은 패키지 이름을 씁니다. 먼저 Google Play를 제거하고 Android를 다시 시작하세요. 이때 Google Play의 계정과 데이터가 지워집니다.</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>microG가 설치되어 있어 설치할 수 없습니다. Google Play는 같은 패키지 이름을 씁니다. 먼저 microG를 제거하세요.</value>
+    <value>microG가 설치되어 있어 설치할 수 없습니다. Google Play는 같은 패키지 이름을 씁니다. 먼저 microG를 제거하고 Android를 다시 시작하세요. 이때 microG의 계정과 데이터가 지워집니다.</value>
+  </data>
+  <data name="Foundation_Header" xml:space="preserve">
+    <value>Google 서비스를 대신하는 기반</value>
+  </data>
+  <data name="Foundation_Description" xml:space="preserve">
+    <value>microG는 스토어가 아닙니다. 많은 앱이 알림과 위치에 Google 서비스를 쓰는데, microG가 그 자리를 대신해 Google Play 없이도 앱을 쓸 수 있게 합니다. 일부 앱은 되지 않습니다. 설치하면 Android를 다음에 시작할 때부터 Android의 일부가 됩니다. Google Play와는 같은 패키지 이름을 쓰므로 함께 설치할 수 없습니다.</value>
+  </data>
+  <data name="MicrogRemoveCard.Header" xml:space="preserve">
+    <value>microG 제거</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Title" xml:space="preserve">
+    <value>microG를 제거할까요?</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Body" xml:space="preserve">
+    <value>microG에 넣은 계정과 데이터가 지워집니다.
+
+Android를 다음에 시작할 때부터 적용됩니다.</value>
+  </data>
+  <data name="MicrogRemoveConfirm.AppBody" xml:space="preserve">
+    <value>microG에 넣은 계정과 데이터가 지워집니다.
+
+곧바로 적용됩니다.</value>
+  </data>
+  <data name="FirstSetup_MicrogApp" xml:space="preserve">
+    <value>앱으로 설치되어 있습니다. 적용하면 Android의 일부가 되고 데이터는 그대로 남습니다.</value>
+  </data>
+  <data name="Guide_Current" xml:space="preserve">
+    <value>지금 단계</value>
+  </data>
+  <data name="Guide_Later" xml:space="preserve">
+    <value>나중에 하기</value>
+  </data>
+  <data name="Guide_Back" xml:space="preserve">
+    <value>이전</value>
+  </data>
+  <data name="Guide_Next" xml:space="preserve">
+    <value>다음</value>
+  </data>
+  <data name="Guide_Recommended" xml:space="preserve">
+    <value>추천</value>
+  </data>
+  <data name="Guide_None" xml:space="preserve">
+    <value>고르지 않음</value>
+  </data>
+  <data name="Guide_Check" xml:space="preserve">
+    <value>확인</value>
+  </data>
+  <data name="Guide_Close" xml:space="preserve">
+    <value>닫기</value>
+  </data>
+  <data name="Guide_Retry" xml:space="preserve">
+    <value>다시 시도</value>
+  </data>
+  <data name="Guide_Again" xml:space="preserve">
+    <value>초기 설정 다시 하기</value>
+  </data>
+  <data name="Guide_Again_Description" xml:space="preserve">
+    <value>Google 서비스, 스토어, ARM 번역기, 공유 폴더를 다시 고릅니다. 지금 쓰는 상태에서 시작합니다.</value>
+  </data>
+  <data name="FirstSetup_Title" xml:space="preserve">
+    <value>초기 설정</value>
+  </data>
+  <data name="FirstSetup_Steps" xml:space="preserve">
+    <value>단계</value>
+  </data>
+  <data name="FirstSetup_Go" xml:space="preserve">
+    <value>받고 시작</value>
+  </data>
+  <data name="FirstSetup_Finish" xml:space="preserve">
+    <value>적용하고 마치기</value>
+  </data>
+  <data name="FirstSetup_Welcome" xml:space="preserve">
+    <value>시작</value>
+  </data>
+  <data name="FirstSetup_Welcome_Text" xml:space="preserve">
+    <value>DSA는 Android 앱을 Windows 앱처럼 창 하나씩 열어 줍니다. 앱을 쓰는 데 필요한 것을 몇 가지만 고르면 됩니다. 모두 나중에 설정에서 바꿀 수 있습니다.</value>
+  </data>
+  <data name="FirstSetup_Google" xml:space="preserve">
+    <value>Google 서비스</value>
+  </data>
+  <data name="FirstSetup_Google_Text" xml:space="preserve">
+    <value>많은 Android 앱이 로그인, 알림, 지도에 Google 서비스를 씁니다. 둘은 같은 패키지 이름을 쓰므로 함께 설치할 수 없습니다. DSA에는 들어 있지 않고, 고르면 각 배포처에서 받습니다.</value>
+  </data>
+  <data name="FirstSetup_GooglePlay_Text" xml:space="preserve">
+    <value>Play 스토어와 Play 서비스를 씁니다. Google 계정으로 로그인합니다. Google의 약관을 따릅니다.</value>
+  </data>
+  <data name="FirstSetup_Microg_Text" xml:space="preserve">
+    <value>Google 서비스를 대신하는 오픈 소스입니다. 알림과 위치를 쓰는 앱을 Google Play 없이 돌립니다. 일부 앱은 되지 않습니다.</value>
+  </data>
+  <data name="FirstSetup_NoGoogle" xml:space="preserve">
+    <value>설치하지 않기</value>
+  </data>
+  <data name="FirstSetup_NoGoogle_Text" xml:space="preserve">
+    <value>Google 서비스가 필요 없는 앱만 씁니다.</value>
+  </data>
+  <data name="FirstSetup_Rival" xml:space="preserve">
+    <value>다른 쪽이 Android에 있습니다. 둘은 같은 패키지 이름을 씁니다. 바꾸려면 먼저 설정에서 제거하고 Android를 다시 시작하세요. 이때 그 계정과 데이터가 지워집니다.</value>
+  </data>
+  <data name="FirstSetup_Stores" xml:space="preserve">
+    <value>다른 스토어</value>
+  </data>
+  <data name="FirstSetup_Stores_Text" xml:space="preserve">
+    <value>앱을 받을 스토어를 더합니다. 여러 개를 골라도 됩니다. 공식 배포처에서 받고, 서명이 맞을 때만 설치합니다.</value>
+  </data>
+  <data name="FirstSetup_Store_onestore" xml:space="preserve">
+    <value>한국의 앱과 게임 스토어입니다.</value>
+  </data>
+  <data name="FirstSetup_Store_aurora" xml:space="preserve">
+    <value>Google Play의 앱을 Play 스토어 없이 받습니다.</value>
+  </data>
+  <data name="FirstSetup_Store_fdroid" xml:space="preserve">
+    <value>오픈 소스 앱만 모은 스토어입니다.</value>
+  </data>
+  <data name="FirstSetup_Store_epic" xml:space="preserve">
+    <value>Epic의 게임과 제휴 게임을 받습니다.</value>
+  </data>
+  <data name="FirstSetup_Store_appgallery" xml:space="preserve">
+    <value>Huawei의 앱 스토어입니다.</value>
+  </data>
+  <data name="FirstSetup_Store_taptap" xml:space="preserve">
+    <value>게임 중심의 스토어입니다. 중국과 아시아의 게임이 많습니다.</value>
+  </data>
+  <data name="FirstSetup_Store_qooapp" xml:space="preserve">
+    <value>일본과 아시아의 게임을 모은 스토어입니다.</value>
+  </data>
+  <data name="FirstSetup_Store_droidify" xml:space="preserve">
+    <value>F-Droid의 앱을 다른 화면으로 보는 앱입니다.</value>
+  </data>
+  <data name="FirstSetup_Store_neostore" xml:space="preserve">
+    <value>F-Droid의 앱을 다른 화면으로 보는 앱입니다.</value>
+  </data>
+  <data name="FirstSetup_Store_obtainium" xml:space="preserve">
+    <value>GitHub 같은 개발자의 배포 페이지에서 앱을 바로 받고 업데이트합니다.</value>
+  </data>
+  <data name="FirstSetup_Store_accrescent" xml:space="preserve">
+    <value>보안을 우선하는 작은 스토어입니다.</value>
+  </data>
+  <data name="FirstSetup_Store_apkpure" xml:space="preserve">
+    <value>여러 나라의 앱과 이전 버전을 받습니다. 개발자가 직접 올린 것이 아닐 수 있습니다.</value>
+  </data>
+  <data name="FirstSetup_Arm" xml:space="preserve">
+    <value>ARM 앱</value>
+  </data>
+  <data name="FirstSetup_Arm_Text" xml:space="preserve">
+    <value>Android 앱 중에는 휴대폰용 ARM 코드만 든 것이 많습니다. 이 PC에서 돌리려면 번역기가 필요합니다.</value>
+  </data>
+  <data name="FirstSetup_ArmDefault" xml:space="preserve">
+    <value>기본 번역기</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Named" xml:space="preserve">
+    <value>기본 번역기 ({0})</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Text" xml:space="preserve">
+    <value>DSA에 들어 있는 오픈 소스 번역기입니다. 받을 것이 없습니다.</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle" xml:space="preserve">
+    <value>Google 번역기</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle_Text" xml:space="preserve">
+    <value>Google의 서버에서 받습니다. 호환성이 높은 번역기로, 기본 번역기로 안 되는 앱이 있을 때 고르세요.</value>
+  </data>
+  <data name="FirstSetup_ArmOwn" xml:space="preserve">
+    <value>가지고 있는 번역기</value>
+  </data>
+  <data name="FirstSetup_ArmOwn_Text" xml:space="preserve">
+    <value>번역기 폴더를 직접 고릅니다.</value>
+  </data>
+  <data name="FirstSetup_ArmFolder" xml:space="preserve">
+    <value>폴더 고르기</value>
+  </data>
+  <data name="FirstSetup_ArmFolder_Needed" xml:space="preserve">
+    <value>계속하려면 번역기 폴더를 고르세요.</value>
+  </data>
+  <data name="FirstSetup_ArmOff" xml:space="preserve">
+    <value>끄기</value>
+  </data>
+  <data name="FirstSetup_ArmOff_Text" xml:space="preserve">
+    <value>PC용 코드가 든 앱만 설치됩니다.</value>
+  </data>
+  <data name="FirstSetup_Video" xml:space="preserve">
+    <value>영상 서비스</value>
+  </data>
+  <data name="FirstSetup_Video_Text" xml:space="preserve">
+    <value>넷플릭스 같은 영상 앱은 저작권 보호 기능(Widevine)이 있어야 재생됩니다. Google의 서버에서 받습니다. 화질은 앱이 정하며 낮게 제한될 수 있습니다.</value>
+  </data>
+  <data name="FirstSetup_Widevine" xml:space="preserve">
+    <value>Widevine 받기</value>
+  </data>
+  <data name="FirstSetup_Widevine_Text" xml:space="preserve">
+    <value>영상 앱을 쓰지 않으면 필요 없습니다.</value>
+  </data>
+  <data name="FirstSetup_Computer" xml:space="preserve">
+    <value>PC와 함께 쓰기</value>
+  </data>
+  <data name="FirstSetup_Computer_Text" xml:space="preserve">
+    <value>Android 앱에서 열 수 있는 PC의 폴더와, Windows에 로그인할 때의 동작을 정합니다.</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn" xml:space="preserve">
+    <value>Windows에 로그인하면 미리 시작</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn_Text" xml:space="preserve">
+    <value>첫 앱이 더 빨리 열립니다. 쓰지 않는 동안에도 메모리를 조금 씁니다.</value>
+  </data>
+  <data name="FirstSetup_Check_Text" xml:space="preserve">
+    <value>고른 것을 한 번에 받고, Android는 마지막에 한 번만 다시 시작합니다. 그때 열려 있는 앱 창은 닫힙니다.</value>
+  </data>
+  <data name="FirstSetup_Downloads" xml:space="preserve">
+    <value>받을 것</value>
+  </data>
+  <data name="FirstSetup_Download_Size" xml:space="preserve">
+    <value>{0}에서 받음, {1}MB</value>
+  </data>
+  <data name="FirstSetup_Download" xml:space="preserve">
+    <value>{0}에서 받음</value>
+  </data>
+  <data name="FirstSetup_Terms" xml:space="preserve">
+    <value>약관 보기</value>
+  </data>
+  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+    <value>계속하면 Google에서 받는 것의 약관에 동의하게 됩니다.</value>
+  </data>
+  <data name="FirstSetup_Restart" xml:space="preserve">
+    <value>Android 다시 시작</value>
+  </data>
+  <data name="Guide_Waiting" xml:space="preserve">
+    <value>기다리는 중</value>
+  </data>
+  <data name="Guide_Working" xml:space="preserve">
+    <value>하는 중</value>
+  </data>
+  <data name="Guide_Working_Percent" xml:space="preserve">
+    <value>하는 중, {0}%</value>
+  </data>
+  <data name="Guide_Done" xml:space="preserve">
+    <value>끝남</value>
+  </data>
+  <data name="FirstSetup_Failed" xml:space="preserve">
+    <value>하지 못함: {0}</value>
+  </data>
+  <data name="FirstSetup_Canceled" xml:space="preserve">
+    <value>취소함</value>
+  </data>
+  <data name="FirstSetup_Stopping" xml:space="preserve">
+    <value>멈추는 중</value>
+  </data>
+  <data name="FirstSetup_AllDone" xml:space="preserve">
+    <value>모두 끝났습니다.</value>
+  </data>
+  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+    <value>일부를 하지 못했습니다. 나머지는 적용했습니다. 다시 시도하면 못 한 것만 하고, 나중에 설정에서 할 수도 있습니다.</value>
+  </data>
+  <data name="FirstSetup_CanceledText" xml:space="preserve">
+    <value>취소했습니다. 끝난 것은 그대로 남고, Android를 다음에 시작할 때부터 쓰입니다. 다시 시도하면 나머지를 이어서 합니다.</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>게임</value>

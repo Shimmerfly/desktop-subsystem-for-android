@@ -1980,11 +1980,20 @@ msgstr "Alternatif mağazalar"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA bir mağazayı resmi sitesinden indirir, kimin imzaladığını denetler ve diğer uygulamalar gibi yükler. DSA bu mağazaları içermez ve her ad kendi sahibinin ticari markasıdır. Yüklenen mağazalar diğer uygulamalar gibi uygulama listesinde görünür ve oradan kaldırılır."
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırın."
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "Yüklü, sürüm {0}. Uygulamak için Android'i yeniden başlatın."
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırın."
+msgid "Removed. Restart Android to apply this."
+msgstr "Kaldırıldı. Uygulamak için Android'i yeniden başlatın."
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "Uygulama olarak yüklü, sürüm {0}. Android'in bir parçası yapmak için yeniden yükleyin. Verileri kalır."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler."
 
 msgid "Installed, version {0}"
 msgstr "Yüklü, sürüm {0}"
@@ -2234,3 +2243,240 @@ msgstr "Değiştirildi"
 
 msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
 msgstr "PC'leri destekleyen uygulamalar fare ve klavye düzenleri, üzerine gelme ve sağ tıklama menüleri sunar."
+
+msgid "Replacement for Google services"
+msgstr "Google hizmetlerinin yerine geçen altyapı"
+
+msgid "Do this later"
+msgstr "Daha sonra"
+
+msgid "Back"
+msgstr "Geri"
+
+msgid "Next"
+msgstr "İleri"
+
+msgid "Recommended"
+msgstr "Önerilen"
+
+msgid "Nothing chosen"
+msgstr "Seçim yok"
+
+msgid "Check"
+msgstr "Gözden geçir"
+
+msgid "Close"
+msgstr "Kapat"
+
+msgid "Try again"
+msgstr "Yeniden dene"
+
+msgid "Go through the first setup again"
+msgstr "İlk kurulumu yeniden yap"
+
+msgid "Choose Google services, stores, the ARM translator and shared folders again. It starts from what you have now."
+msgstr "Google hizmetlerini, mağazaları, ARM çeviricisini ve paylaşılan klasörleri yeniden seçin. Şu anki durumdan başlar."
+
+msgid "First setup"
+msgstr "İlk kurulum"
+
+msgid "Steps"
+msgstr "Adımlar"
+
+msgid "Get and start"
+msgstr "İndir ve başla"
+
+msgid "Apply and finish"
+msgstr "Uygula ve bitir"
+
+msgid "Getting started"
+msgstr "Başlangıç"
+
+msgid "DSA opens Android apps one window each, like Linux apps. Choose a few things you need to use apps. You can change all of it later in the settings."
+msgstr "DSA her Android uygulamasını, Linux uygulamaları gibi ayrı bir pencerede açar. Uygulamaları kullanmak için gereken birkaç şeyi seçin. Hepsini daha sonra ayarlardan değiştirebilirsiniz."
+
+msgid "Google services"
+msgstr "Google hizmetleri"
+
+msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
+msgstr "Play Store ve Play hizmetlerini kullanır. Google hesabıyla oturum açılır. Google'ın koşulları geçerlidir."
+
+msgid "Open source that stands in for Google services. It runs apps that use notifications and location without Google Play. Some apps do not work."
+msgstr "Google hizmetlerinin yerine geçen açık kaynaklı yazılım. Bildirim ve konum kullanan uygulamaları Google Play olmadan çalıştırır. Bazı uygulamalar çalışmaz."
+
+msgid "Install neither"
+msgstr "Hiçbirini yükleme"
+
+msgid "Only for apps that need no Google services."
+msgstr "Yalnızca Google hizmetleri gerektirmeyen uygulamalar için."
+
+msgid "Other stores"
+msgstr "Diğer mağazalar"
+
+msgid "Add stores to get apps from. You can choose several. Each is downloaded from its publisher's official source and installed only when its signature matches."
+msgstr "Uygulama almak için mağaza ekleyin. Birden fazla seçebilirsiniz. Resmi kaynaklarından indirilir ve yalnızca imzaları eşleşirse yüklenir."
+
+msgid "A Korean store for apps and games."
+msgstr "Kore'nin uygulama ve oyun mağazası."
+
+msgid "Gets apps from Google Play without the Play Store."
+msgstr "Google Play'deki uygulamaları Play Store olmadan alır."
+
+msgid "A store of open source apps only."
+msgstr "Yalnızca açık kaynaklı uygulamalar sunan mağaza."
+
+msgid "Epic's games and those of its partners."
+msgstr "Epic'in ve ortaklarının oyunları."
+
+msgid "Huawei's app store."
+msgstr "Huawei'nin uygulama mağazası."
+
+msgid "A store for games, with many from China and the rest of Asia."
+msgstr "Oyun ağırlıklı mağaza; Çin'den ve Asya'dan pek çok oyun sunar."
+
+msgid "Games from Japan and the rest of Asia."
+msgstr "Japonya'dan ve Asya'dan oyunlar."
+
+msgid "Another way to browse F-Droid's apps."
+msgstr "F-Droid uygulamalarına başka bir arayüzle bakmanızı sağlar."
+
+msgid "Gets and updates apps straight from their developers' release pages, such as on GitHub."
+msgstr "Uygulamaları GitHub gibi geliştirici sayfalarından doğrudan alır ve günceller."
+
+msgid "A small store that puts security first."
+msgstr "Güvenliği öne çıkaran küçük bir mağaza."
+
+msgid "Apps and older versions from many countries. They may not have been uploaded by their developers."
+msgstr "Birçok ülkeden uygulamalar ve eski sürümleri. Geliştiricisi tarafından yüklenmemiş olabilir."
+
+msgid "Many Android apps contain only ARM code for phones. To run them on this PC, a translator is needed."
+msgstr "Birçok Android uygulaması yalnızca telefonlara yönelik ARM kodu içerir. Bu bilgisayarda çalışmaları için bir çevirici gerekir."
+
+msgid "Default translator"
+msgstr "Varsayılan çevirici"
+
+msgid "Default translator ({0})"
+msgstr "Varsayılan çevirici ({0})"
+
+msgid "The open source translator that comes with DSA. Nothing is downloaded."
+msgstr "DSA ile gelen açık kaynaklı çevirici. İndirilecek bir şey yoktur."
+
+msgid "Google's translator"
+msgstr "Google'ın çeviricisi"
+
+msgid "Downloaded from Google's servers. It is a highly compatible translator; choose it when an app does not work with the default one."
+msgstr "Google'ın sunucularından indirilir. Uyumluluğu yüksek bir çeviricidir; varsayılan çeviriciyle çalışmayan bir uygulama varsa bunu seçin."
+
+msgid "A translator you have"
+msgstr "Elinizdeki bir çevirici"
+
+msgid "You choose the translator's folder."
+msgstr "Çeviricinin klasörünü siz seçersiniz."
+
+msgid "Choose folder"
+msgstr "Klasör seç"
+
+msgid "Choose the translator's folder to go on."
+msgstr "Devam etmek için çeviricinin klasörünü seçin."
+
+msgid "Off"
+msgstr "Kapalı"
+
+msgid "Only apps with code for PCs can be installed."
+msgstr "Yalnızca bilgisayar kodu içeren uygulamalar yüklenebilir."
+
+msgid "Video services"
+msgstr "Video hizmetleri"
+
+msgid "Video apps such as Netflix need copy protection (Widevine) to play. It is downloaded from Google's servers. Each app decides the picture quality and may keep it low."
+msgstr "Netflix gibi video uygulamalarının oynatma için telif korumasına (Widevine) ihtiyacı vardır. Google'ın sunucularından indirilir. Görüntü kalitesini uygulama belirler ve düşük tutabilir."
+
+msgid "Not needed if you use no video apps."
+msgstr "Video uygulaması kullanmıyorsanız gerekmez."
+
+msgid "Together with your PC"
+msgstr "Bilgisayarınızla birlikte"
+
+msgid "Choose the folders of this PC that Android apps can open, and what happens when you sign in to Linux."
+msgstr "Android uygulamalarının açabileceği bilgisayar klasörlerini ve Linux oturumu açıldığında ne olacağını seçin."
+
+msgid "Start ahead when you sign in to Linux"
+msgstr "Linux oturumu açıldığında önceden başlat"
+
+msgid "The first app opens faster. It uses a little memory even while you use no app."
+msgstr "İlk uygulama daha hızlı açılır. Uygulama kullanmadığınızda da biraz bellek kullanır."
+
+msgid "Everything you chose is downloaded at once, and Android starts again only once at the end. App windows open at that time close."
+msgstr "Seçtiklerinizin tümü bir kerede indirilir ve Android yalnızca sonda bir kez yeniden başlatılır. O sırada açık olan uygulama pencereleri kapanır."
+
+msgid "What is downloaded"
+msgstr "İndirilecekler"
+
+msgid "From {0}, {1} MB"
+msgstr "Kaynak: {0}, {1} MB"
+
+msgid "From {0}"
+msgstr "Kaynak: {0}"
+
+msgid "Read the terms"
+msgstr "Koşulları oku"
+
+msgid "By going on you accept the terms of what is downloaded from Google."
+msgstr "Devam ederek Google'dan indirilenlerin koşullarını kabul edersiniz."
+
+msgid "Start Android again"
+msgstr "Android'i yeniden başlatma"
+
+msgid "Waiting"
+msgstr "Bekliyor"
+
+msgid "In progress"
+msgstr "Sürüyor"
+
+msgid "In progress, {0}%"
+msgstr "Sürüyor, %{0}"
+
+msgid "Done"
+msgstr "Tamamlandı"
+
+msgid "Not done: {0}"
+msgstr "Yapılamadı: {0}"
+
+msgid "Canceled"
+msgstr "İptal edildi"
+
+msgid "Everything is done."
+msgstr "Her şey tamamlandı."
+
+msgid "Some parts were not done; the others are in place. Try again to do only what is missing, or do it later in the settings."
+msgstr "Bazı bölümler yapılamadı; kalanlar uygulandı. Yalnızca eksikleri tamamlamak için yeniden deneyin ya da daha sonra ayarlardan yapın."
+
+msgid "Canceled. What was done stays, and Android uses it from its next start. Try again to go on with the rest."
+msgstr "İptal edildi. Yapılanlar kalır ve Android bir sonraki başlatılışında bunları kullanır. Geri kalanına devam etmek için yeniden deneyin."
+
+msgid "Current step"
+msgstr "Geçerli adım"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
+msgstr "microG bir mağaza değildir. Birçok uygulama bildirimler ve konum için Google hizmetlerini kullanır; microG bunların yerini alarak uygulamaların Google Play olmadan çalışmasını sağlar. Bazı uygulamalar onunla çalışmaz. Android'in bir sonraki başlatılışından itibaren Android'in parçası olur. İkisi de aynı paket adlarını kullandığı için Google Play ile birlikte yüklenemez."
+
+msgid "Remove microG"
+msgstr "microG'yi kaldır"
+
+msgid "Remove microG?"
+msgstr "microG kaldırılsın mı?"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+msgstr "microG'ye eklediğiniz hesaplar ve veriler silinir.\n\nAndroid'in bir sonraki başlatılışından itibaren geçerli olur."
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+msgstr "microG'ye eklediğiniz hesaplar ve veriler silinir.\n\nHemen geçerli olur."
+
+msgid "Installed as an app. Going through with this makes it part of Android; its data stays."
+msgstr "Uygulama olarak yüklü. Uygulandığında Android'in parçası olur, verileri kalır."
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "Birçok Android uygulaması oturum açma, bildirimler ve haritalar için Google hizmetlerini kullanır. İkisi aynı paket adlarını kullandığı için birlikte yüklenemez. DSA bunları içermez; seçtiğiniz kendi kaynağından indirilir."
+
+msgid "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+msgstr "Diğeri zaten Android'de ve ikisi de aynı paket adlarını kullanıyor. Değiştirmek için önce onu ayarlardan kaldırıp Android'i yeniden başlatın. Bu, onun hesaplarını ve verilerini siler."

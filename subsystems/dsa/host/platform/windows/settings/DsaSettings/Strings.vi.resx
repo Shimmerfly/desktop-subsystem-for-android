@@ -2852,6 +2852,15 @@ DSA không phân phối hay chuyển giao Widevine.</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>Đã cài đặt, phiên bản {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>Đã cài đặt, phiên bản {0}. Khởi động lại Android để áp dụng.</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>Đã gỡ. Khởi động lại Android để áp dụng.</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>Đã cài đặt dưới dạng ứng dụng, phiên bản {0}. Cài đặt lại để đưa vào Android. Dữ liệu được giữ lại.</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>Đang tải và cài đặt…</value>
   </data>
@@ -2865,10 +2874,263 @@ DSA không phân phối hay chuyển giao Widevine.</value>
     <value>Mở</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>Không khả dụng khi Google Play đang được cài đặt: microG dùng cùng tên gói. Hãy gỡ Google Play trước.</value>
+    <value>Không khả dụng khi Google Play đang được cài đặt: microG dùng cùng tên gói. Trước tiên hãy gỡ Google Play và khởi động lại Android. Việc này xóa tài khoản và dữ liệu của Google Play.</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>Không khả dụng khi microG đang được cài đặt: Google Play dùng cùng tên gói. Hãy gỡ cài đặt microG trước.</value>
+    <value>Không khả dụng khi microG đang được cài đặt: Google Play dùng cùng tên gói. Trước tiên hãy gỡ microG và khởi động lại Android. Việc này xóa tài khoản và dữ liệu của microG.</value>
+  </data>
+  <data name="Foundation_Header" xml:space="preserve">
+    <value>Nền tảng thay thế dịch vụ Google</value>
+  </data>
+  <data name="Foundation_Description" xml:space="preserve">
+    <value>microG không phải là cửa hàng. Nhiều ứng dụng dùng dịch vụ Google cho thông báo và vị trí, và microG thay thế các dịch vụ đó để ứng dụng chạy được mà không cần Google Play. Một số ứng dụng không chạy được với microG. Nó trở thành một phần của Android từ lần khởi động tiếp theo. Không thể cài cùng Google Play vì cả hai dùng cùng tên gói.</value>
+  </data>
+  <data name="MicrogRemoveCard.Header" xml:space="preserve">
+    <value>Gỡ microG</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Title" xml:space="preserve">
+    <value>Gỡ microG?</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Body" xml:space="preserve">
+    <value>Các tài khoản và dữ liệu bạn đã đưa vào microG sẽ bị xóa.
+
+Áp dụng từ lần khởi động Android tiếp theo.</value>
+  </data>
+  <data name="MicrogRemoveConfirm.AppBody" xml:space="preserve">
+    <value>Các tài khoản và dữ liệu bạn đã đưa vào microG sẽ bị xóa.
+
+Áp dụng ngay.</value>
+  </data>
+  <data name="FirstSetup_MicrogApp" xml:space="preserve">
+    <value>Đã cài như một ứng dụng. Khi áp dụng, nó trở thành một phần của Android và dữ liệu vẫn còn.</value>
+  </data>
+  <data name="Guide_Current" xml:space="preserve">
+    <value>Bước hiện tại</value>
+  </data>
+  <data name="Guide_Later" xml:space="preserve">
+    <value>Để sau</value>
+  </data>
+  <data name="Guide_Back" xml:space="preserve">
+    <value>Quay lại</value>
+  </data>
+  <data name="Guide_Next" xml:space="preserve">
+    <value>Tiếp</value>
+  </data>
+  <data name="Guide_Recommended" xml:space="preserve">
+    <value>Nên dùng</value>
+  </data>
+  <data name="Guide_None" xml:space="preserve">
+    <value>Chưa chọn gì</value>
+  </data>
+  <data name="Guide_Check" xml:space="preserve">
+    <value>Kiểm tra</value>
+  </data>
+  <data name="Guide_Close" xml:space="preserve">
+    <value>Đóng</value>
+  </data>
+  <data name="Guide_Retry" xml:space="preserve">
+    <value>Thử lại</value>
+  </data>
+  <data name="Guide_Again" xml:space="preserve">
+    <value>Thiết lập ban đầu lại</value>
+  </data>
+  <data name="Guide_Again_Description" xml:space="preserve">
+    <value>Chọn lại dịch vụ Google, cửa hàng, trình dịch ARM và thư mục chia sẻ. Bắt đầu từ trạng thái hiện tại.</value>
+  </data>
+  <data name="FirstSetup_Title" xml:space="preserve">
+    <value>Thiết lập ban đầu</value>
+  </data>
+  <data name="FirstSetup_Steps" xml:space="preserve">
+    <value>Các bước</value>
+  </data>
+  <data name="FirstSetup_Go" xml:space="preserve">
+    <value>Tải và bắt đầu</value>
+  </data>
+  <data name="FirstSetup_Finish" xml:space="preserve">
+    <value>Áp dụng và hoàn tất</value>
+  </data>
+  <data name="FirstSetup_Welcome" xml:space="preserve">
+    <value>Bắt đầu</value>
+  </data>
+  <data name="FirstSetup_Welcome_Text" xml:space="preserve">
+    <value>DSA mở mỗi ứng dụng Android trong một cửa sổ, như ứng dụng Windows. Hãy chọn vài thứ cần để dùng ứng dụng. Bạn có thể đổi tất cả sau này trong cài đặt.</value>
+  </data>
+  <data name="FirstSetup_Google" xml:space="preserve">
+    <value>Dịch vụ Google</value>
+  </data>
+  <data name="FirstSetup_Google_Text" xml:space="preserve">
+    <value>Nhiều ứng dụng Android dùng dịch vụ Google để đăng nhập, thông báo và bản đồ. Không thể cài cả hai cùng lúc vì chúng dùng cùng tên gói. DSA không kèm sẵn; thứ bạn chọn được tải từ nguồn của nó.</value>
+  </data>
+  <data name="FirstSetup_GooglePlay_Text" xml:space="preserve">
+    <value>Dùng Cửa hàng Play và dịch vụ Play. Đăng nhập bằng tài khoản Google. Áp dụng điều khoản của Google.</value>
+  </data>
+  <data name="FirstSetup_Microg_Text" xml:space="preserve">
+    <value>Phần mềm nguồn mở thay thế dịch vụ Google. Chạy ứng dụng dùng thông báo và vị trí mà không cần Google Play. Một số ứng dụng không chạy được.</value>
+  </data>
+  <data name="FirstSetup_NoGoogle" xml:space="preserve">
+    <value>Không cài đặt</value>
+  </data>
+  <data name="FirstSetup_NoGoogle_Text" xml:space="preserve">
+    <value>Chỉ dùng ứng dụng không cần dịch vụ Google.</value>
+  </data>
+  <data name="FirstSetup_Rival" xml:space="preserve">
+    <value>Thứ kia đã có trong Android và cả hai dùng cùng tên gói. Muốn đổi, trước tiên hãy gỡ nó trong cài đặt rồi khởi động lại Android. Tài khoản và dữ liệu của nó sẽ bị xóa.</value>
+  </data>
+  <data name="FirstSetup_Stores" xml:space="preserve">
+    <value>Cửa hàng khác</value>
+  </data>
+  <data name="FirstSetup_Stores_Text" xml:space="preserve">
+    <value>Thêm cửa hàng để tải ứng dụng. Bạn có thể chọn nhiều. Chúng được tải từ nguồn chính thức và chỉ được cài khi chữ ký khớp.</value>
+  </data>
+  <data name="FirstSetup_Store_onestore" xml:space="preserve">
+    <value>Cửa hàng ứng dụng và trò chơi của Hàn Quốc.</value>
+  </data>
+  <data name="FirstSetup_Store_aurora" xml:space="preserve">
+    <value>Tải ứng dụng trên Google Play mà không cần Cửa hàng Play.</value>
+  </data>
+  <data name="FirstSetup_Store_fdroid" xml:space="preserve">
+    <value>Cửa hàng chỉ có ứng dụng nguồn mở.</value>
+  </data>
+  <data name="FirstSetup_Store_epic" xml:space="preserve">
+    <value>Trò chơi của Epic và các đối tác.</value>
+  </data>
+  <data name="FirstSetup_Store_appgallery" xml:space="preserve">
+    <value>Cửa hàng ứng dụng của Huawei.</value>
+  </data>
+  <data name="FirstSetup_Store_taptap" xml:space="preserve">
+    <value>Cửa hàng chuyên về trò chơi, có nhiều trò chơi từ Trung Quốc và châu Á.</value>
+  </data>
+  <data name="FirstSetup_Store_qooapp" xml:space="preserve">
+    <value>Trò chơi từ Nhật Bản và châu Á.</value>
+  </data>
+  <data name="FirstSetup_Store_droidify" xml:space="preserve">
+    <value>Một giao diện khác để xem ứng dụng F-Droid.</value>
+  </data>
+  <data name="FirstSetup_Store_neostore" xml:space="preserve">
+    <value>Một giao diện khác để xem ứng dụng F-Droid.</value>
+  </data>
+  <data name="FirstSetup_Store_obtainium" xml:space="preserve">
+    <value>Tải và cập nhật ứng dụng trực tiếp từ trang phát hành của nhà phát triển, như GitHub.</value>
+  </data>
+  <data name="FirstSetup_Store_accrescent" xml:space="preserve">
+    <value>Cửa hàng nhỏ ưu tiên bảo mật.</value>
+  </data>
+  <data name="FirstSetup_Store_apkpure" xml:space="preserve">
+    <value>Ứng dụng từ nhiều nước và các phiên bản cũ. Có thể không phải do chính nhà phát triển tải lên.</value>
+  </data>
+  <data name="FirstSetup_Arm" xml:space="preserve">
+    <value>Ứng dụng ARM</value>
+  </data>
+  <data name="FirstSetup_Arm_Text" xml:space="preserve">
+    <value>Nhiều ứng dụng Android chỉ có mã ARM dành cho điện thoại. Để chạy chúng trên PC này cần có trình dịch.</value>
+  </data>
+  <data name="FirstSetup_ArmDefault" xml:space="preserve">
+    <value>Trình dịch mặc định</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Named" xml:space="preserve">
+    <value>Trình dịch mặc định ({0})</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Text" xml:space="preserve">
+    <value>Trình dịch nguồn mở có sẵn trong DSA. Không cần tải gì.</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle" xml:space="preserve">
+    <value>Trình dịch của Google</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle_Text" xml:space="preserve">
+    <value>Tải từ máy chủ của Google. Đây là trình dịch có độ tương thích cao; hãy chọn khi có ứng dụng không chạy với trình dịch mặc định.</value>
+  </data>
+  <data name="FirstSetup_ArmOwn" xml:space="preserve">
+    <value>Trình dịch bạn có sẵn</value>
+  </data>
+  <data name="FirstSetup_ArmOwn_Text" xml:space="preserve">
+    <value>Bạn tự chọn thư mục của trình dịch.</value>
+  </data>
+  <data name="FirstSetup_ArmFolder" xml:space="preserve">
+    <value>Chọn thư mục</value>
+  </data>
+  <data name="FirstSetup_ArmFolder_Needed" xml:space="preserve">
+    <value>Hãy chọn thư mục của trình dịch để tiếp tục.</value>
+  </data>
+  <data name="FirstSetup_ArmOff" xml:space="preserve">
+    <value>Tắt</value>
+  </data>
+  <data name="FirstSetup_ArmOff_Text" xml:space="preserve">
+    <value>Chỉ cài được ứng dụng có mã dành cho PC.</value>
+  </data>
+  <data name="FirstSetup_Video" xml:space="preserve">
+    <value>Dịch vụ video</value>
+  </data>
+  <data name="FirstSetup_Video_Text" xml:space="preserve">
+    <value>Các ứng dụng video như Netflix cần tính năng bảo vệ bản quyền (Widevine) để phát. Tính năng này được tải từ máy chủ của Google. Chất lượng hình do ứng dụng quyết định và có thể bị giới hạn ở mức thấp.</value>
+  </data>
+  <data name="FirstSetup_Widevine" xml:space="preserve">
+    <value>Tải Widevine</value>
+  </data>
+  <data name="FirstSetup_Widevine_Text" xml:space="preserve">
+    <value>Không cần nếu bạn không dùng ứng dụng video.</value>
+  </data>
+  <data name="FirstSetup_Computer" xml:space="preserve">
+    <value>Dùng cùng PC</value>
+  </data>
+  <data name="FirstSetup_Computer_Text" xml:space="preserve">
+    <value>Chọn các thư mục trên PC này mà ứng dụng Android mở được và điều xảy ra khi bạn đăng nhập Windows.</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn" xml:space="preserve">
+    <value>Khởi động sẵn khi bạn đăng nhập Windows</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn_Text" xml:space="preserve">
+    <value>Ứng dụng đầu tiên mở nhanh hơn. Vẫn dùng một ít bộ nhớ ngay cả khi không dùng ứng dụng nào.</value>
+  </data>
+  <data name="FirstSetup_Check_Text" xml:space="preserve">
+    <value>Mọi thứ bạn chọn được tải trong một lần và Android chỉ khởi động lại một lần ở cuối. Các cửa sổ ứng dụng đang mở lúc đó sẽ đóng.</value>
+  </data>
+  <data name="FirstSetup_Downloads" xml:space="preserve">
+    <value>Những gì được tải</value>
+  </data>
+  <data name="FirstSetup_Download_Size" xml:space="preserve">
+    <value>Từ {0}, {1} MB</value>
+  </data>
+  <data name="FirstSetup_Download" xml:space="preserve">
+    <value>Từ {0}</value>
+  </data>
+  <data name="FirstSetup_Terms" xml:space="preserve">
+    <value>Xem điều khoản</value>
+  </data>
+  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+    <value>Khi tiếp tục, bạn chấp nhận điều khoản của những gì tải từ Google.</value>
+  </data>
+  <data name="FirstSetup_Restart" xml:space="preserve">
+    <value>Khởi động lại Android</value>
+  </data>
+  <data name="Guide_Waiting" xml:space="preserve">
+    <value>Đang chờ</value>
+  </data>
+  <data name="Guide_Working" xml:space="preserve">
+    <value>Đang thực hiện</value>
+  </data>
+  <data name="Guide_Working_Percent" xml:space="preserve">
+    <value>Đang thực hiện, {0}%</value>
+  </data>
+  <data name="Guide_Done" xml:space="preserve">
+    <value>Xong</value>
+  </data>
+  <data name="FirstSetup_Failed" xml:space="preserve">
+    <value>Chưa làm được: {0}</value>
+  </data>
+  <data name="FirstSetup_Canceled" xml:space="preserve">
+    <value>Đã hủy</value>
+  </data>
+  <data name="FirstSetup_Stopping" xml:space="preserve">
+    <value>Đang dừng</value>
+  </data>
+  <data name="FirstSetup_AllDone" xml:space="preserve">
+    <value>Đã xong tất cả.</value>
+  </data>
+  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+    <value>Một số phần chưa làm được; phần còn lại đã được áp dụng. Thử lại để chỉ làm phần còn thiếu, hoặc làm sau trong cài đặt.</value>
+  </data>
+  <data name="FirstSetup_CanceledText" xml:space="preserve">
+    <value>Đã hủy. Phần đã làm được giữ lại và Android sẽ dùng từ lần khởi động tiếp theo. Thử lại để làm tiếp phần còn lại.</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Trò chơi</value>

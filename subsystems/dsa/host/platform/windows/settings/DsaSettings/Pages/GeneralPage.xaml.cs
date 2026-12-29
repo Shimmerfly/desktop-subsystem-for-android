@@ -83,6 +83,14 @@ public partial class GeneralPage : Page
 
     private async void OnRefresh(object sender, RoutedEventArgs e) => await ViewModel.RefreshAsync();
 
+    private async void OnFirstSetup(object sender, RoutedEventArgs e)
+    {
+        if (Window.GetWindow(this) is { } window)
+        {
+            await GuideWindow.OpenAsync(window);
+        }
+    }
+
     private void OnOpenLogs(object sender, RoutedEventArgs e) => Shell.OpenFolder(Shell.UserLogFolder);
 
     private void OnOpenServiceLogs(object sender, RoutedEventArgs e) =>

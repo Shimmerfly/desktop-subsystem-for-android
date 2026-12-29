@@ -142,7 +142,8 @@ struct SettingsWindow: View {
                     .allowsHitTesting(false)
             }
         }
-        .task { await model.settings.load() }
+        // Reads the settings, and shows the first setup once by itself after a new installation.
+        .modifier(FirstSetup(guide: model.guide, settings: model.settings))
         // App Info in a task window's Window menu: the Apps page, searched for that app so its
         // card is the one in view, and the card open.
         .onOpenURL { url in
@@ -169,7 +170,7 @@ struct SettingsWindow: View {
 
     @ViewBuilder private var detail: some View {
         switch page ?? .general {
-        case .general: GeneralPage(vm: model.general, settings: model.settings, status: model.status)
+        case .general: GeneralPage(vm: model.general, settings: model.settings, guide: model.guide, status: model.status)
         case .memory: MemoryPage(vm: model.memory, settings: model.settings)
         case .apps: AppsPage(vm: model.apps, status: model.status)
         case .background: BackgroundPage(vm: model.background)

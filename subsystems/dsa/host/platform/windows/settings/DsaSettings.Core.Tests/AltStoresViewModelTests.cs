@@ -18,7 +18,7 @@ public class AltStoresViewModelTests
         "{\"id\":\"aurora\",\"name\":\"Aurora Store\",\"package\":\"com.aurora.store\",\"homepage\":\"https://auroraoss.com/\",\"installed\":" +
         (auroraInstalled ? "true" : "false") + ",\"version\":\"" + (auroraInstalled ? "4.8.4" : "") + "\"}," +
         "{\"id\":\"fdroid\",\"name\":\"F-Droid\",\"package\":\"org.fdroid.fdroid\",\"homepage\":\"https://f-droid.org/\",\"installed\":false,\"version\":\"\"}," +
-        "{\"id\":\"microg\",\"name\":\"microG\",\"package\":\"com.google.android.gms\",\"homepage\":\"https://microg.org/\"," + microg + "}]}";
+        "{\"id\":\"microg\",\"role\":\"foundation\",\"name\":\"microG\",\"package\":\"com.google.android.gms\",\"homepage\":\"https://microg.org/\"," + microg + "}]}";
 
     private static string Gapps(bool installed, string? blockedBy) =>
         "{\"package\":" + (installed
@@ -44,8 +44,10 @@ public class AltStoresViewModelTests
         var cli = Cli().Answer("stores install aurora --json", Stores(true));
         var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
         await vm.LoadAsync();
-        Assert.Equal(new[] { "ONE store", "Aurora Store", "F-Droid", "microG" }, vm.AltStores.Select(r => r.Name));
-        Assert.All(vm.AltStores, r =>
+        Assert.Equal(new[] { "ONE store", "Aurora Store", "F-Droid" }, vm.AltStores.Select(r => r.Name));
+        // microG is no store: it has its own section.
+        Assert.Equal("microG", Assert.Single(vm.Foundations).Name);
+        Assert.All(vm.Foundations.Concat(vm.AltStores), r =>
         {
             Assert.Equal("AltStore_NotInstalled", r.Status);
             Assert.True(r.CanInstall);
@@ -85,7 +87,14 @@ public class AltStoresViewModelTests
         var cli = new FakeCli().Answer("settings --json", Settings).Fail("gpus --json", "dsa: no GPU list");
         var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
         await vm.LoadAsync();
-        Assert.Equal(new[] { "onestore", "aurora", "fdroid", "microg" }, vm.AltStores.Select(r => r.Id));
+        Assert.Equal(
+            new[]
+            {
+                "onestore", "aurora", "fdroid", "epic", "appgallery", "taptap", "qooapp", "apkpure",
+                "droidify", "neostore", "obtainium", "accrescent",
+            },
+            vm.AltStores.Select(r => r.Id));
+        Assert.Equal(new[] { "microg" }, vm.Foundations.Select(r => r.Id));
     }
 
     [Fact]
@@ -97,11 +106,11 @@ public class AltStoresViewModelTests
             .Answer("gapps status --json", Gapps(true, null));
         var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
         await vm.LoadAsync();
-        var microg = vm.AltStores[3];
+        var microg = Assert.Single(vm.Foundations);
         Assert.Equal("microg", microg.Id);
         Assert.False(microg.CanInstall);
         Assert.Equal("AltStore_BlockedByGooglePlay", microg.Status);
-        Assert.All(vm.AltStores.Take(3), r => Assert.True(r.CanInstall));
+        Assert.All(vm.AltStores, r => Assert.True(r.CanInstall));
         await vm.InstallStoreAsync("microg");
         Assert.DoesNotContain("stores install microg --json", cli.Calls);
 
@@ -113,24 +122,58 @@ public class AltStoresViewModelTests
             .Answer("gapps status --json", Gapps(false, null));
         vm = new SettingsViewModel(new DsaService(cli), new KeyText());
         await vm.LoadAsync();
-        Assert.True(vm.AltStores[3].CanInstall);
+        Assert.True(vm.Foundations[0].CanInstall);
         Assert.True(vm.CanInstallGapps);
         Assert.False(vm.GappsBlocked);
         // The install asks where Google Play stands again, which now names microG.
         cli.Answer("gapps status --json", Gapps(false, "microg"));
         await vm.InstallStoreAsync("microg");
         Assert.Contains("stores install microg --json", cli.Calls);
-        Assert.Equal("AltStore_InstalledVersion", vm.AltStores[3].Status);
+        Assert.Equal("AltStore_InstalledVersion", vm.Foundations[0].Status);
         Assert.True(vm.GappsBlocked);
         Assert.False(vm.CanInstallGapps);
         Assert.Equal("Gapps_BlockedByMicrog", vm.GappsBlockedText);
     }
 
+    [Fact]
+    public async Task Fr43_microg_waits_for_a_restart_and_is_removed_from_its_row()
+    {
+        static string Microg(string fields) => Stores(false, fields + ",\"blocked_by\":null");
+        var cli = Cli()
+            .Answer("stores status --json", Microg("\"installed\":true,\"version\":\"0.3.18\",\"restart_needed\":false,\"user_app\":true"))
+            .Answer("stores install microg --json", Microg("\"installed\":true,\"version\":\"0.3.19\",\"restart_needed\":true,\"user_app\":false"))
+            .Answer("stores remove microg --json", Microg("\"installed\":false,\"version\":\"\",\"restart_needed\":true,\"user_app\":false"))
+            .Answer("gapps status --json", Gapps(false, "microg"));
+        var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
+        await vm.LoadAsync();
+        // An app of the user's goes on working, and Install makes it a part of the system.
+        Assert.Equal("AltStore_UserApp", vm.Foundations[0].Status);
+        Assert.True(vm.Foundations[0].CanInstall);
+        Assert.True(vm.Foundations[0].CanOpen);
+
+        await vm.InstallStoreAsync("microg");
+        var waiting = vm.Foundations[0];
+        Assert.Equal("AltStore_WaitsForRestart", waiting.Status);
+        Assert.True(waiting.RestartNeeded);
+        Assert.False(waiting.CanInstall);
+        Assert.False(waiting.CanOpen);
+        Assert.True(waiting.CanRemove);
+        Assert.All(vm.AltStores, r => Assert.False(r.CanRemove));
+
+        await vm.RemoveMicrogAsync();
+        Assert.Contains("stores remove microg --json", cli.Calls);
+        Assert.Equal("AltStore_RemovedAtRestart", vm.Foundations[0].Status);
+        Assert.False(vm.Foundations[0].CanRemove);
+    }
+
     private static readonly string[] Keys =
     {
+        "Foundation_Header", "Foundation_Description", "MicrogRemoveCard.Header", "MicrogRemoveConfirm.Title",
+        "MicrogRemoveConfirm.Body", "MicrogRemoveConfirm.AppBody",
         "AltStoresHeader.Text", "AltStoresCard.Description", "AltStore_NotInstalled", "AltStore_Installed",
         "AltStore_InstalledVersion", "AltStore_Installing", "AltStore_Failed", "AltStoreInstallButton.Content",
         "AltStoreOpenButton.Content", "AltStore_BlockedByGooglePlay", "Gapps_BlockedByMicrog",
+        "AltStore_WaitsForRestart", "AltStore_RemovedAtRestart", "AltStore_UserApp",
     };
 
     [Theory]

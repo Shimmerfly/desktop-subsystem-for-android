@@ -6,6 +6,7 @@ mod apps;
 mod backup;
 mod common;
 mod games;
+mod guide;
 mod logs;
 mod status;
 mod system;
@@ -279,6 +280,8 @@ fn build(app: &adw::Application, start: &Start, opener: &Rc<RefCell<Option<Opene
     }
     window.add_controller(drop);
     window.present();
+    // Shown once by itself, after a new installation.
+    guide::offer(&ctx);
     if !start.apks.is_empty() {
         install(&ctx, start.apks.clone());
     }

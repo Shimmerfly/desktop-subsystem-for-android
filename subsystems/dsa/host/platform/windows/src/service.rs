@@ -1168,12 +1168,12 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         Ok(updates) => (updates, None),
         Err(disabled) => (None, Some(disabled)),
     };
-    // The terminal's profiles, one for each Android version this computer offers: written now,
-    // so the installation (which starts the service) adds them, and again when the image store
-    // records other versions. Without a store, one profile opens the Android there is.
+    // The terminal's profile, named after the installed Android's version: written now, so the
+    // installation (which starts the service) adds it, and again when the image store records
+    // another version. Without a store, it names no version.
     match &updates {
         Some(updates) => crate::terminal_profiles::follow(&updates.store),
-        None => crate::terminal_profiles::write_or_log(&[]),
+        None => crate::terminal_profiles::write_or_log(None),
     }
     // Whether this computer can run Android's processes at all, asked here and before each start.
     let hypervisor = dsx_process::hypervisor::usable();

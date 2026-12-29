@@ -260,46 +260,28 @@ pub fn pass(client: Box<dyn Connection>, shell: ShellLink) -> Result<(), Transpo
     Ok(())
 }
 
-/// One profile for each Android version in `majors` (the newest first), each running
-/// `dsa_exe shell --android <major>` and showing the picture file `icon`. Without known versions,
-/// one profile opens the user's Android.
-pub fn android_profiles(
+/// The profile of the installed Android, named after its version and running `dsa_exe shell`,
+/// with the picture file `icon`. With no version known (`None`), it is named "Android".
+///
+/// The command names no version: there is one Android here, and the command stays right while the
+/// image changes.
+pub fn android_profile(
     dsa_exe: &str,
     icon: &str,
     starting_folder: &str,
-    majors: &[u32],
-) -> Vec<TerminalProfile> {
-    let mut majors = majors.to_vec();
-    majors.sort_unstable_by(|a, b| b.cmp(a));
-    majors.dedup();
-    if majors.is_empty() {
-        return vec![profile(
-            NameBegins::Product,
-            PRODUCT,
-            "Android",
-            vec![dsa_exe.to_string(), "shell".into()],
-            icon,
-            starting_folder,
-        )];
-    }
-    majors
-        .into_iter()
-        .map(|major| {
-            profile(
-                NameBegins::Product,
-                PRODUCT,
-                &format!("Android {major}"),
-                vec![
-                    dsa_exe.to_string(),
-                    "shell".into(),
-                    ANDROID_OPTION.into(),
-                    major.to_string(),
-                ],
-                icon,
-                starting_folder,
-            )
-        })
-        .collect()
+    major: Option<u32>,
+) -> TerminalProfile {
+    let system = match major {
+        Some(major) => format!("Android {major}"),
+        None => "Android".to_string(),
+    };
+    profile(
+        PRODUCT,
+        &system,
+        vec![dsa_exe.to_string(), "shell".into()],
+        icon,
+        starting_folder,
+    )
 }
 
 #[cfg(test)]
@@ -307,27 +289,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fr46_one_profile_for_each_android_version_newest_first() {
-        let list = android_profiles(
-            r"C:\Program Files\DSA\dsa.exe",
-            r"C:\Program Files\DSA\dsa.ico",
-            "%USERPROFILE%",
-            &[16, 17],
-        );
-        assert_eq!(list.len(), 2);
-        assert!(list
-            .iter()
-            .all(|p| p.icon == r"C:\Program Files\DSA\dsa.ico"));
-        assert_eq!(list[0].name, "DSA (Android 17)");
-        assert_eq!(list[1].command[2..], ["--android".to_string(), "16".into()]);
-        assert!(list.iter().all(|p| !p.name.starts_with("Android")));
+    fn fr46_the_profile_names_the_installed_android_and_then_the_product() {
+        let of = |major| {
+            android_profile(
+                r"C:\Program Files\DSA\dsa.exe",
+                r"C:\Program Files\DSA\dsa.ico",
+                "%USERPROFILE%",
+                major,
+            )
+        };
+        assert_eq!(of(Some(17)).name, "Android 17 (DSA)");
+        assert_eq!(of(Some(16)).name, "Android 16 (DSA)");
+        assert_eq!(of(Some(17)).icon, r"C:\Program Files\DSA\dsa.ico");
+        // Nothing in the command goes stale when the image changes.
+        assert_eq!(of(Some(16)).command, of(Some(17)).command);
     }
 
     #[test]
-    fn fr46_without_known_versions_one_profile_opens_the_users_android() {
-        let list = android_profiles("dsa", "", "~", &[]);
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].command, ["dsa", "shell"]);
+    fn fr46_without_a_known_version_the_profile_opens_the_users_android() {
+        let profile = android_profile("dsa", "", "~", None);
+        assert_eq!(profile.name, "Android (DSA)");
+        assert_eq!(profile.command, ["dsa", "shell"]);
     }
 
     use dsa_transport::memory::connection_pair;

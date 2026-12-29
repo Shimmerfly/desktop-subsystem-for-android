@@ -64,7 +64,7 @@ public struct DsaError: Error, Equatable, LocalizedError {
 }
 
 /// Runs the dsa program as a child process.
-public final class ProcessDsaCli: DsaCli, LogStream, @unchecked Sendable {
+public final class ProcessDsaCli: DsaCli, LogStream, GuideWork, @unchecked Sendable {
     public let path: String
     /// Arguments put before every command, such as `--socket <path>`.
     public let prefix: [String]
@@ -143,17 +143,34 @@ public final class ProcessDsaCli: DsaCli, LogStream, @unchecked Sendable {
     }
 
     public func lines(_ args: [String]) -> AsyncThrowingStream<String, Error> {
+        let process = makeProcess(args)
+        return lines(of: process) {
+            if process.isRunning {
+                process.terminate()
+            }
+        }
+    }
+
+    /// The end of its input tells dsa to stop, which it also gets when this app ends meanwhile.
+    public func work(_ args: [String]) -> GuideRun {
+        let process = makeProcess(args)
+        let input = Pipe()
+        process.standardInput = input
+        let stop = { try? input.fileHandleForWriting.close() }
+        return GuideRun(lines: lines(of: process) { _ = stop() }, stop: { _ = stop() })
+    }
+
+    /// Runs `process` and gives the lines it prints, until it ends. `unwanted` runs once nobody reads
+    /// them any more.
+    private func lines(
+        of process: Process, unwanted: @escaping @Sendable () -> Void
+    ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
-            let process = makeProcess(args)
             let output = Pipe()
             let errorPipe = Pipe()
             process.standardOutput = output
             process.standardError = errorPipe
-            continuation.onTermination = { _ in
-                if process.isRunning {
-                    process.terminate()
-                }
-            }
+            continuation.onTermination = { _ in unwanted() }
             DispatchQueue.global(qos: .utility).async {
                 do {
                     try process.run()

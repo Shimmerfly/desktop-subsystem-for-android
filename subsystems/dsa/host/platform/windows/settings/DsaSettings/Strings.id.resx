@@ -2852,6 +2852,15 @@ DSA tidak menyertakan atau meneruskan Widevine.</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>Terpasang, versi {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>Terpasang, versi {0}. Mulai ulang Android untuk menerapkan ini.</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>Dihapus. Mulai ulang Android untuk menerapkan ini.</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>Terpasang sebagai aplikasi, versi {0}. Pasang lagi untuk menjadikannya bagian dari Android. Datanya tetap ada.</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>Mengunduh dan memasang…</value>
   </data>
@@ -2865,10 +2874,263 @@ DSA tidak menyertakan atau meneruskan Widevine.</value>
     <value>Buka</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play terlebih dahulu.</value>
+    <value>Tidak tersedia selama Google Play terpasang: microG memakai nama paket yang sama. Hapus Google Play dan mulai ulang Android terlebih dahulu. Akun dan datanya akan terhapus.</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Copot microG terlebih dahulu.</value>
+    <value>Tidak tersedia selama microG terpasang: Google Play memakai nama paket yang sama. Hapus microG dan mulai ulang Android terlebih dahulu. Akun dan datanya akan terhapus.</value>
+  </data>
+  <data name="Foundation_Header" xml:space="preserve">
+    <value>Pengganti layanan Google</value>
+  </data>
+  <data name="Foundation_Description" xml:space="preserve">
+    <value>microG bukan toko. Banyak aplikasi memakai layanan Google untuk notifikasi dan lokasi, dan microG menggantikannya agar aplikasi itu berjalan tanpa Google Play. Sebagian aplikasi tidak berjalan dengannya. microG menjadi bagian dari Android mulai Android dinyalakan berikutnya. microG tidak dapat dipasang bersama Google Play karena keduanya memakai nama paket yang sama.</value>
+  </data>
+  <data name="MicrogRemoveCard.Header" xml:space="preserve">
+    <value>Hapus microG</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Title" xml:space="preserve">
+    <value>Hapus microG?</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Body" xml:space="preserve">
+    <value>Akun dan data yang Anda masukkan ke microG akan dihapus.
+
+Berlaku mulai Android dinyalakan berikutnya.</value>
+  </data>
+  <data name="MicrogRemoveConfirm.AppBody" xml:space="preserve">
+    <value>Akun dan data yang Anda masukkan ke microG akan dihapus.
+
+Berlaku segera.</value>
+  </data>
+  <data name="FirstSetup_MicrogApp" xml:space="preserve">
+    <value>Terpasang sebagai aplikasi. Setelah diterapkan, menjadi bagian dari Android dan datanya tetap ada.</value>
+  </data>
+  <data name="Guide_Current" xml:space="preserve">
+    <value>Langkah saat ini</value>
+  </data>
+  <data name="Guide_Later" xml:space="preserve">
+    <value>Nanti saja</value>
+  </data>
+  <data name="Guide_Back" xml:space="preserve">
+    <value>Kembali</value>
+  </data>
+  <data name="Guide_Next" xml:space="preserve">
+    <value>Berikutnya</value>
+  </data>
+  <data name="Guide_Recommended" xml:space="preserve">
+    <value>Disarankan</value>
+  </data>
+  <data name="Guide_None" xml:space="preserve">
+    <value>Tidak ada yang dipilih</value>
+  </data>
+  <data name="Guide_Check" xml:space="preserve">
+    <value>Periksa</value>
+  </data>
+  <data name="Guide_Close" xml:space="preserve">
+    <value>Tutup</value>
+  </data>
+  <data name="Guide_Retry" xml:space="preserve">
+    <value>Coba lagi</value>
+  </data>
+  <data name="Guide_Again" xml:space="preserve">
+    <value>Ulangi penyiapan awal</value>
+  </data>
+  <data name="Guide_Again_Description" xml:space="preserve">
+    <value>Pilih lagi layanan Google, toko, penerjemah ARM, dan folder bersama. Dimulai dari keadaan sekarang.</value>
+  </data>
+  <data name="FirstSetup_Title" xml:space="preserve">
+    <value>Penyiapan awal</value>
+  </data>
+  <data name="FirstSetup_Steps" xml:space="preserve">
+    <value>Langkah</value>
+  </data>
+  <data name="FirstSetup_Go" xml:space="preserve">
+    <value>Unduh dan mulai</value>
+  </data>
+  <data name="FirstSetup_Finish" xml:space="preserve">
+    <value>Terapkan dan selesai</value>
+  </data>
+  <data name="FirstSetup_Welcome" xml:space="preserve">
+    <value>Mulai</value>
+  </data>
+  <data name="FirstSetup_Welcome_Text" xml:space="preserve">
+    <value>DSA membuka setiap aplikasi Android di jendelanya sendiri, seperti aplikasi Windows. Pilih beberapa hal yang Anda perlukan untuk memakai aplikasi. Semuanya dapat diubah nanti di pengaturan.</value>
+  </data>
+  <data name="FirstSetup_Google" xml:space="preserve">
+    <value>Layanan Google</value>
+  </data>
+  <data name="FirstSetup_Google_Text" xml:space="preserve">
+    <value>Banyak aplikasi Android memakai layanan Google untuk masuk, notifikasi, dan peta. Keduanya tidak dapat dipasang bersamaan karena memakai nama paket yang sama. DSA tidak menyertakannya; pilihan Anda diunduh dari sumbernya sendiri.</value>
+  </data>
+  <data name="FirstSetup_GooglePlay_Text" xml:space="preserve">
+    <value>Memakai Play Store dan layanan Play. Anda masuk dengan akun Google. Ketentuan Google berlaku.</value>
+  </data>
+  <data name="FirstSetup_Microg_Text" xml:space="preserve">
+    <value>Perangkat lunak sumber terbuka pengganti layanan Google. Menjalankan aplikasi yang memakai notifikasi dan lokasi tanpa Google Play. Sebagian aplikasi tidak berjalan.</value>
+  </data>
+  <data name="FirstSetup_NoGoogle" xml:space="preserve">
+    <value>Tidak memasang keduanya</value>
+  </data>
+  <data name="FirstSetup_NoGoogle_Text" xml:space="preserve">
+    <value>Hanya untuk aplikasi yang tidak memerlukan layanan Google.</value>
+  </data>
+  <data name="FirstSetup_Rival" xml:space="preserve">
+    <value>Yang lain sudah ada di Android dan keduanya memakai nama paket yang sama. Untuk mengganti, hapus dulu di pengaturan lalu nyalakan ulang Android. Akun dan datanya akan dihapus.</value>
+  </data>
+  <data name="FirstSetup_Stores" xml:space="preserve">
+    <value>Toko lain</value>
+  </data>
+  <data name="FirstSetup_Stores_Text" xml:space="preserve">
+    <value>Tambahkan toko untuk mendapatkan aplikasi. Anda dapat memilih beberapa. Toko diunduh dari sumber resminya dan hanya dipasang jika tanda tangannya cocok.</value>
+  </data>
+  <data name="FirstSetup_Store_onestore" xml:space="preserve">
+    <value>Toko aplikasi dan game dari Korea.</value>
+  </data>
+  <data name="FirstSetup_Store_aurora" xml:space="preserve">
+    <value>Mengambil aplikasi dari Google Play tanpa Play Store.</value>
+  </data>
+  <data name="FirstSetup_Store_fdroid" xml:space="preserve">
+    <value>Toko khusus aplikasi sumber terbuka.</value>
+  </data>
+  <data name="FirstSetup_Store_epic" xml:space="preserve">
+    <value>Game dari Epic dan mitranya.</value>
+  </data>
+  <data name="FirstSetup_Store_appgallery" xml:space="preserve">
+    <value>Toko aplikasi Huawei.</value>
+  </data>
+  <data name="FirstSetup_Store_taptap" xml:space="preserve">
+    <value>Toko khusus game, banyak yang berasal dari Tiongkok dan Asia.</value>
+  </data>
+  <data name="FirstSetup_Store_qooapp" xml:space="preserve">
+    <value>Game dari Jepang dan Asia.</value>
+  </data>
+  <data name="FirstSetup_Store_droidify" xml:space="preserve">
+    <value>Tampilan lain untuk aplikasi F-Droid.</value>
+  </data>
+  <data name="FirstSetup_Store_neostore" xml:space="preserve">
+    <value>Tampilan lain untuk aplikasi F-Droid.</value>
+  </data>
+  <data name="FirstSetup_Store_obtainium" xml:space="preserve">
+    <value>Mengambil dan memperbarui aplikasi langsung dari halaman rilis pengembang, seperti GitHub.</value>
+  </data>
+  <data name="FirstSetup_Store_accrescent" xml:space="preserve">
+    <value>Toko kecil yang mengutamakan keamanan.</value>
+  </data>
+  <data name="FirstSetup_Store_apkpure" xml:space="preserve">
+    <value>Aplikasi dari berbagai negara dan versi lamanya. Mungkin tidak diunggah langsung oleh pengembangnya.</value>
+  </data>
+  <data name="FirstSetup_Arm" xml:space="preserve">
+    <value>Aplikasi ARM</value>
+  </data>
+  <data name="FirstSetup_Arm_Text" xml:space="preserve">
+    <value>Banyak aplikasi Android hanya berisi kode ARM untuk ponsel. Untuk menjalankannya di PC ini diperlukan penerjemah.</value>
+  </data>
+  <data name="FirstSetup_ArmDefault" xml:space="preserve">
+    <value>Penerjemah bawaan</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Named" xml:space="preserve">
+    <value>Penerjemah bawaan ({0})</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Text" xml:space="preserve">
+    <value>Penerjemah sumber terbuka yang disertakan dalam DSA. Tidak ada yang perlu diunduh.</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle" xml:space="preserve">
+    <value>Penerjemah Google</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle_Text" xml:space="preserve">
+    <value>Diunduh dari server Google. Penerjemah ini sangat kompatibel; pilih jika ada aplikasi yang tidak berjalan dengan penerjemah bawaan.</value>
+  </data>
+  <data name="FirstSetup_ArmOwn" xml:space="preserve">
+    <value>Penerjemah milik Anda</value>
+  </data>
+  <data name="FirstSetup_ArmOwn_Text" xml:space="preserve">
+    <value>Anda memilih sendiri folder penerjemahnya.</value>
+  </data>
+  <data name="FirstSetup_ArmFolder" xml:space="preserve">
+    <value>Pilih folder</value>
+  </data>
+  <data name="FirstSetup_ArmFolder_Needed" xml:space="preserve">
+    <value>Pilih folder penerjemah untuk melanjutkan.</value>
+  </data>
+  <data name="FirstSetup_ArmOff" xml:space="preserve">
+    <value>Nonaktif</value>
+  </data>
+  <data name="FirstSetup_ArmOff_Text" xml:space="preserve">
+    <value>Hanya aplikasi dengan kode untuk PC yang dapat dipasang.</value>
+  </data>
+  <data name="FirstSetup_Video" xml:space="preserve">
+    <value>Layanan video</value>
+  </data>
+  <data name="FirstSetup_Video_Text" xml:space="preserve">
+    <value>Aplikasi video seperti Netflix memerlukan perlindungan hak cipta (Widevine) untuk memutar. Widevine diunduh dari server Google. Kualitas gambar ditentukan aplikasi dan dapat dibatasi rendah.</value>
+  </data>
+  <data name="FirstSetup_Widevine" xml:space="preserve">
+    <value>Dapatkan Widevine</value>
+  </data>
+  <data name="FirstSetup_Widevine_Text" xml:space="preserve">
+    <value>Tidak diperlukan jika Anda tidak memakai aplikasi video.</value>
+  </data>
+  <data name="FirstSetup_Computer" xml:space="preserve">
+    <value>Bersama PC Anda</value>
+  </data>
+  <data name="FirstSetup_Computer_Text" xml:space="preserve">
+    <value>Pilih folder PC ini yang dapat dibuka aplikasi Android dan apa yang terjadi saat Anda masuk ke Windows.</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn" xml:space="preserve">
+    <value>Mulai lebih dulu saat Anda masuk ke Windows</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn_Text" xml:space="preserve">
+    <value>Aplikasi pertama terbuka lebih cepat. Sedikit memori tetap terpakai saat tidak ada aplikasi yang digunakan.</value>
+  </data>
+  <data name="FirstSetup_Check_Text" xml:space="preserve">
+    <value>Semua pilihan Anda diunduh sekaligus, dan Android hanya dinyalakan ulang satu kali di akhir. Jendela aplikasi yang terbuka saat itu akan ditutup.</value>
+  </data>
+  <data name="FirstSetup_Downloads" xml:space="preserve">
+    <value>Yang diunduh</value>
+  </data>
+  <data name="FirstSetup_Download_Size" xml:space="preserve">
+    <value>Dari {0}, {1} MB</value>
+  </data>
+  <data name="FirstSetup_Download" xml:space="preserve">
+    <value>Dari {0}</value>
+  </data>
+  <data name="FirstSetup_Terms" xml:space="preserve">
+    <value>Baca ketentuan</value>
+  </data>
+  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+    <value>Dengan melanjutkan, Anda menyetujui ketentuan untuk yang diunduh dari Google.</value>
+  </data>
+  <data name="FirstSetup_Restart" xml:space="preserve">
+    <value>Menyalakan ulang Android</value>
+  </data>
+  <data name="Guide_Waiting" xml:space="preserve">
+    <value>Menunggu</value>
+  </data>
+  <data name="Guide_Working" xml:space="preserve">
+    <value>Sedang berjalan</value>
+  </data>
+  <data name="Guide_Working_Percent" xml:space="preserve">
+    <value>Sedang berjalan, {0}%</value>
+  </data>
+  <data name="Guide_Done" xml:space="preserve">
+    <value>Selesai</value>
+  </data>
+  <data name="FirstSetup_Failed" xml:space="preserve">
+    <value>Tidak berhasil: {0}</value>
+  </data>
+  <data name="FirstSetup_Canceled" xml:space="preserve">
+    <value>Dibatalkan</value>
+  </data>
+  <data name="FirstSetup_Stopping" xml:space="preserve">
+    <value>Menghentikan</value>
+  </data>
+  <data name="FirstSetup_AllDone" xml:space="preserve">
+    <value>Semuanya selesai.</value>
+  </data>
+  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+    <value>Sebagian tidak berhasil; sisanya sudah diterapkan. Coba lagi untuk mengerjakan yang kurang saja, atau lakukan nanti di pengaturan.</value>
+  </data>
+  <data name="FirstSetup_CanceledText" xml:space="preserve">
+    <value>Dibatalkan. Yang sudah selesai tetap ada dan dipakai saat Android dinyalakan berikutnya. Coba lagi untuk melanjutkan sisanya.</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Game</value>

@@ -110,6 +110,7 @@ public final class DsaService {
         s.rootApproval = json.optionalString("root_approval").flatMap { $0.isEmpty ? nil : $0 } ?? "admin"
         s.imageAutoRestart = json.bool("image_auto_restart", missing: true)
         s.startAtSignIn = json.bool("start_at_sign_in", missing: true)
+        s.firstSetupDue = json.bool("first_setup_due")
         s.hostCertificates = json.bool("host_certificates", missing: true)
         s.importedCertificates = json["imported_certificates"].items.filter(\.isObject).map(readImportedCertificate)
         // A service from before the install policy says none of these: open, an empty

@@ -10,6 +10,7 @@
 //! else builds and tests on any host, without a display.
 
 pub mod api;
+pub mod guide;
 pub mod i18n;
 pub mod model;
 pub mod pages;

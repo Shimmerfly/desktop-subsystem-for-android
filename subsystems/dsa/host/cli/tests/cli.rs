@@ -5921,6 +5921,7 @@ fn fr43_dsa_stores_install_names_one_of_three_stores() {
         ("onestore", "onestore"),
         ("Aurora", "aurora"),
         ("fdroid", "fdroid"),
+        ("Accrescent", "accrescent"),
         ("microG", "microg"),
     ] {
         let install = parse(&args(&format!("stores install {name} --progress --json"))).unwrap();
@@ -5931,7 +5932,149 @@ fn fr43_dsa_stores_install_names_one_of_three_stores() {
     }
     assert!(parse(&args("stores install")).is_err());
     assert!(parse(&args("stores install playstore")).is_err());
+    // microG alone is a part of the system; a store is an app.
+    let remove = parse(&args("stores remove microG --json")).unwrap();
+    assert_eq!(remove.command, Cmd::StoresRemove);
     assert!(parse(&args("stores remove aurora")).is_err());
+    assert!(parse(&args("stores remove")).is_err());
+}
+
+#[test]
+fn fr17_dsa_first_setup_commands_are_parsed() {
+    use dsa_cli::first_setup::{Choices, FirstSetupAction};
+    let action = |line: &str| {
+        let parsed = parse(&args(line)).unwrap();
+        assert_eq!(parsed.command, Cmd::FirstSetup);
+        parsed.first_setup.unwrap()
+    };
+    assert_eq!(action("first-setup"), FirstSetupAction::Status);
+    assert_eq!(
+        action("first-setup status --json"),
+        FirstSetupAction::Status
+    );
+    assert_eq!(action("first-setup close"), FirstSetupAction::Close);
+    let made = |chosen: &[&str]| Choices {
+        chosen: chosen.iter().map(|id| id.to_string()).collect(),
+        ..Choices::default()
+    };
+    assert_eq!(
+        action("first-setup downloads fdroid widevine --json"),
+        FirstSetupAction::Downloads(made(&["fdroid", "widevine"]))
+    );
+    let line =
+        "first-setup apply arm-own fdroid --arm-folder mine --cancel-with-input --yes --json";
+    assert_eq!(
+        action(line),
+        FirstSetupAction::Apply(Choices {
+            arm_folder: Some("mine".into()),
+            cancel_with_input: true,
+            ..made(&["arm-own", "fdroid"])
+        })
+    );
+    let parsed = parse(&args(line)).unwrap();
+    assert!(parsed.yes && parsed.json);
+    assert!(parse(&args("first-setup finish")).is_err());
+    assert!(parse(&args("first-setup close fdroid")).is_err());
+    assert!(parse(&args("first-setup apply --arm-folder")).is_err());
+}
+
+/// Two choices that take something out of one image of Google's: it is downloaded once.
+#[test]
+fn fr17_dsa_first_setup_says_what_is_downloaded_from_whom_and_how_large() {
+    use dsa_host_core::arm_translation::google::fixture;
+    use dsa_host_core::first_setup::Task;
+    struct Lists;
+    impl dsa_host_core::update::store::Fetch for Lists {
+        fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
+            if !url.contains("sys-img") {
+                return Err("away".into());
+            }
+            let mut offer = fixture::offer("36", 7, "x86_64-36_r07.zip");
+            offer.size = 1_800_000_000;
+            offer.sha1 = "0123456789012345678901234567890123456789";
+            let list = fixture::list(&[offer]);
+            out.write_all(list.as_bytes()).map_err(|e| e.to_string())?;
+            Ok(list.len() as u64)
+        }
+    }
+    let tasks = [
+        Task::Store(dsa_host_core::alt_stores::StoreId::FDroid),
+        Task::GooglePlay,
+        Task::ArmGoogle,
+        Task::Widevine,
+        Task::Restart,
+    ];
+    let found = dsa_cli::first_setup::downloads(&tasks, 16, &Lists);
+    let ids: Vec<_> = found.iter().map(|it| it.id).collect();
+    assert_eq!(ids, ["fdroid", "google-play", "arm-google", "widevine"]);
+    assert_eq!(found[0].from, "f-droid.org");
+    assert_eq!(found[0].terms, None);
+    // A list that cannot be read leaves the size out, not the download.
+    assert_eq!(found[1].size, None);
+    assert_eq!(found[1].terms, Some("https://policies.google.com/terms"));
+    #[cfg(target_arch = "x86_64")]
+    {
+        assert_eq!(found[2].size, Some(1_800_000_000));
+        assert_eq!(
+            found[3].size, None,
+            "the same image is not downloaded again"
+        );
+    }
+    assert_eq!(found[3].from, "dl.google.com");
+}
+
+/// What the settings app reads: a new user's steps, a failure's reason, and that closing it is
+/// kept by the service.
+#[test]
+fn fr17_dsa_first_setup_is_due_until_it_is_closed() {
+    use dsa_host_core::first_setup::{State, Task};
+    use dsa_host_core::host_api::{HostApiService, ServiceFacts};
+    use dsa_host_core::settings::FileSettings;
+    let dir = std::env::temp_dir().join(format!("dsa-cli-first-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = FileSettings::new(&dir, &dsa_host_core::android_settings::LAYOUT);
+    dsa_host_core::first_setup::record_installation(&store, &dir).unwrap();
+    let ((listener, _, _), endpoint) = local_pair();
+    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
+        .with_settings(Arc::new(store), ServiceFacts::default());
+    let _service = RunningService::start_service(listener, service);
+
+    let status = json_of(&dsa(&endpoint, "first-setup --json"));
+    assert_eq!(status["due"], true, "{status}");
+    let due =
+        |endpoint: &str| json_of(&dsa(endpoint, "settings --json"))["first_setup_due"].clone();
+    assert_eq!(
+        due(&endpoint),
+        true,
+        "the settings app reads it with its settings"
+    );
+    let steps = status["steps"].as_array().unwrap();
+    assert_eq!(steps.first().unwrap()["id"], "welcome");
+    assert_eq!(steps.last().unwrap()["id"], "check");
+    let google = steps.iter().find(|step| step["id"] == "google").unwrap();
+    assert_eq!(google["choices"][0]["id"], "google-play");
+    assert_eq!(google["choices"][0]["recommended"], true);
+    assert_eq!(google["choices"][0]["chosen"], false);
+    assert_eq!(google["choices"][0]["can"], "choose");
+
+    assert_eq!(
+        json_of(&dsa(&endpoint, "first-setup close --json"))["due"],
+        false
+    );
+    assert_eq!(json_of(&dsa(&endpoint, "first-setup --json"))["due"], false);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let line = dsa_cli::first_setup::news_json(&Task::Widevine, &State::Failed("away".into()));
+    assert_eq!(
+        line,
+        serde_json::json!({"task": "widevine", "state": "failed", "problem": "away"})
+    );
+    let line = dsa_cli::first_setup::news_json(&Task::GooglePlay, &State::Working(Some(40)));
+    assert_eq!(
+        line,
+        serde_json::json!({"task": "google-play", "state": "working", "percent": 40})
+    );
 }
 
 #[test]
@@ -5947,35 +6090,70 @@ fn fr43_dsa_stores_json_lists_every_store_with_its_state() {
         true,
         false,
         &alt_stores::PlayPackages::default(),
+        &alt_stores::MicrogSystem::default(),
     ));
     let stores = json["stores"].as_array().unwrap();
     let ids: Vec<&str> = stores.iter().map(|s| s["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["onestore", "aurora", "fdroid", "microg"]);
-    assert_eq!(stores[0]["installed"], false);
-    assert_eq!(stores[1]["installed"], true);
-    assert_eq!(stores[1]["version"], "4.8.4");
-    assert_eq!(stores[2]["package"], "org.fdroid.fdroid");
-    assert_eq!(stores[3]["package"], "com.google.android.gms");
-    assert_eq!(stores[3]["homepage"], "https://microg.org/");
+    assert_eq!(ids, alt_stores::ALL.map(|id| id.code()));
+    let one = |id: &str| stores.iter().find(|s| s["id"] == id).unwrap();
+    assert_eq!(one("onestore")["installed"], false);
+    assert_eq!(one("aurora")["installed"], true);
+    assert_eq!(one("aurora")["version"], "4.8.4");
+    assert_eq!(one("fdroid")["package"], "org.fdroid.fdroid");
+    assert_eq!(one("microg")["package"], "com.google.android.gms");
+    assert_eq!(one("microg")["homepage"], "https://microg.org/");
     for store in stores {
         assert!(store["blocked_by"].is_null(), "{store}");
+        assert_eq!(store["restart_needed"], false, "{store}");
     }
+}
+
+#[test]
+fn fr43_dsa_stores_shows_microg_apart_from_the_stores() {
+    use dsa_host_core::alt_stores;
+    let rows = dsa_cli::store_rows(
+        &[],
+        true,
+        false,
+        &alt_stores::PlayPackages::default(),
+        &alt_stores::MicrogSystem::default(),
+    );
+    let json = dsa_cli::stores_json(&rows);
+    let stores = json["stores"].as_array().unwrap();
+    assert_eq!(stores[0]["id"], "microg");
+    assert_eq!(stores[0]["role"], "foundation");
+    assert!(stores[1..].iter().all(|store| store["role"] == "store"));
+    // Two headings, with microG alone under the first.
+    let text = dsa_cli::describe_stores(&rows);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[0].starts_with("Replacement for Google services"),
+        "{text}"
+    );
+    assert_eq!(lines[1], "  microG (microg): not installed");
+    assert!(lines[2].starts_with("Alternative stores"), "{text}");
 }
 
 #[test]
 fn fr43_microg_and_google_play_exclude_each_other() {
     use dsa_host_core::alt_stores;
     // Google Play installed: microG's row says so, with the reason, and the app stores do not.
-    let rows = dsa_cli::store_rows(&[], true, true, &alt_stores::PlayPackages::default());
+    let rows = dsa_cli::store_rows(
+        &[],
+        true,
+        true,
+        &alt_stores::PlayPackages::default(),
+        &alt_stores::MicrogSystem::default(),
+    );
     let json = dsa_cli::stores_json(&rows);
     let stores = json["stores"].as_array().unwrap();
-    assert_eq!(stores[3]["id"], "microg");
-    assert_eq!(stores[3]["blocked_by"], "google_play");
-    assert!(stores[3]["blocked_reason"]
+    assert_eq!(stores[0]["id"], "microg");
+    assert_eq!(stores[0]["blocked_by"], "google_play");
+    assert!(stores[0]["blocked_reason"]
         .as_str()
         .unwrap()
         .contains("Google Play is installed"));
-    for store in &stores[..3] {
+    for store in &stores[1..] {
         assert!(store["blocked_by"].is_null(), "{store}");
     }
     let text = dsa_cli::describe_stores(&rows);
@@ -5987,6 +6165,7 @@ fn fr43_microg_and_google_play_exclude_each_other() {
     let status = dsa_host_core::android_api::GappsStatus {
         package: None,
         guest: None,
+        active: None,
         restart_needed: false,
         reinstall_needed: false,
         services_update_needed: false,
@@ -6006,14 +6185,89 @@ fn fr43_microg_and_google_play_exclude_each_other() {
 }
 
 #[test]
+fn fr43_dsa_stores_says_where_microg_stands_as_a_part_of_the_system() {
+    use dsa_host_core::alt_stores::{self, MicrogSystem, PlayPackages};
+    use dsa_host_core::apk::InstalledPackage;
+    let signer: Vec<u8> = (0..32)
+        .map(|i| {
+            let hex = &alt_stores::MICROG_CERTIFICATE_SHA256[i * 2..i * 2 + 2];
+            u8::from_str_radix(hex, 16).unwrap()
+        })
+        .collect();
+    let has = PlayPackages {
+        services: Some(InstalledPackage {
+            version_code: 1,
+            version_name: "0.3.18".into(),
+            signer_sha256: vec![signer],
+        }),
+        store: None,
+    };
+    let system = |chosen: bool, active, restart_needed| MicrogSystem {
+        chosen: chosen.then(|| "0.3.19".to_string()),
+        active,
+        restart_needed,
+    };
+    // Installed, waiting for a restart, and an app of the user's: what the settings apps read.
+    for (play, microg, installed, waits, user_app, says) in [
+        (
+            &has,
+            system(true, true, false),
+            true,
+            false,
+            false,
+            "installed, 0.3.18",
+        ),
+        (
+            &PlayPackages::default(),
+            system(true, false, true),
+            true,
+            true,
+            false,
+            "installed, 0.3.19; restart Android",
+        ),
+        (
+            &has,
+            system(false, true, true),
+            false,
+            true,
+            false,
+            "removed; restart Android",
+        ),
+        (
+            &has,
+            system(false, false, false),
+            true,
+            false,
+            true,
+            "keeps its data",
+        ),
+    ] {
+        let rows = dsa_cli::store_rows(&[], true, false, play, &microg);
+        let store = dsa_cli::stores_json(&rows)["stores"][0].clone();
+        assert_eq!(store["id"], "microg");
+        assert_eq!(store["installed"], installed, "{store}");
+        assert_eq!(store["restart_needed"], waits, "{store}");
+        assert_eq!(store["user_app"], user_app, "{store}");
+        let text = dsa_cli::describe_stores(&rows);
+        assert!(text.contains(says), "{text}");
+    }
+}
+
+#[test]
 fn fr45_the_organization_lock_is_shown_before_the_microg_exclusion() {
     use dsa_host_core::alt_stores;
     // The policy forbids the alternative stores and microG while Google Play is installed:
     // every row, microG's included, names the organization, not Google Play.
-    let rows = dsa_cli::store_rows(&[], false, true, &alt_stores::PlayPackages::default());
+    let rows = dsa_cli::store_rows(
+        &[],
+        false,
+        true,
+        &alt_stores::PlayPackages::default(),
+        &alt_stores::MicrogSystem::default(),
+    );
     let json = dsa_cli::stores_json(&rows);
     let stores = json["stores"].as_array().unwrap();
-    assert_eq!(stores.len(), 4);
+    assert_eq!(stores.len(), alt_stores::ALL.len());
     for store in stores {
         assert_eq!(store["blocked_by"], "organization", "{store}");
         assert!(store["blocked_reason"]
@@ -6027,6 +6281,7 @@ fn fr45_the_organization_lock_is_shown_before_the_microg_exclusion() {
     let status = dsa_host_core::android_api::GappsStatus {
         package: None,
         guest: None,
+        active: None,
         restart_needed: false,
         reinstall_needed: false,
         services_update_needed: false,
@@ -6165,6 +6420,7 @@ fn fr32_dsa_gapps_remove_works_while_android_is_stopped_and_starts_nothing() {
         md5: "ea9945a6d63849fa9e51782edfe613a4".into(),
         image_format: 0,
         services: None,
+        permissions: String::new(),
     };
     store.set_gapps(&user, Some(&old)).unwrap();
     let androids = Arc::new(FakeAndroids::default());

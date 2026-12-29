@@ -194,7 +194,7 @@ fn permission_list(path: &str) -> bool {
 /// What the image's privileged apps ask for and what the build's lists decide, by image path:
 /// a later file at the same path replaces an earlier one in the image, and here too.
 #[derive(Default)]
-struct Permissions {
+pub(super) struct Permissions {
     /// A privileged app's APK: its package and the permissions it asks for.
     apps: BTreeMap<String, (String, Vec<String>)>,
     /// A system app's APK: how many package verifier receivers it has.
@@ -217,7 +217,7 @@ impl Permissions {
 
     /// Reads the manifest of the system app's APK at `path`: the permissions a privileged app
     /// asks for, and the package verifiers any system app adds.
-    fn read_apk<R: Read + Seek>(&mut self, path: &str, reader: R) {
+    pub(super) fn read_apk<R: Read + Seek>(&mut self, path: &str, reader: R) {
         let privileged = privileged_apk(path);
         match crate::apk_info::manifest_facts(reader) {
             Ok(facts) => {
@@ -242,10 +242,15 @@ impl Permissions {
         }
     }
 
+    /// The privileged apps whose manifest could not be read.
+    pub(super) fn unread(&self) -> &[String] {
+        &self.unread
+    }
+
     /// Refuses an image whose apps would make Android's required package verifiers more than it
     /// starts with, beside the guest's own: `system_server` would stop at every boot, and
     /// Android would never start again until Google Play is removed.
-    fn check_verifiers(&self) -> Result<(), String> {
+    pub(super) fn check_verifiers(&self) -> Result<(), String> {
         let added: usize = self.verifiers.values().sum();
         if GUEST_REQUIRED_VERIFIERS + added <= REQUIRED_VERIFIERS_MAX {
             return Ok(());
@@ -265,7 +270,7 @@ impl Permissions {
     }
 
     /// Adds each partition's allowlist to the image, returning how many permissions they grant.
-    fn write<W: Write + Seek>(&self, builder: &mut Stream<W>) -> Result<usize, String> {
+    pub(super) fn write<W: Write + Seek>(&self, builder: &mut Stream<W>) -> Result<usize, String> {
         let mut granted = 0;
         for partition in PARTITIONS {
             let mut requested: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -1017,7 +1022,7 @@ fn write_image(
 }
 
 /// Adds the file at `file` to the image at `path`, a piece at a time.
-fn add_from_disk<W: std::io::Write + Seek>(
+pub(super) fn add_from_disk<W: std::io::Write + Seek>(
     builder: &mut Stream<W>,
     path: &str,
     file: &Path,

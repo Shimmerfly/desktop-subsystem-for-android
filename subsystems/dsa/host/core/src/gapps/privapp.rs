@@ -87,7 +87,7 @@ pub fn missing(
 pub fn write_list(grants: &BTreeMap<String, BTreeSet<String>>) -> String {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
-         <!-- Made by DSA when it made this Google apps image: the permissions the privileged\n     \
+         <!-- Made by DSA when it made this image: the permissions the privileged\n     \
          apps here ask for that the package's own lists do not decide. -->\n\
          <permissions>\n",
     );

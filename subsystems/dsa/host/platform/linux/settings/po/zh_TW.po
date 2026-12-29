@@ -1980,11 +1980,20 @@ msgstr "其他應用程式商店"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA 會從官方網站下載應用程式商店，確認簽署者後，像其他應用程式一樣安裝。DSA 不隨附這些商店，各名稱為其所有者的商標。已安裝的商店會像其他應用程式一樣顯示在應用程式清單中，解除安裝也在應用程式清單中進行。"
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "已安裝 Google Play 時無法使用：microG 使用相同的套件名稱。請先移除 Google Play。"
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "已安裝，版本 {0}。重新啟動 Android 以套用此變更。"
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "已安裝 microG 時無法使用：Google Play 使用相同的套件名稱。請先解除安裝 microG。"
+msgid "Removed. Restart Android to apply this."
+msgstr "已移除。重新啟動 Android 以套用此變更。"
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "已以應用程式形式安裝，版本 {0}。重新安裝即可使其成為 Android 的一部分，資料會保留。"
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "已安裝 Google Play 時無法使用：microG 使用相同的套件名稱。請先移除 Google Play 並重新啟動 Android。這會刪除其帳戶和資料。"
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "已安裝 microG 時無法使用：Google Play 使用相同的套件名稱。請先移除 microG 並重新啟動 Android。這會刪除其帳戶和資料。"
 
 msgid "Installed, version {0}"
 msgstr "已安裝，版本 {0}"
@@ -2234,3 +2243,240 @@ msgstr "已變更"
 
 msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
 msgstr "支援 PC 的應用程式會提供適合滑鼠和鍵盤的版面配置、游標暫留效果和右鍵選單。"
+
+msgid "Replacement for Google services"
+msgstr "取代 Google 服務的基礎元件"
+
+msgid "Do this later"
+msgstr "稍後再說"
+
+msgid "Back"
+msgstr "上一步"
+
+msgid "Next"
+msgstr "下一步"
+
+msgid "Recommended"
+msgstr "建議"
+
+msgid "Nothing chosen"
+msgstr "未選擇"
+
+msgid "Check"
+msgstr "確認"
+
+msgid "Close"
+msgstr "關閉"
+
+msgid "Try again"
+msgstr "再試一次"
+
+msgid "Go through the first setup again"
+msgstr "重新進行初始設定"
+
+msgid "Choose Google services, stores, the ARM translator and shared folders again. It starts from what you have now."
+msgstr "重新選擇 Google 服務、應用程式商店、ARM 轉譯器和共用資料夾。從目前的狀態開始。"
+
+msgid "First setup"
+msgstr "初始設定"
+
+msgid "Steps"
+msgstr "步驟"
+
+msgid "Get and start"
+msgstr "下載並開始"
+
+msgid "Apply and finish"
+msgstr "套用並完成"
+
+msgid "Getting started"
+msgstr "開始"
+
+msgid "DSA opens Android apps one window each, like Linux apps. Choose a few things you need to use apps. You can change all of it later in the settings."
+msgstr "DSA 會像開啟 Linux 應用程式一樣，為每個 Android 應用程式開啟一個視窗。只需選擇幾項使用應用程式所需的內容，之後都可以在設定中變更。"
+
+msgid "Google services"
+msgstr "Google 服務"
+
+msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
+msgstr "使用 Play 商店和 Play 服務，以 Google 帳戶登入。須遵守 Google 的條款。"
+
+msgid "Open source that stands in for Google services. It runs apps that use notifications and location without Google Play. Some apps do not work."
+msgstr "取代 Google 服務的開放原始碼軟體。不需要 Google Play 即可執行使用通知和位置資訊的應用程式。部分應用程式無法使用。"
+
+msgid "Install neither"
+msgstr "都不安裝"
+
+msgid "Only for apps that need no Google services."
+msgstr "只使用不需要 Google 服務的應用程式。"
+
+msgid "Other stores"
+msgstr "其他應用程式商店"
+
+msgid "Add stores to get apps from. You can choose several. Each is downloaded from its publisher's official source and installed only when its signature matches."
+msgstr "新增用來取得應用程式的商店，可以選擇多個。從官方發布處下載，只有簽章相符時才會安裝。"
+
+msgid "A Korean store for apps and games."
+msgstr "韓國的應用程式和遊戲商店。"
+
+msgid "Gets apps from Google Play without the Play Store."
+msgstr "不需要 Play 商店即可取得 Google Play 上的應用程式。"
+
+msgid "A store of open source apps only."
+msgstr "只收錄開放原始碼應用程式的商店。"
+
+msgid "Epic's games and those of its partners."
+msgstr "取得 Epic 及其合作夥伴的遊戲。"
+
+msgid "Huawei's app store."
+msgstr "華為的應用程式商店。"
+
+msgid "A store for games, with many from China and the rest of Asia."
+msgstr "以遊戲為主的商店，有許多來自中國和亞洲的遊戲。"
+
+msgid "Games from Japan and the rest of Asia."
+msgstr "匯集日本和亞洲遊戲的商店。"
+
+msgid "Another way to browse F-Droid's apps."
+msgstr "以另一種介面瀏覽 F-Droid 應用程式的用戶端。"
+
+msgid "Gets and updates apps straight from their developers' release pages, such as on GitHub."
+msgstr "直接從 GitHub 等開發者的發布頁面取得並更新應用程式。"
+
+msgid "A small store that puts security first."
+msgstr "注重安全的小型商店。"
+
+msgid "Apps and older versions from many countries. They may not have been uploaded by their developers."
+msgstr "取得各國的應用程式及其舊版本。這些應用程式不一定由開發者本人上傳。"
+
+msgid "Many Android apps contain only ARM code for phones. To run them on this PC, a translator is needed."
+msgstr "許多 Android 應用程式只包含手機用的 ARM 程式碼，要在這台電腦上執行，就需要轉譯器。"
+
+msgid "Default translator"
+msgstr "預設轉譯器"
+
+msgid "Default translator ({0})"
+msgstr "預設轉譯器 ({0})"
+
+msgid "The open source translator that comes with DSA. Nothing is downloaded."
+msgstr "DSA 內附的開放原始碼轉譯器，不需要下載。"
+
+msgid "Google's translator"
+msgstr "Google 轉譯器"
+
+msgid "Downloaded from Google's servers. It is a highly compatible translator; choose it when an app does not work with the default one."
+msgstr "從 Google 的伺服器下載。它的相容性較高，當有應用程式無法使用預設轉譯器執行時請選擇它。"
+
+msgid "A translator you have"
+msgstr "已有的轉譯器"
+
+msgid "You choose the translator's folder."
+msgstr "自行選擇轉譯器所在的資料夾。"
+
+msgid "Choose folder"
+msgstr "選擇資料夾"
+
+msgid "Choose the translator's folder to go on."
+msgstr "請選擇轉譯器資料夾以繼續。"
+
+msgid "Off"
+msgstr "關閉"
+
+msgid "Only apps with code for PCs can be installed."
+msgstr "只能安裝包含電腦用程式碼的應用程式。"
+
+msgid "Video services"
+msgstr "影片服務"
+
+msgid "Video apps such as Netflix need copy protection (Widevine) to play. It is downloaded from Google's servers. Each app decides the picture quality and may keep it low."
+msgstr "Netflix 等影片應用程式需要版權保護功能 (Widevine) 才能播放。它從 Google 的伺服器下載。畫質由應用程式決定，可能會被限制在較低水準。"
+
+msgid "Not needed if you use no video apps."
+msgstr "如果不使用影片應用程式，則不需要。"
+
+msgid "Together with your PC"
+msgstr "與電腦搭配使用"
+
+msgid "Choose the folders of this PC that Android apps can open, and what happens when you sign in to Linux."
+msgstr "選擇 Android 應用程式可以開啟的電腦資料夾，以及登入 Linux 時的行為。"
+
+msgid "Start ahead when you sign in to Linux"
+msgstr "登入 Linux 時預先啟動"
+
+msgid "The first app opens faster. It uses a little memory even while you use no app."
+msgstr "第一個應用程式會開啟得更快，但在不使用時也會占用少量記憶體。"
+
+msgid "Everything you chose is downloaded at once, and Android starts again only once at the end. App windows open at that time close."
+msgstr "所選內容會一次下載完成，Android 只在最後重新啟動一次。屆時開啟的應用程式視窗會關閉。"
+
+msgid "What is downloaded"
+msgstr "將要下載的內容"
+
+msgid "From {0}, {1} MB"
+msgstr "來自 {0}，{1} MB"
+
+msgid "From {0}"
+msgstr "來自 {0}"
+
+msgid "Read the terms"
+msgstr "檢視條款"
+
+msgid "By going on you accept the terms of what is downloaded from Google."
+msgstr "繼續即表示您接受從 Google 下載之內容的條款。"
+
+msgid "Start Android again"
+msgstr "重新啟動 Android"
+
+msgid "Waiting"
+msgstr "等待中"
+
+msgid "In progress"
+msgstr "進行中"
+
+msgid "In progress, {0}%"
+msgstr "進行中，{0}%"
+
+msgid "Done"
+msgstr "完成"
+
+msgid "Not done: {0}"
+msgstr "未完成：{0}"
+
+msgid "Canceled"
+msgstr "已取消"
+
+msgid "Everything is done."
+msgstr "全部完成。"
+
+msgid "Some parts were not done; the others are in place. Try again to do only what is missing, or do it later in the settings."
+msgstr "部分內容未能完成，其餘已生效。再試一次時只會處理未完成的部分，也可以稍後在設定中處理。"
+
+msgid "Canceled. What was done stays, and Android uses it from its next start. Try again to go on with the rest."
+msgstr "已取消。已完成的內容會保留，並在下次啟動 Android 後生效。再試一次可繼續處理其餘部分。"
+
+msgid "Current step"
+msgstr "目前步驟"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
+msgstr "microG 不是應用程式商店。許多應用程式依靠 Google 服務來提供通知和位置資訊，microG 可以取代這些服務，讓應用程式在沒有 Google Play 的情況下也能使用。部分應用程式無法搭配使用。安裝後，它會從下次啟動 Android 起成為 Android 的一部分。它與 Google Play 使用相同的套件名稱，因此不能同時安裝。"
+
+msgid "Remove microG"
+msgstr "移除 microG"
+
+msgid "Remove microG?"
+msgstr "要移除 microG 嗎？"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+msgstr "您加入 microG 的帳戶和資料將被刪除。\n\n下次啟動 Android 後生效。"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+msgstr "您加入 microG 的帳戶和資料將被刪除。\n\n立即生效。"
+
+msgid "Installed as an app. Going through with this makes it part of Android; its data stays."
+msgstr "已作為應用程式安裝。套用後會成為 Android 的一部分，資料會保留。"
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "許多 Android 應用程式在登入、通知和地圖方面使用 Google 服務。兩者使用相同的套件名稱，因此不能同時安裝。DSA 不內附它們，您選擇後會從各自的發布處下載。"
+
+msgid "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+msgstr "另一個已在 Android 中，兩者使用相同的套件名稱。如要更換，請先在設定中將其移除並重新啟動 Android。屆時其帳戶和資料會被刪除。"

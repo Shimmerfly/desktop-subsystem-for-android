@@ -17,6 +17,7 @@ pub use dsx_base::inflate;
 pub mod permissions;
 pub mod signing;
 pub mod vector;
+pub mod verify;
 pub mod zip;
 
 use std::fs::File;

@@ -2852,6 +2852,15 @@ DSA, Widevine'ı dağıtmaz veya başkasına aktarmaz.</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>Yüklü, sürüm {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>Yüklü, sürüm {0}. Uygulamak için Android'i yeniden başlatın.</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>Kaldırıldı. Uygulamak için Android'i yeniden başlatın.</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>Uygulama olarak yüklü, sürüm {0}. Android'in bir parçası yapmak için yeniden yükleyin. Verileri kalır.</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>İndiriliyor ve yükleniyor…</value>
   </data>
@@ -2865,10 +2874,263 @@ DSA, Widevine'ı dağıtmaz veya başkasına aktarmaz.</value>
     <value>Aç</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırın.</value>
+    <value>Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler.</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırın.</value>
+    <value>microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler.</value>
+  </data>
+  <data name="Foundation_Header" xml:space="preserve">
+    <value>Google hizmetlerinin yerine geçen altyapı</value>
+  </data>
+  <data name="Foundation_Description" xml:space="preserve">
+    <value>microG bir mağaza değildir. Birçok uygulama bildirimler ve konum için Google hizmetlerini kullanır; microG bunların yerini alarak uygulamaların Google Play olmadan çalışmasını sağlar. Bazı uygulamalar onunla çalışmaz. Android'in bir sonraki başlatılışından itibaren Android'in parçası olur. İkisi de aynı paket adlarını kullandığı için Google Play ile birlikte yüklenemez.</value>
+  </data>
+  <data name="MicrogRemoveCard.Header" xml:space="preserve">
+    <value>microG'yi kaldır</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Title" xml:space="preserve">
+    <value>microG kaldırılsın mı?</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Body" xml:space="preserve">
+    <value>microG'ye eklediğiniz hesaplar ve veriler silinir.
+
+Android'in bir sonraki başlatılışından itibaren geçerli olur.</value>
+  </data>
+  <data name="MicrogRemoveConfirm.AppBody" xml:space="preserve">
+    <value>microG'ye eklediğiniz hesaplar ve veriler silinir.
+
+Hemen geçerli olur.</value>
+  </data>
+  <data name="FirstSetup_MicrogApp" xml:space="preserve">
+    <value>Uygulama olarak yüklü. Uygulandığında Android'in parçası olur, verileri kalır.</value>
+  </data>
+  <data name="Guide_Current" xml:space="preserve">
+    <value>Geçerli adım</value>
+  </data>
+  <data name="Guide_Later" xml:space="preserve">
+    <value>Daha sonra</value>
+  </data>
+  <data name="Guide_Back" xml:space="preserve">
+    <value>Geri</value>
+  </data>
+  <data name="Guide_Next" xml:space="preserve">
+    <value>İleri</value>
+  </data>
+  <data name="Guide_Recommended" xml:space="preserve">
+    <value>Önerilen</value>
+  </data>
+  <data name="Guide_None" xml:space="preserve">
+    <value>Seçim yok</value>
+  </data>
+  <data name="Guide_Check" xml:space="preserve">
+    <value>Gözden geçir</value>
+  </data>
+  <data name="Guide_Close" xml:space="preserve">
+    <value>Kapat</value>
+  </data>
+  <data name="Guide_Retry" xml:space="preserve">
+    <value>Yeniden dene</value>
+  </data>
+  <data name="Guide_Again" xml:space="preserve">
+    <value>İlk kurulumu yeniden yap</value>
+  </data>
+  <data name="Guide_Again_Description" xml:space="preserve">
+    <value>Google hizmetlerini, mağazaları, ARM çeviricisini ve paylaşılan klasörleri yeniden seçin. Şu anki durumdan başlar.</value>
+  </data>
+  <data name="FirstSetup_Title" xml:space="preserve">
+    <value>İlk kurulum</value>
+  </data>
+  <data name="FirstSetup_Steps" xml:space="preserve">
+    <value>Adımlar</value>
+  </data>
+  <data name="FirstSetup_Go" xml:space="preserve">
+    <value>İndir ve başla</value>
+  </data>
+  <data name="FirstSetup_Finish" xml:space="preserve">
+    <value>Uygula ve bitir</value>
+  </data>
+  <data name="FirstSetup_Welcome" xml:space="preserve">
+    <value>Başlangıç</value>
+  </data>
+  <data name="FirstSetup_Welcome_Text" xml:space="preserve">
+    <value>DSA her Android uygulamasını, Windows uygulamaları gibi ayrı bir pencerede açar. Uygulamaları kullanmak için gereken birkaç şeyi seçin. Hepsini daha sonra ayarlardan değiştirebilirsiniz.</value>
+  </data>
+  <data name="FirstSetup_Google" xml:space="preserve">
+    <value>Google hizmetleri</value>
+  </data>
+  <data name="FirstSetup_Google_Text" xml:space="preserve">
+    <value>Birçok Android uygulaması oturum açma, bildirimler ve haritalar için Google hizmetlerini kullanır. İkisi aynı paket adlarını kullandığı için birlikte yüklenemez. DSA bunları içermez; seçtiğiniz kendi kaynağından indirilir.</value>
+  </data>
+  <data name="FirstSetup_GooglePlay_Text" xml:space="preserve">
+    <value>Play Store ve Play hizmetlerini kullanır. Google hesabıyla oturum açılır. Google'ın koşulları geçerlidir.</value>
+  </data>
+  <data name="FirstSetup_Microg_Text" xml:space="preserve">
+    <value>Google hizmetlerinin yerine geçen açık kaynaklı yazılım. Bildirim ve konum kullanan uygulamaları Google Play olmadan çalıştırır. Bazı uygulamalar çalışmaz.</value>
+  </data>
+  <data name="FirstSetup_NoGoogle" xml:space="preserve">
+    <value>Hiçbirini yükleme</value>
+  </data>
+  <data name="FirstSetup_NoGoogle_Text" xml:space="preserve">
+    <value>Yalnızca Google hizmetleri gerektirmeyen uygulamalar için.</value>
+  </data>
+  <data name="FirstSetup_Rival" xml:space="preserve">
+    <value>Diğeri zaten Android'de ve ikisi de aynı paket adlarını kullanıyor. Değiştirmek için önce onu ayarlardan kaldırıp Android'i yeniden başlatın. Bu, onun hesaplarını ve verilerini siler.</value>
+  </data>
+  <data name="FirstSetup_Stores" xml:space="preserve">
+    <value>Diğer mağazalar</value>
+  </data>
+  <data name="FirstSetup_Stores_Text" xml:space="preserve">
+    <value>Uygulama almak için mağaza ekleyin. Birden fazla seçebilirsiniz. Resmi kaynaklarından indirilir ve yalnızca imzaları eşleşirse yüklenir.</value>
+  </data>
+  <data name="FirstSetup_Store_onestore" xml:space="preserve">
+    <value>Kore'nin uygulama ve oyun mağazası.</value>
+  </data>
+  <data name="FirstSetup_Store_aurora" xml:space="preserve">
+    <value>Google Play'deki uygulamaları Play Store olmadan alır.</value>
+  </data>
+  <data name="FirstSetup_Store_fdroid" xml:space="preserve">
+    <value>Yalnızca açık kaynaklı uygulamalar sunan mağaza.</value>
+  </data>
+  <data name="FirstSetup_Store_epic" xml:space="preserve">
+    <value>Epic'in ve ortaklarının oyunları.</value>
+  </data>
+  <data name="FirstSetup_Store_appgallery" xml:space="preserve">
+    <value>Huawei'nin uygulama mağazası.</value>
+  </data>
+  <data name="FirstSetup_Store_taptap" xml:space="preserve">
+    <value>Oyun ağırlıklı mağaza; Çin'den ve Asya'dan pek çok oyun sunar.</value>
+  </data>
+  <data name="FirstSetup_Store_qooapp" xml:space="preserve">
+    <value>Japonya'dan ve Asya'dan oyunlar.</value>
+  </data>
+  <data name="FirstSetup_Store_droidify" xml:space="preserve">
+    <value>F-Droid uygulamalarına başka bir arayüzle bakmanızı sağlar.</value>
+  </data>
+  <data name="FirstSetup_Store_neostore" xml:space="preserve">
+    <value>F-Droid uygulamalarına başka bir arayüzle bakmanızı sağlar.</value>
+  </data>
+  <data name="FirstSetup_Store_obtainium" xml:space="preserve">
+    <value>Uygulamaları GitHub gibi geliştirici sayfalarından doğrudan alır ve günceller.</value>
+  </data>
+  <data name="FirstSetup_Store_accrescent" xml:space="preserve">
+    <value>Güvenliği öne çıkaran küçük bir mağaza.</value>
+  </data>
+  <data name="FirstSetup_Store_apkpure" xml:space="preserve">
+    <value>Birçok ülkeden uygulamalar ve eski sürümleri. Geliştiricisi tarafından yüklenmemiş olabilir.</value>
+  </data>
+  <data name="FirstSetup_Arm" xml:space="preserve">
+    <value>ARM uygulamaları</value>
+  </data>
+  <data name="FirstSetup_Arm_Text" xml:space="preserve">
+    <value>Birçok Android uygulaması yalnızca telefonlara yönelik ARM kodu içerir. Bu bilgisayarda çalışmaları için bir çevirici gerekir.</value>
+  </data>
+  <data name="FirstSetup_ArmDefault" xml:space="preserve">
+    <value>Varsayılan çevirici</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Named" xml:space="preserve">
+    <value>Varsayılan çevirici ({0})</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Text" xml:space="preserve">
+    <value>DSA ile gelen açık kaynaklı çevirici. İndirilecek bir şey yoktur.</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle" xml:space="preserve">
+    <value>Google'ın çeviricisi</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle_Text" xml:space="preserve">
+    <value>Google'ın sunucularından indirilir. Uyumluluğu yüksek bir çeviricidir; varsayılan çeviriciyle çalışmayan bir uygulama varsa bunu seçin.</value>
+  </data>
+  <data name="FirstSetup_ArmOwn" xml:space="preserve">
+    <value>Elinizdeki bir çevirici</value>
+  </data>
+  <data name="FirstSetup_ArmOwn_Text" xml:space="preserve">
+    <value>Çeviricinin klasörünü siz seçersiniz.</value>
+  </data>
+  <data name="FirstSetup_ArmFolder" xml:space="preserve">
+    <value>Klasör seç</value>
+  </data>
+  <data name="FirstSetup_ArmFolder_Needed" xml:space="preserve">
+    <value>Devam etmek için çeviricinin klasörünü seçin.</value>
+  </data>
+  <data name="FirstSetup_ArmOff" xml:space="preserve">
+    <value>Kapalı</value>
+  </data>
+  <data name="FirstSetup_ArmOff_Text" xml:space="preserve">
+    <value>Yalnızca bilgisayar kodu içeren uygulamalar yüklenebilir.</value>
+  </data>
+  <data name="FirstSetup_Video" xml:space="preserve">
+    <value>Video hizmetleri</value>
+  </data>
+  <data name="FirstSetup_Video_Text" xml:space="preserve">
+    <value>Netflix gibi video uygulamalarının oynatma için telif korumasına (Widevine) ihtiyacı vardır. Google'ın sunucularından indirilir. Görüntü kalitesini uygulama belirler ve düşük tutabilir.</value>
+  </data>
+  <data name="FirstSetup_Widevine" xml:space="preserve">
+    <value>Widevine'ı indir</value>
+  </data>
+  <data name="FirstSetup_Widevine_Text" xml:space="preserve">
+    <value>Video uygulaması kullanmıyorsanız gerekmez.</value>
+  </data>
+  <data name="FirstSetup_Computer" xml:space="preserve">
+    <value>Bilgisayarınızla birlikte</value>
+  </data>
+  <data name="FirstSetup_Computer_Text" xml:space="preserve">
+    <value>Android uygulamalarının açabileceği bilgisayar klasörlerini ve Windows oturumu açıldığında ne olacağını seçin.</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn" xml:space="preserve">
+    <value>Windows oturumu açıldığında önceden başlat</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn_Text" xml:space="preserve">
+    <value>İlk uygulama daha hızlı açılır. Uygulama kullanmadığınızda da biraz bellek kullanır.</value>
+  </data>
+  <data name="FirstSetup_Check_Text" xml:space="preserve">
+    <value>Seçtiklerinizin tümü bir kerede indirilir ve Android yalnızca sonda bir kez yeniden başlatılır. O sırada açık olan uygulama pencereleri kapanır.</value>
+  </data>
+  <data name="FirstSetup_Downloads" xml:space="preserve">
+    <value>İndirilecekler</value>
+  </data>
+  <data name="FirstSetup_Download_Size" xml:space="preserve">
+    <value>Kaynak: {0}, {1} MB</value>
+  </data>
+  <data name="FirstSetup_Download" xml:space="preserve">
+    <value>Kaynak: {0}</value>
+  </data>
+  <data name="FirstSetup_Terms" xml:space="preserve">
+    <value>Koşulları oku</value>
+  </data>
+  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+    <value>Devam ederek Google'dan indirilenlerin koşullarını kabul edersiniz.</value>
+  </data>
+  <data name="FirstSetup_Restart" xml:space="preserve">
+    <value>Android'i yeniden başlatma</value>
+  </data>
+  <data name="Guide_Waiting" xml:space="preserve">
+    <value>Bekliyor</value>
+  </data>
+  <data name="Guide_Working" xml:space="preserve">
+    <value>Sürüyor</value>
+  </data>
+  <data name="Guide_Working_Percent" xml:space="preserve">
+    <value>Sürüyor, %{0}</value>
+  </data>
+  <data name="Guide_Done" xml:space="preserve">
+    <value>Tamamlandı</value>
+  </data>
+  <data name="FirstSetup_Failed" xml:space="preserve">
+    <value>Yapılamadı: {0}</value>
+  </data>
+  <data name="FirstSetup_Canceled" xml:space="preserve">
+    <value>İptal edildi</value>
+  </data>
+  <data name="FirstSetup_Stopping" xml:space="preserve">
+    <value>Durduruluyor</value>
+  </data>
+  <data name="FirstSetup_AllDone" xml:space="preserve">
+    <value>Her şey tamamlandı.</value>
+  </data>
+  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+    <value>Bazı bölümler yapılamadı; kalanlar uygulandı. Yalnızca eksikleri tamamlamak için yeniden deneyin ya da daha sonra ayarlardan yapın.</value>
+  </data>
+  <data name="FirstSetup_CanceledText" xml:space="preserve">
+    <value>İptal edildi. Yapılanlar kalır ve Android bir sonraki başlatılışında bunları kullanır. Geri kalanına devam etmek için yeniden deneyin.</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Oyunlar</value>

@@ -927,6 +927,20 @@ pub struct SharedFolderState {
     #[prost(string, tag = "2")]
     pub state: ::prost::alloc::string::String,
 }
+/// Asks whether the settings app is to show the first setup, the recommended first choices, by
+/// itself now: this installation was a new one, not an update, and the caller has neither finished
+/// the first setup nor put it off. The service answers FirstSetup.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetFirstSetup {}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FirstSetup {
+    #[prost(bool, tag = "1")]
+    pub due: bool,
+}
+/// Says that the caller finished the first setup or put it off, so it is not due any more. The
+/// service answers Done.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FinishFirstSetup {}
 /// Turns the connection into a watch of what the service has the user told: it runs in no session
 /// of the user's, so a program that does shows it. After the answer (Done), the service sends a
 /// HostNotice for each there is and for each that comes, and a HostNoticeGone once one is not so
@@ -4040,10 +4054,12 @@ pub struct Widevine {
     pub restart_needed: bool,
 }
 /// The Google apps package a user installed: LiteGapps' Core build for their Android, which the
-/// service downloaded from LiteGapps' file host.
+/// service downloaded from LiteGapps' file host. Or microG's release, which goes on the same
+/// add-on disk in the same place: then variant is "microg", version is microG Services' own, md5
+/// is empty, and services is absent.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GappsPackage {
-    /// LiteGapps' name for the build: "core".
+    /// LiteGapps' name for the build: "core", or "microg".
     #[prost(string, tag = "1")]
     pub variant: ::prost::alloc::string::String,
     /// The build's date, yyyymmdd, from its file name.
@@ -4111,15 +4127,25 @@ pub struct GappsServices {
 /// While it works it answers the request id with GappsProgress, as often as there is news; it
 /// then answers once more with Gapps, or an error. The connection then ends. Android must be
 /// running, because it says which Android version and processor the build is for.
+/// With kind GAPPS_KIND_MICROG the same is done with microG's newest release. Where the running
+/// Android has microG as a part of its system already, a newer release is installed over it, which
+/// needs no restart.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct InstallGapps {}
+pub struct InstallGapps {
+    #[prost(enumeration = "GappsKind", tag = "1")]
+    pub kind: i32,
+}
 /// Asks where Google Play stands for the caller. Answered with Gapps.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetGapps {}
 /// Removes the caller's Google apps. Answered with Gapps. Android goes on using an image it
-/// has mounted until it restarts.
+/// has mounted until it restarts. Only what kind names is removed: a user who has the other one
+/// keeps it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RemoveGapps {}
+pub struct RemoveGapps {
+    #[prost(enumeration = "GappsKind", tag = "1")]
+    pub kind: i32,
+}
 /// News of an InstallGapps under way.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GappsProgress {
@@ -4183,6 +4209,9 @@ pub struct Gapps {
     /// later.
     #[prost(bool, tag = "12")]
     pub services_update_needed: bool,
+    /// What the image laid over the running Android holds. Holds only when guest_active.
+    #[prost(enumeration = "GappsKind", tag = "13")]
+    pub active_kind: i32,
 }
 /// Asks for the device identity of the caller's Android.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -5148,7 +5177,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 75, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892, 893, 894, 895, 896, 897"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 75, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892, 893, 894, 895, 896, 897, 898, 899"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -5440,6 +5469,10 @@ pub mod request {
         AnswerCaptureFrame(super::AnswerCaptureFrame),
         #[prost(message, tag = "897")]
         WatchNotices(super::WatchNotices),
+        #[prost(message, tag = "898")]
+        GetFirstSetup(super::GetFirstSetup),
+        #[prost(message, tag = "899")]
+        FinishFirstSetup(super::FinishFirstSetup),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -5448,7 +5481,7 @@ pub struct Response {
     pub id: u64,
     #[prost(
         oneof = "response::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841, 890, 891, 894, 895, 75"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841, 890, 891, 894, 895, 898, 75"
     )]
     pub body: ::core::option::Option<response::Body>,
 }
@@ -5544,6 +5577,8 @@ pub mod response {
         KernelProcess(super::KernelProcess),
         #[prost(message, tag = "895")]
         Screenshot(super::Screenshot),
+        #[prost(message, tag = "898")]
+        FirstSetup(super::FirstSetup),
         #[prost(message, tag = "75")]
         LogReaderGiven(super::LogReaderGiven),
     }
@@ -7121,6 +7156,39 @@ impl PasskeyResult {
             "PASSKEY_RESULT_UNAVAILABLE" => Some(Self::Unavailable),
             "PASSKEY_RESULT_ERROR" => Some(Self::Error),
             "PASSKEY_RESULT_NOT_ALLOWED" => Some(Self::NotAllowed),
+            _ => None,
+        }
+    }
+}
+/// Which stand-in for Google Play services an add-on image holds. Both take the same package
+/// names, so a user has one of them at most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum GappsKind {
+    /// Google Play, as from a client that names none.
+    Unspecified = 0,
+    GooglePlay = 1,
+    /// microG, the open source one, from its own release.
+    Microg = 2,
+}
+impl GappsKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "GAPPS_KIND_UNSPECIFIED",
+            Self::GooglePlay => "GAPPS_KIND_GOOGLE_PLAY",
+            Self::Microg => "GAPPS_KIND_MICROG",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "GAPPS_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "GAPPS_KIND_GOOGLE_PLAY" => Some(Self::GooglePlay),
+            "GAPPS_KIND_MICROG" => Some(Self::Microg),
             _ => None,
         }
     }

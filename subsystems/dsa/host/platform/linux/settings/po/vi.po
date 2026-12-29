@@ -1980,11 +1980,20 @@ msgstr "Cửa hàng thay thế"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA tải cửa hàng từ trang chính thức, kiểm tra ai đã ký và cài đặt như mọi ứng dụng khác. DSA không đi kèm các cửa hàng này, và mỗi tên là nhãn hiệu của chủ sở hữu. Các cửa hàng đã cài xuất hiện trong danh sách ứng dụng như mọi ứng dụng khác, và bạn gỡ chúng ngay tại đó."
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "Không khả dụng khi Google Play đang được cài đặt: microG dùng cùng tên gói. Hãy gỡ Google Play trước."
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "Đã cài đặt, phiên bản {0}. Khởi động lại Android để áp dụng."
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "Không khả dụng khi microG đang được cài đặt: Google Play dùng cùng tên gói. Hãy gỡ cài đặt microG trước."
+msgid "Removed. Restart Android to apply this."
+msgstr "Đã gỡ. Khởi động lại Android để áp dụng."
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "Đã cài đặt dưới dạng ứng dụng, phiên bản {0}. Cài đặt lại để đưa vào Android. Dữ liệu được giữ lại."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "Không khả dụng khi Google Play đang được cài đặt: microG dùng cùng tên gói. Trước tiên hãy gỡ Google Play và khởi động lại Android. Việc này xóa tài khoản và dữ liệu của Google Play."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "Không khả dụng khi microG đang được cài đặt: Google Play dùng cùng tên gói. Trước tiên hãy gỡ microG và khởi động lại Android. Việc này xóa tài khoản và dữ liệu của microG."
 
 msgid "Installed, version {0}"
 msgstr "Đã cài đặt, phiên bản {0}"
@@ -2234,3 +2243,240 @@ msgstr "Đã thay đổi"
 
 msgid "Apps that support PCs offer mouse and keyboard layouts, hover and right-click menus."
 msgstr "Ứng dụng hỗ trợ PC sẽ có bố cục cho chuột và bàn phím, hiệu ứng di chuột và menu chuột phải."
+
+msgid "Replacement for Google services"
+msgstr "Nền tảng thay thế dịch vụ Google"
+
+msgid "Do this later"
+msgstr "Để sau"
+
+msgid "Back"
+msgstr "Quay lại"
+
+msgid "Next"
+msgstr "Tiếp"
+
+msgid "Recommended"
+msgstr "Nên dùng"
+
+msgid "Nothing chosen"
+msgstr "Chưa chọn gì"
+
+msgid "Check"
+msgstr "Kiểm tra"
+
+msgid "Close"
+msgstr "Đóng"
+
+msgid "Try again"
+msgstr "Thử lại"
+
+msgid "Go through the first setup again"
+msgstr "Thiết lập ban đầu lại"
+
+msgid "Choose Google services, stores, the ARM translator and shared folders again. It starts from what you have now."
+msgstr "Chọn lại dịch vụ Google, cửa hàng, trình dịch ARM và thư mục chia sẻ. Bắt đầu từ trạng thái hiện tại."
+
+msgid "First setup"
+msgstr "Thiết lập ban đầu"
+
+msgid "Steps"
+msgstr "Các bước"
+
+msgid "Get and start"
+msgstr "Tải và bắt đầu"
+
+msgid "Apply and finish"
+msgstr "Áp dụng và hoàn tất"
+
+msgid "Getting started"
+msgstr "Bắt đầu"
+
+msgid "DSA opens Android apps one window each, like Linux apps. Choose a few things you need to use apps. You can change all of it later in the settings."
+msgstr "DSA mở mỗi ứng dụng Android trong một cửa sổ, như ứng dụng Linux. Hãy chọn vài thứ cần để dùng ứng dụng. Bạn có thể đổi tất cả sau này trong cài đặt."
+
+msgid "Google services"
+msgstr "Dịch vụ Google"
+
+msgid "Uses the Play Store and Play services. You sign in with a Google Account. Google's terms apply."
+msgstr "Dùng Cửa hàng Play và dịch vụ Play. Đăng nhập bằng tài khoản Google. Áp dụng điều khoản của Google."
+
+msgid "Open source that stands in for Google services. It runs apps that use notifications and location without Google Play. Some apps do not work."
+msgstr "Phần mềm nguồn mở thay thế dịch vụ Google. Chạy ứng dụng dùng thông báo và vị trí mà không cần Google Play. Một số ứng dụng không chạy được."
+
+msgid "Install neither"
+msgstr "Không cài đặt"
+
+msgid "Only for apps that need no Google services."
+msgstr "Chỉ dùng ứng dụng không cần dịch vụ Google."
+
+msgid "Other stores"
+msgstr "Cửa hàng khác"
+
+msgid "Add stores to get apps from. You can choose several. Each is downloaded from its publisher's official source and installed only when its signature matches."
+msgstr "Thêm cửa hàng để tải ứng dụng. Bạn có thể chọn nhiều. Chúng được tải từ nguồn chính thức và chỉ được cài khi chữ ký khớp."
+
+msgid "A Korean store for apps and games."
+msgstr "Cửa hàng ứng dụng và trò chơi của Hàn Quốc."
+
+msgid "Gets apps from Google Play without the Play Store."
+msgstr "Tải ứng dụng trên Google Play mà không cần Cửa hàng Play."
+
+msgid "A store of open source apps only."
+msgstr "Cửa hàng chỉ có ứng dụng nguồn mở."
+
+msgid "Epic's games and those of its partners."
+msgstr "Trò chơi của Epic và các đối tác."
+
+msgid "Huawei's app store."
+msgstr "Cửa hàng ứng dụng của Huawei."
+
+msgid "A store for games, with many from China and the rest of Asia."
+msgstr "Cửa hàng chuyên về trò chơi, có nhiều trò chơi từ Trung Quốc và châu Á."
+
+msgid "Games from Japan and the rest of Asia."
+msgstr "Trò chơi từ Nhật Bản và châu Á."
+
+msgid "Another way to browse F-Droid's apps."
+msgstr "Một giao diện khác để xem ứng dụng F-Droid."
+
+msgid "Gets and updates apps straight from their developers' release pages, such as on GitHub."
+msgstr "Tải và cập nhật ứng dụng trực tiếp từ trang phát hành của nhà phát triển, như GitHub."
+
+msgid "A small store that puts security first."
+msgstr "Cửa hàng nhỏ ưu tiên bảo mật."
+
+msgid "Apps and older versions from many countries. They may not have been uploaded by their developers."
+msgstr "Ứng dụng từ nhiều nước và các phiên bản cũ. Có thể không phải do chính nhà phát triển tải lên."
+
+msgid "Many Android apps contain only ARM code for phones. To run them on this PC, a translator is needed."
+msgstr "Nhiều ứng dụng Android chỉ có mã ARM dành cho điện thoại. Để chạy chúng trên PC này cần có trình dịch."
+
+msgid "Default translator"
+msgstr "Trình dịch mặc định"
+
+msgid "Default translator ({0})"
+msgstr "Trình dịch mặc định ({0})"
+
+msgid "The open source translator that comes with DSA. Nothing is downloaded."
+msgstr "Trình dịch nguồn mở có sẵn trong DSA. Không cần tải gì."
+
+msgid "Google's translator"
+msgstr "Trình dịch của Google"
+
+msgid "Downloaded from Google's servers. It is a highly compatible translator; choose it when an app does not work with the default one."
+msgstr "Tải từ máy chủ của Google. Đây là trình dịch có độ tương thích cao; hãy chọn khi có ứng dụng không chạy với trình dịch mặc định."
+
+msgid "A translator you have"
+msgstr "Trình dịch bạn có sẵn"
+
+msgid "You choose the translator's folder."
+msgstr "Bạn tự chọn thư mục của trình dịch."
+
+msgid "Choose folder"
+msgstr "Chọn thư mục"
+
+msgid "Choose the translator's folder to go on."
+msgstr "Hãy chọn thư mục của trình dịch để tiếp tục."
+
+msgid "Off"
+msgstr "Tắt"
+
+msgid "Only apps with code for PCs can be installed."
+msgstr "Chỉ cài được ứng dụng có mã dành cho PC."
+
+msgid "Video services"
+msgstr "Dịch vụ video"
+
+msgid "Video apps such as Netflix need copy protection (Widevine) to play. It is downloaded from Google's servers. Each app decides the picture quality and may keep it low."
+msgstr "Các ứng dụng video như Netflix cần tính năng bảo vệ bản quyền (Widevine) để phát. Tính năng này được tải từ máy chủ của Google. Chất lượng hình do ứng dụng quyết định và có thể bị giới hạn ở mức thấp."
+
+msgid "Not needed if you use no video apps."
+msgstr "Không cần nếu bạn không dùng ứng dụng video."
+
+msgid "Together with your PC"
+msgstr "Dùng cùng PC"
+
+msgid "Choose the folders of this PC that Android apps can open, and what happens when you sign in to Linux."
+msgstr "Chọn các thư mục trên PC này mà ứng dụng Android mở được và điều xảy ra khi bạn đăng nhập Linux."
+
+msgid "Start ahead when you sign in to Linux"
+msgstr "Khởi động sẵn khi bạn đăng nhập Linux"
+
+msgid "The first app opens faster. It uses a little memory even while you use no app."
+msgstr "Ứng dụng đầu tiên mở nhanh hơn. Vẫn dùng một ít bộ nhớ ngay cả khi không dùng ứng dụng nào."
+
+msgid "Everything you chose is downloaded at once, and Android starts again only once at the end. App windows open at that time close."
+msgstr "Mọi thứ bạn chọn được tải trong một lần và Android chỉ khởi động lại một lần ở cuối. Các cửa sổ ứng dụng đang mở lúc đó sẽ đóng."
+
+msgid "What is downloaded"
+msgstr "Những gì được tải"
+
+msgid "From {0}, {1} MB"
+msgstr "Từ {0}, {1} MB"
+
+msgid "From {0}"
+msgstr "Từ {0}"
+
+msgid "Read the terms"
+msgstr "Xem điều khoản"
+
+msgid "By going on you accept the terms of what is downloaded from Google."
+msgstr "Khi tiếp tục, bạn chấp nhận điều khoản của những gì tải từ Google."
+
+msgid "Start Android again"
+msgstr "Khởi động lại Android"
+
+msgid "Waiting"
+msgstr "Đang chờ"
+
+msgid "In progress"
+msgstr "Đang thực hiện"
+
+msgid "In progress, {0}%"
+msgstr "Đang thực hiện, {0}%"
+
+msgid "Done"
+msgstr "Xong"
+
+msgid "Not done: {0}"
+msgstr "Chưa làm được: {0}"
+
+msgid "Canceled"
+msgstr "Đã hủy"
+
+msgid "Everything is done."
+msgstr "Đã xong tất cả."
+
+msgid "Some parts were not done; the others are in place. Try again to do only what is missing, or do it later in the settings."
+msgstr "Một số phần chưa làm được; phần còn lại đã được áp dụng. Thử lại để chỉ làm phần còn thiếu, hoặc làm sau trong cài đặt."
+
+msgid "Canceled. What was done stays, and Android uses it from its next start. Try again to go on with the rest."
+msgstr "Đã hủy. Phần đã làm được giữ lại và Android sẽ dùng từ lần khởi động tiếp theo. Thử lại để làm tiếp phần còn lại."
+
+msgid "Current step"
+msgstr "Bước hiện tại"
+
+msgid "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names."
+msgstr "microG không phải là cửa hàng. Nhiều ứng dụng dùng dịch vụ Google cho thông báo và vị trí, và microG thay thế các dịch vụ đó để ứng dụng chạy được mà không cần Google Play. Một số ứng dụng không chạy được với microG. Nó trở thành một phần của Android từ lần khởi động tiếp theo. Không thể cài cùng Google Play vì cả hai dùng cùng tên gói."
+
+msgid "Remove microG"
+msgstr "Gỡ microG"
+
+msgid "Remove microG?"
+msgstr "Gỡ microG?"
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android."
+msgstr "Các tài khoản và dữ liệu bạn đã đưa vào microG sẽ bị xóa.\n\nÁp dụng từ lần khởi động Android tiếp theo."
+
+msgid "The accounts and data you put into microG are deleted.\n\nThis applies at once."
+msgstr "Các tài khoản và dữ liệu bạn đã đưa vào microG sẽ bị xóa.\n\nÁp dụng ngay."
+
+msgid "Installed as an app. Going through with this makes it part of Android; its data stays."
+msgstr "Đã cài như một ứng dụng. Khi áp dụng, nó trở thành một phần của Android và dữ liệu vẫn còn."
+
+msgid "Many Android apps use Google services to sign in, for notifications and for maps. The two cannot be installed together, because both take the same package names. DSA ships neither; the one you choose is downloaded from its own source."
+msgstr "Nhiều ứng dụng Android dùng dịch vụ Google để đăng nhập, thông báo và bản đồ. Không thể cài cả hai cùng lúc vì chúng dùng cùng tên gói. DSA không kèm sẵn; thứ bạn chọn được tải từ nguồn của nó."
+
+msgid "The other one is in Android, and both take the same package names. To change, remove it in the settings and restart Android first. That deletes its accounts and data."
+msgstr "Thứ kia đã có trong Android và cả hai dùng cùng tên gói. Muốn đổi, trước tiên hãy gỡ nó trong cài đặt rồi khởi động lại Android. Tài khoản và dữ liệu của nó sẽ bị xóa."

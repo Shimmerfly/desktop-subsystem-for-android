@@ -106,6 +106,14 @@
                         <TextBlock Text="{l:Text ServiceLogsCard.Description}" Style="{StaticResource CardDescription}" />
                     </StackPanel>
                 </l:SettingCard>
+                <l:SettingCard Icon="{ui:SymbolIcon TaskListLtr24}" Click="OnFirstSetup"
+                               AutomationProperties.Name="{l:Text Guide_Again}"
+                               AutomationProperties.HelpText="{l:Text Guide_Again_Description}">
+                    <StackPanel>
+                        <TextBlock Text="{l:Text Guide_Again}" Style="{StaticResource CardTitle}" />
+                        <TextBlock Text="{l:Text Guide_Again_Description}" Style="{StaticResource CardDescription}" />
+                    </StackPanel>
+                </l:SettingCard>
                 <l:SettingCard Icon="{ui:SymbolIcon ArrowClockwise24}" Click="OnRefresh"
                                AutomationProperties.Name="{l:Text RefreshCard.Header}"
                                AutomationProperties.HelpText="{l:Text RefreshCard.Description}">

@@ -17,7 +17,10 @@
 //! <dir>/users/<user>.arm-translation-boot.json
 //!                             the translator the user's latest boot of Android was told to use
 //! <dir>/users/<user>.gapps.json
-//!                             the build of Google's apps the user installed, if any
+//!                             the build of Google's apps, or of microG, the user installed, if
+//!                             any
+//! <dir>/users/<user>.gapps-removed.json
+//!                             which of the two the user removed, until its packages are gone
 //! <dir>/users/<user>.widevine.json
 //!                             the Widevine module the user installed, if any
 //! <dir>/users/<user>.root-apps.json
@@ -40,7 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::android_policy::{names, settings_names, AndroidPolicy, Locked};
 use crate::arm_translation::{Package, Translator};
-use crate::gapps::GappsPackage;
+use crate::gapps::{GappsPackage, Kind};
 use crate::install_policy::{parse_allowlist, InstallPolicy, Mode};
 use crate::org_policy::managed_refusal;
 use crate::root_approval::ApprovalMode;
@@ -57,11 +60,21 @@ pub mod sections {
     pub const ARM_TRANSLATION: &str = "arm-translation";
     pub const ARM_TRANSLATION_BOOT: &str = "arm-translation-boot";
     pub const GAPPS: &str = "gapps";
+    /// Which of Google Play and microG was removed, until its packages are gone from Android.
+    pub const GAPPS_REMOVED: &str = "gapps-removed";
     pub const WIDEVINE: &str = "widevine";
     pub const ROOT_APPS: &str = "root-apps";
     pub const ROOT_APPROVAL: &str = "root-approval";
     pub const LOCALHOST_PORTS: &str = "localhost-ports";
     pub const CELLULAR: &str = "cellular";
+}
+
+/// Whether the organization's policy (`locks`) allows what `kind` is a build of.
+fn gapps_allowed(locks: &Locked, kind: Kind) -> bool {
+    match kind {
+        Kind::GooglePlay => locks.google_play_allowed(),
+        Kind::Microg => locks.alternative_stores_allowed(),
+    }
 }
 
 /// The loopback port adb connects to in developer mode unless the user picks another: the one
@@ -489,22 +502,57 @@ pub trait AndroidSettings: SettingsStore {
         )
     }
 
-    /// The build of Google's apps `user` has installed, if any. None while the organization's
-    /// policy does not allow Google Play: the next start of Android does not mount it. What the
-    /// user installed is kept for when the policy allows it again.
+    /// The build of Google's apps, or of microG, `user` has installed, if any. None while the
+    /// organization's policy does not allow it (Google Play, or the alternative stores and microG):
+    /// the next start of Android does not mount it. What the user installed is kept for when the
+    /// policy allows it again.
     fn gapps(&self, user: &str) -> Result<Option<GappsPackage>, String> {
-        if !self.locks().google_play_allowed() {
-            return Ok(None);
-        }
+        let locks = self.locks();
+        let package = self.gapps_recorded(user)?;
+        Ok(package.filter(|package| gapps_allowed(&locks, package.kind())))
+    }
+
+    /// The build `user` has installed, also while the organization's policy does not allow it.
+    fn gapps_recorded(&self, user: &str) -> Result<Option<GappsPackage>, String> {
         self.read_section(Section::User(user, sections::GAPPS))
     }
 
-    /// Records the build of Google's apps `user` has installed, or that there is none.
+    /// Records the build of Google's apps, or of microG, `user` has installed, or that there is
+    /// none.
     fn set_gapps(&self, user: &str, package: Option<&GappsPackage>) -> Result<(), String> {
-        if package.is_some() && !self.locks().google_play_allowed() {
-            return Err(managed_refusal(settings_names::GOOGLE_PLAY, "not allowed"));
+        if let Some(kind) = package.map(GappsPackage::kind) {
+            if !gapps_allowed(&self.locks(), kind) {
+                let name = match kind {
+                    Kind::GooglePlay => settings_names::GOOGLE_PLAY,
+                    Kind::Microg => settings_names::ALTERNATIVE_STORES,
+                };
+                return Err(managed_refusal(name, "not allowed"));
+            }
         }
         self.write_section(Section::User(user, sections::GAPPS), package)
+    }
+
+    /// Which of Google Play and microG `user` removed whose packages may still be in their
+    /// Android's data ([`crate::gapps::left_behind`]).
+    fn gapps_removed(&self, user: &str) -> Result<Option<Kind>, String> {
+        let name: Option<String> =
+            self.read_section(Section::User(user, sections::GAPPS_REMOVED))?;
+        Ok(name.map(|name| {
+            if name == crate::gapps::microg::VARIANT {
+                Kind::Microg
+            } else {
+                Kind::GooglePlay
+            }
+        }))
+    }
+
+    /// Records what `user` removed, or that nothing of it is left.
+    fn set_gapps_removed(&self, user: &str, kind: Option<Kind>) -> Result<(), String> {
+        let name = kind.map(|kind| match kind {
+            Kind::GooglePlay => "google_play",
+            Kind::Microg => crate::gapps::microg::VARIANT,
+        });
+        self.write_section(Section::User(user, sections::GAPPS_REMOVED), name)
     }
 
     /// The Widevine module `user` has installed, if any.
@@ -820,6 +868,7 @@ mod tests {
             source: "https://example.com/build.zip".into(),
             md5: "ea9945a6d63849fa9e51782edfe613a4".into(),
             image_format: crate::gapps::IMAGE_FORMAT,
+            permissions: String::new(),
             services: Some(crate::gapps::ServicesPackage {
                 version: "20261001".into(),
                 android_version: "17.0".into(),
@@ -836,6 +885,13 @@ mod tests {
         assert_eq!(again.gapps("uid:1001").unwrap(), None);
         again.set_gapps("uid:1000", None).unwrap();
         assert_eq!(again.gapps("uid:1000").unwrap(), None);
+        // What was removed is remembered until its packages are gone.
+        for kind in [Kind::GooglePlay, Kind::Microg] {
+            again.set_gapps_removed("uid:1000", Some(kind)).unwrap();
+            assert_eq!(again.gapps_removed("uid:1000").unwrap(), Some(kind));
+        }
+        again.set_gapps_removed("uid:1000", None).unwrap();
+        assert_eq!(again.gapps_removed("uid:1000").unwrap(), None);
         // Removing what is not there is not an error.
         again.set_gapps("uid:1000", None).unwrap();
         let _ = std::fs::remove_dir_all(&dir);

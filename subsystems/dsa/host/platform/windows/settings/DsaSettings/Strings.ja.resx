@@ -2852,6 +2852,15 @@ DSA は Widevine を同梱も再配布もしません。</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>インストール済み、バージョン {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>インストール済み、バージョン {0}。適用するには Android を再起動してください。</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>削除済み。適用するには Android を再起動してください。</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>アプリとしてインストール済み、バージョン {0}。もう一度インストールすると Android の一部になります。データは残ります。</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>ダウンロードしてインストールしています…</value>
   </data>
@@ -2865,10 +2874,263 @@ DSA は Widevine を同梱も再配布もしません。</value>
     <value>開く</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>Google Play がインストールされている間は使用できません。microG は同じパッケージ名を使います。先に Google Play を削除してください。</value>
+    <value>Google Play がインストールされている間は使用できません。microG は同じパッケージ名を使います。先に Google Play を削除して Android を再起動してください。そのアカウントとデータは削除されます。</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>microG がインストールされている間は使用できません。Google Play は同じパッケージ名を使います。先に microG をアンインストールしてください。</value>
+    <value>microG がインストールされている間は使用できません。Google Play は同じパッケージ名を使います。先に microG を削除して Android を再起動してください。そのアカウントとデータは削除されます。</value>
+  </data>
+  <data name="Foundation_Header" xml:space="preserve">
+    <value>Google サービスの代わりになる基盤</value>
+  </data>
+  <data name="Foundation_Description" xml:space="preserve">
+    <value>microG はストアではありません。多くのアプリは通知や位置情報に Google サービスを使います。microG はその代わりとなり、Google Play がなくてもアプリを使えるようにします。一部のアプリは動作しません。インストールすると、次に Android を起動したときから Android の一部になります。Google Play とは同じパッケージ名を使うため、一緒にインストールすることはできません。</value>
+  </data>
+  <data name="MicrogRemoveCard.Header" xml:space="preserve">
+    <value>microG を削除</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Title" xml:space="preserve">
+    <value>microG を削除しますか?</value>
+  </data>
+  <data name="MicrogRemoveConfirm.Body" xml:space="preserve">
+    <value>microG に追加したアカウントとデータは削除されます。
+
+次に Android を起動したときから適用されます。</value>
+  </data>
+  <data name="MicrogRemoveConfirm.AppBody" xml:space="preserve">
+    <value>microG に追加したアカウントとデータは削除されます。
+
+すぐに適用されます。</value>
+  </data>
+  <data name="FirstSetup_MicrogApp" xml:space="preserve">
+    <value>アプリとしてインストールされています。適用すると Android の一部になり、データはそのまま残ります。</value>
+  </data>
+  <data name="Guide_Current" xml:space="preserve">
+    <value>現在の手順</value>
+  </data>
+  <data name="Guide_Later" xml:space="preserve">
+    <value>あとで行う</value>
+  </data>
+  <data name="Guide_Back" xml:space="preserve">
+    <value>戻る</value>
+  </data>
+  <data name="Guide_Next" xml:space="preserve">
+    <value>次へ</value>
+  </data>
+  <data name="Guide_Recommended" xml:space="preserve">
+    <value>おすすめ</value>
+  </data>
+  <data name="Guide_None" xml:space="preserve">
+    <value>選択なし</value>
+  </data>
+  <data name="Guide_Check" xml:space="preserve">
+    <value>確認</value>
+  </data>
+  <data name="Guide_Close" xml:space="preserve">
+    <value>閉じる</value>
+  </data>
+  <data name="Guide_Retry" xml:space="preserve">
+    <value>再試行</value>
+  </data>
+  <data name="Guide_Again" xml:space="preserve">
+    <value>初期設定をもう一度行う</value>
+  </data>
+  <data name="Guide_Again_Description" xml:space="preserve">
+    <value>Google サービス、ストア、ARM トランスレーター、共有フォルダーを選び直します。現在の状態から始まります。</value>
+  </data>
+  <data name="FirstSetup_Title" xml:space="preserve">
+    <value>初期設定</value>
+  </data>
+  <data name="FirstSetup_Steps" xml:space="preserve">
+    <value>手順</value>
+  </data>
+  <data name="FirstSetup_Go" xml:space="preserve">
+    <value>ダウンロードして開始</value>
+  </data>
+  <data name="FirstSetup_Finish" xml:space="preserve">
+    <value>適用して完了</value>
+  </data>
+  <data name="FirstSetup_Welcome" xml:space="preserve">
+    <value>はじめに</value>
+  </data>
+  <data name="FirstSetup_Welcome_Text" xml:space="preserve">
+    <value>DSA は Android アプリを Windows のアプリと同じように 1 つずつウィンドウで開きます。アプリを使うのに必要なものをいくつか選んでください。どれもあとから設定で変更できます。</value>
+  </data>
+  <data name="FirstSetup_Google" xml:space="preserve">
+    <value>Google サービス</value>
+  </data>
+  <data name="FirstSetup_Google_Text" xml:space="preserve">
+    <value>多くの Android アプリは、サインイン、通知、地図に Google サービスを使います。この 2 つは同じパッケージ名を使うため、一緒にインストールすることはできません。DSA には含まれておらず、選んだものをそれぞれの配布元からダウンロードします。</value>
+  </data>
+  <data name="FirstSetup_GooglePlay_Text" xml:space="preserve">
+    <value>Play ストアと Play 開発者サービスを使います。Google アカウントでサインインします。Google の規約が適用されます。</value>
+  </data>
+  <data name="FirstSetup_Microg_Text" xml:space="preserve">
+    <value>Google サービスの代わりになるオープンソースです。通知や位置情報を使うアプリを Google Play なしで動かします。一部のアプリは動作しません。</value>
+  </data>
+  <data name="FirstSetup_NoGoogle" xml:space="preserve">
+    <value>インストールしない</value>
+  </data>
+  <data name="FirstSetup_NoGoogle_Text" xml:space="preserve">
+    <value>Google サービスを必要としないアプリだけを使います。</value>
+  </data>
+  <data name="FirstSetup_Rival" xml:space="preserve">
+    <value>もう一方が Android に入っており、両方とも同じパッケージ名を使います。変更するには、先に設定で削除して Android を再起動してください。そのとき、もう一方のアカウントとデータは削除されます。</value>
+  </data>
+  <data name="FirstSetup_Stores" xml:space="preserve">
+    <value>ほかのストア</value>
+  </data>
+  <data name="FirstSetup_Stores_Text" xml:space="preserve">
+    <value>アプリを入手するストアを追加します。複数選べます。公式の配布元からダウンロードし、署名が一致した場合だけインストールします。</value>
+  </data>
+  <data name="FirstSetup_Store_onestore" xml:space="preserve">
+    <value>韓国のアプリとゲームのストアです。</value>
+  </data>
+  <data name="FirstSetup_Store_aurora" xml:space="preserve">
+    <value>Play ストアを使わずに Google Play のアプリを入手します。</value>
+  </data>
+  <data name="FirstSetup_Store_fdroid" xml:space="preserve">
+    <value>オープンソースのアプリだけを集めたストアです。</value>
+  </data>
+  <data name="FirstSetup_Store_epic" xml:space="preserve">
+    <value>Epic のゲームと提携ゲームを入手します。</value>
+  </data>
+  <data name="FirstSetup_Store_appgallery" xml:space="preserve">
+    <value>Huawei のアプリストアです。</value>
+  </data>
+  <data name="FirstSetup_Store_taptap" xml:space="preserve">
+    <value>ゲーム中心のストアです。中国をはじめアジアのゲームが豊富です。</value>
+  </data>
+  <data name="FirstSetup_Store_qooapp" xml:space="preserve">
+    <value>日本やアジアのゲームを集めたストアです。</value>
+  </data>
+  <data name="FirstSetup_Store_droidify" xml:space="preserve">
+    <value>F-Droid のアプリを別の画面で見るアプリです。</value>
+  </data>
+  <data name="FirstSetup_Store_neostore" xml:space="preserve">
+    <value>F-Droid のアプリを別の画面で見るアプリです。</value>
+  </data>
+  <data name="FirstSetup_Store_obtainium" xml:space="preserve">
+    <value>GitHub など開発者の公開ページから、アプリを直接入手して更新します。</value>
+  </data>
+  <data name="FirstSetup_Store_accrescent" xml:space="preserve">
+    <value>セキュリティを優先する小さなストアです。</value>
+  </data>
+  <data name="FirstSetup_Store_apkpure" xml:space="preserve">
+    <value>さまざまな国のアプリと以前のバージョンを入手できます。開発者本人が公開したものではない場合があります。</value>
+  </data>
+  <data name="FirstSetup_Arm" xml:space="preserve">
+    <value>ARM アプリ</value>
+  </data>
+  <data name="FirstSetup_Arm_Text" xml:space="preserve">
+    <value>Android アプリには、スマートフォン用の ARM コードしか含まないものが多くあります。この PC で動かすにはトランスレーターが必要です。</value>
+  </data>
+  <data name="FirstSetup_ArmDefault" xml:space="preserve">
+    <value>標準のトランスレーター</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Named" xml:space="preserve">
+    <value>標準のトランスレーター ({0})</value>
+  </data>
+  <data name="FirstSetup_ArmDefault_Text" xml:space="preserve">
+    <value>DSA に含まれているオープンソースのトランスレーターです。ダウンロードするものはありません。</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle" xml:space="preserve">
+    <value>Google のトランスレーター</value>
+  </data>
+  <data name="FirstSetup_ArmGoogle_Text" xml:space="preserve">
+    <value>Google のサーバーからダウンロードします。互換性の高いトランスレーターです。標準のトランスレーターで動かないアプリがあるときに選んでください。</value>
+  </data>
+  <data name="FirstSetup_ArmOwn" xml:space="preserve">
+    <value>手持ちのトランスレーター</value>
+  </data>
+  <data name="FirstSetup_ArmOwn_Text" xml:space="preserve">
+    <value>トランスレーターのフォルダーを自分で選びます。</value>
+  </data>
+  <data name="FirstSetup_ArmFolder" xml:space="preserve">
+    <value>フォルダーを選択</value>
+  </data>
+  <data name="FirstSetup_ArmFolder_Needed" xml:space="preserve">
+    <value>続けるにはトランスレーターのフォルダーを選んでください。</value>
+  </data>
+  <data name="FirstSetup_ArmOff" xml:space="preserve">
+    <value>オフ</value>
+  </data>
+  <data name="FirstSetup_ArmOff_Text" xml:space="preserve">
+    <value>PC 用のコードを含むアプリだけをインストールできます。</value>
+  </data>
+  <data name="FirstSetup_Video" xml:space="preserve">
+    <value>動画サービス</value>
+  </data>
+  <data name="FirstSetup_Video_Text" xml:space="preserve">
+    <value>Netflix などの動画アプリの再生には、著作権保護機能 (Widevine) が必要です。Google のサーバーからダウンロードします。画質はアプリが決め、低く制限されることがあります。</value>
+  </data>
+  <data name="FirstSetup_Widevine" xml:space="preserve">
+    <value>Widevine をダウンロードする</value>
+  </data>
+  <data name="FirstSetup_Widevine_Text" xml:space="preserve">
+    <value>動画アプリを使わない場合は必要ありません。</value>
+  </data>
+  <data name="FirstSetup_Computer" xml:space="preserve">
+    <value>PC と一緒に使う</value>
+  </data>
+  <data name="FirstSetup_Computer_Text" xml:space="preserve">
+    <value>Android アプリから開ける PC のフォルダーと、Windows にサインインしたときの動作を決めます。</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn" xml:space="preserve">
+    <value>Windows へのサインイン時に起動しておく</value>
+  </data>
+  <data name="FirstSetup_StartAtSignIn_Text" xml:space="preserve">
+    <value>最初のアプリが速く開きます。使っていない間もメモリを少し使います。</value>
+  </data>
+  <data name="FirstSetup_Check_Text" xml:space="preserve">
+    <value>選んだものをまとめてダウンロードし、Android は最後に 1 回だけ再起動します。そのとき開いているアプリのウィンドウは閉じます。</value>
+  </data>
+  <data name="FirstSetup_Downloads" xml:space="preserve">
+    <value>ダウンロードするもの</value>
+  </data>
+  <data name="FirstSetup_Download_Size" xml:space="preserve">
+    <value>{0} から、{1} MB</value>
+  </data>
+  <data name="FirstSetup_Download" xml:space="preserve">
+    <value>{0} から</value>
+  </data>
+  <data name="FirstSetup_Terms" xml:space="preserve">
+    <value>規約を読む</value>
+  </data>
+  <data name="FirstSetup_Terms_Notice" xml:space="preserve">
+    <value>続行すると、Google からダウンロードするものの規約に同意したことになります。</value>
+  </data>
+  <data name="FirstSetup_Restart" xml:space="preserve">
+    <value>Android の再起動</value>
+  </data>
+  <data name="Guide_Waiting" xml:space="preserve">
+    <value>待機中</value>
+  </data>
+  <data name="Guide_Working" xml:space="preserve">
+    <value>進行中</value>
+  </data>
+  <data name="Guide_Working_Percent" xml:space="preserve">
+    <value>進行中、{0}%</value>
+  </data>
+  <data name="Guide_Done" xml:space="preserve">
+    <value>完了</value>
+  </data>
+  <data name="FirstSetup_Failed" xml:space="preserve">
+    <value>できませんでした: {0}</value>
+  </data>
+  <data name="FirstSetup_Canceled" xml:space="preserve">
+    <value>キャンセル済み</value>
+  </data>
+  <data name="FirstSetup_Stopping" xml:space="preserve">
+    <value>停止しています</value>
+  </data>
+  <data name="FirstSetup_AllDone" xml:space="preserve">
+    <value>すべて完了しました。</value>
+  </data>
+  <data name="FirstSetup_SomeFailed" xml:space="preserve">
+    <value>一部を完了できませんでした。それ以外は適用済みです。再試行すると残りだけを行います。あとで設定から行うこともできます。</value>
+  </data>
+  <data name="FirstSetup_CanceledText" xml:space="preserve">
+    <value>キャンセルしました。完了したものは残り、次に Android を起動したときから使われます。再試行すると残りを続けます。</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>ゲーム</value>

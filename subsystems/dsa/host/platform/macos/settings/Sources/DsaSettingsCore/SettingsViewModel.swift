@@ -735,6 +735,9 @@ public final class SettingsViewModel: ObservableObject {
 
     /// Whether Android starts when the user signs in. On by default. The menu bar item and
     /// `dsa settings set start-at-sign-in` change the same setting.
+    /// Whether the first setup is to be shown by itself now, as the settings read last say.
+    public var firstSetupDue: Bool { settings?.firstSetupDue ?? false }
+
     public var startAtSignIn: Bool { settings?.startAtSignIn ?? true }
 
     public func setStartAtSignIn(_ on: Bool) async {
