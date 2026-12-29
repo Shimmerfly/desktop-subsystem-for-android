@@ -57,6 +57,7 @@ use dsx_memory::host_facts::HostFacts;
 use dsx_process::contain::{Contained, Container, Reachable};
 use dsx_process::hypervisor::Unusable;
 use dsx_process::last_lines;
+use dsx_process::orders::Quiet;
 use dsx_process::sign::Signing;
 use dsx_process::told_ends::{Ends, Kept, OPTION};
 use windows_sys::Win32::System::Pipes::CreatePipe;
@@ -854,12 +855,16 @@ impl GuestLauncher for KernelLauncher {
     }
 
     /// The kernel's process does it and tells each of Android's, which do it by themselves.
-    fn let_go_of_unused(&mut self) {
+    fn let_go_of_unused(&mut self, quiet: Quiet) {
         // First, so that a process that ends is not asked.
         if let Some(at_rest) = &self.at_rest {
             at_rest();
         }
-        if let Err(why) = self.orders.let_go() {
+        let told = match quiet {
+            Quiet::Soon => self.orders.let_go_before_resting(),
+            Quiet::Rests => self.orders.let_go(),
+        };
+        if let Err(why) = told {
             eprintln!("memory: Android's processes keep what they do not use: {why}");
         }
     }
