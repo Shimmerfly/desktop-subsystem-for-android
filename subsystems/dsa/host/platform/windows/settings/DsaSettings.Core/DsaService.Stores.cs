@@ -31,7 +31,7 @@ public sealed partial class DsaService
     /// <c>package</c>, <c>homepage</c>, <c>installed</c>,
     /// <c>version</c> and <c>blocked_by</c> (what stands in the way of installing it:
     /// <c>google_play</c> for microG while Google Play is installed), and for microG
-    /// <c>restart_needed</c> and <c>user_app</c>.</summary>
+    /// <c>restart_needed</c>, <c>user_app</c> and <c>updated_unix_ms</c>.</summary>
     public static IReadOnlyList<AltStoreInfo> ReadStores(JsonElement json)
     {
         if (!json.TryGetProperty("stores", out var stores) || stores.ValueKind != JsonValueKind.Array)
@@ -47,6 +47,7 @@ public sealed partial class DsaService
                 IsFoundation = String(s, "role") == "foundation",
                 RestartNeeded = Bool(s, "restart_needed"),
                 UserApp = Bool(s, "user_app"),
+                UpdatedUnixMs = Long(s, "updated_unix_ms"),
             })
             .Where(s => s.Id.Length > 0)
             .ToList();
@@ -104,4 +105,8 @@ public sealed record AltStoreInfo(
     /// <summary>microG is an app of the user's, as a DSA from before installed it. Installing it
     /// makes it a part of the system and keeps its data.</summary>
     public bool UserApp { get; init; }
+
+    /// <summary>When microG was last installed or updated, in milliseconds since the Unix epoch; 0
+    /// for a store, and where that is not known.</summary>
+    public long UpdatedUnixMs { get; init; }
 }

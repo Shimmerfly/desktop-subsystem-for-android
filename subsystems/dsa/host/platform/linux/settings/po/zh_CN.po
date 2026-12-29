@@ -1986,6 +1986,9 @@ msgstr "已安装，版本 {0}。重新启动 Android 以应用此更改。"
 msgid "Removed. Restart Android to apply this."
 msgstr "已移除。重新启动 Android 以应用此更改。"
 
+msgid "Last updated: {0}"
+msgstr "上次更新：{0}"
+
 msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
 msgstr "已作为应用安装，版本 {0}。重新安装即可使其成为 Android 的一部分，数据会保留。"
 

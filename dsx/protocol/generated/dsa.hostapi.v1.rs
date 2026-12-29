@@ -4092,6 +4092,10 @@ pub struct GappsPackage {
     /// come from LiteGapps' build for Android 17. Absent when the build's own are used.
     #[prost(message, optional, tag = "10")]
     pub services: ::core::option::Option<GappsServices>,
+    /// When microG was last installed or updated, in milliseconds since the Unix epoch. 0 for Google
+    /// Play, whose store updates it, and for a microG from before this was recorded.
+    #[prost(int64, tag = "11")]
+    pub updated_unix_ms: i64,
 }
 /// The LiteGapps Core build of another Android version that the installed Google apps take
 /// Google Play services from.

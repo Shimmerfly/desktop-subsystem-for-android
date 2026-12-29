@@ -939,7 +939,11 @@ unsafe impl partition::Hypervisor for Partition {
                     let reason = context.ExitReason;
                     Ran::Memory {
                         at,
-                        unless: Left::Memory { at, reason },
+                        unless: Left::Memory {
+                            at,
+                            reason,
+                            ring0: context.VpContext.Cs.Selector & 3 == 0,
+                        },
                     }
                 }
                 WHvRunVpExitReasonCanceled => Ran::Canceled {
@@ -1852,6 +1856,141 @@ mod tests {
         for piece in [0, TO_READ, TO_WRITE] {
             compartment.detach_kernel(piece, VIEW as usize).unwrap();
         }
+    }
+
+    /// A page of the kernel's memory that a program has is where that memory is in the compartment: more of
+    /// them, wherever they lie, are nothing more to attach. The program reaches each for as long as the
+    /// kernel says so, and what took the place of one that went is not there for it.
+    #[test]
+    fn nfr4_a_programs_pages_of_the_kernels_memory_need_no_attachment_of_their_own() {
+        const VIEW: u64 = dsx_memory::VIEW;
+        const PAGE: u64 = dsx_memory::PAGE;
+        const PIECES: u64 = 24;
+        const CODE_AT: u64 = 0x40_0000;
+        const DATA_AT: u64 = 0x60_0000;
+        // mov rax, [rbx]; mov [rbx + 8], rax; ud2
+        use dsx_memory::Attach;
+        const COPIES: [u8; 9] = [0x48, 0x8B, 0x03, 0x48, 0x89, 0x43, 0x08, 0x0F, 0x0B];
+        const DONE: Exit = Exit::Fault { vector: 6 };
+        let Some(_turn) = hypervisor() else {
+            return;
+        };
+        let maker = dsx_memory::Pool::create(32 * VIEW).unwrap();
+        maker.commit(0, maker.len()).unwrap();
+        let theirs = dsx_memory::Pool::open(maker.len()).unwrap();
+        let kernel = Kernel {
+            base: 0x12_3456_0000,
+            len: maker.len(),
+            code: 0..PIECE,
+            constants: PIECE..2 * PIECE,
+            maps: None,
+        };
+        let Some(compartment) = crate::Compartment::resting_with(kernel).unwrap() else {
+            eprintln!("skipped: this processor has too few addresses");
+            return;
+        };
+        let mut text = Pages::new(COPIES.len());
+        text.bytes_mut()[..COPIES.len()].copy_from_slice(&COPIES);
+        let (memory, len) = (text.bytes_mut().as_mut_ptr(), text.len());
+        // SAFETY: the pages and the pool, which has all its addresses, outlive the compartment's last run.
+        unsafe {
+            (compartment.attach(CODE_AT, memory, len, Access::READ_EXECUTE)).unwrap();
+            compartment.shares_kernel(theirs.address(0));
+        }
+        let attach = |guest: u64, at: u64, access| {
+            let piece = at - at % VIEW;
+            let memory = dsx_memory::Memory {
+                base: theirs.address(piece),
+                len: VIEW,
+                write: true,
+            };
+            // SAFETY: as above.
+            unsafe { Attach::attach(&compartment, guest, memory, at - piece, PAGE, access) }
+                .unwrap();
+        };
+        let set = |at: u64, word: u64| maker.write(at, &word.to_le_bytes()).unwrap();
+        let of = |piece: u64| (2 + piece) * VIEW + piece % 16 * PAGE;
+        let attached = || compartment.host.attached_from(0);
+        // The first entries make the page tables.
+        give_to(&maker, &theirs, 2 * VIEW);
+        attach(DATA_AT, of(0), Access::READ_WRITE);
+        assert!(compartment.has_kernel(2 * VIEW));
+        let before = attached();
+        for piece in 0..PIECES {
+            if piece != 0 {
+                give_to(&maker, &theirs, (2 + piece) * VIEW);
+            }
+            set(of(piece), 0xA000 + piece);
+            attach(DATA_AT + piece * PAGE, of(piece), Access::READ_WRITE);
+        }
+        Attach::settle(&compartment).unwrap();
+        assert_eq!(attached(), before, "a page came with an attachment");
+
+        let mut thread = compartment.thread(CODE_AT, 0x70_0000).unwrap();
+        let word = |at: u64| {
+            let mut bytes = [0; 8];
+            maker.read(at, &mut bytes).unwrap();
+            u64::from_le_bytes(bytes)
+        };
+        let goes = |thread: &mut crate::Thread, piece: u64| {
+            let to = DATA_AT + piece * PAGE;
+            (thread.set(&[
+                (Reg::Rip, Value::Word(CODE_AT)),
+                (Reg::Rbx, Value::Word(to)),
+            ]))
+            .unwrap();
+            thread.run().unwrap()
+        };
+        for piece in 0..PIECES {
+            assert_eq!(goes(&mut thread, piece), DONE);
+            assert_eq!(word(of(piece) + 8), 0xA000 + piece);
+        }
+        // The first thread came with the page that its slot is in, and the pages with nothing still.
+        let new = |before: &[(u64, u64)]| -> Vec<(u64, u64)> {
+            let now = attached().into_iter();
+            now.filter(|one| !before.contains(one)).collect()
+        };
+        assert_eq!(new(&before), [(crate::inside::SLOTS, PAGE)]);
+        let before = attached();
+        let refused = |piece: u64, write: bool| Exit::Memory {
+            address: DATA_AT + piece * PAGE + if write { 8 } else { 0 },
+            write,
+            execute: false,
+        };
+        // To read alone.
+        attach(DATA_AT + PAGE, of(1), Access::READ);
+        Attach::settle(&compartment).unwrap();
+        assert_eq!(goes(&mut thread, 1), refused(1, true));
+        // One goes, and the kernel has other memory there.
+        Attach::detach(&compartment, DATA_AT, PAGE).unwrap();
+        Attach::settle(&compartment).unwrap();
+        theirs.take(2 * VIEW).unwrap();
+        maker.give_back(2 * VIEW, VIEW).unwrap();
+        maker.commit(2 * VIEW, VIEW).unwrap();
+        set(of(0), 0xB000);
+        give_to(&maker, &theirs, 2 * VIEW);
+        assert_eq!(goes(&mut thread, 0), refused(0, false));
+        attach(DATA_AT, of(0), Access::READ_WRITE);
+        Attach::settle(&compartment).unwrap();
+        assert_eq!(goes(&mut thread, 0), DONE);
+        assert_eq!(word(of(0) + 8), 0xB000);
+        // A page whose memory went is the program's own to touch, by its own address.
+        theirs.take(3 * VIEW).unwrap();
+        assert_eq!(goes(&mut thread, 1), refused(1, false));
+        assert_eq!(attached(), before, "a page came with an attachment");
+        // What the kernel only reads has a place of its own for a program.
+        set(VIEW, 0xC000);
+        give_to(&maker, &theirs, VIEW);
+        attach(DATA_AT, VIEW, Access::READ_WRITE);
+        Attach::settle(&compartment).unwrap();
+        let inside = &compartment.kernel.as_ref().unwrap().inside;
+        let its = new(&before);
+        assert!(
+            matches!(its[..], [(at, VIEW)] if !inside.has(at)),
+            "{its:x?} came with it"
+        );
+        assert_eq!(goes(&mut thread, 0), DONE);
+        assert_eq!(word(VIEW + 8), 0xC000);
     }
 
     /// A page of the kernel's that nobody used has no memory, and to take it up would give it some.

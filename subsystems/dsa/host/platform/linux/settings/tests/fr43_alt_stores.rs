@@ -160,6 +160,25 @@ fn fr43_microg_and_google_play_exclude_each_other() {
 }
 
 #[test]
+fn fr43_microg_says_when_it_was_last_updated() {
+    let microg = |installed: bool, updated: i64| {
+        AltStore::read_all(&json!({"stores": [
+            {"id": "microg", "role": "foundation", "installed": installed, "version": "0.3.20",
+             "updated_unix_ms": updated},
+        ]}))
+        .remove(0)
+    };
+    let says = |store: &AltStore| view::alt_store_updated(store, |ms| format!("at {ms}"));
+    assert_eq!(
+        says(&microg(true, 1_798_600_000_000)).as_deref(),
+        Some("Last updated: at 1798600000000")
+    );
+    // One from before this was recorded, and one that is gone.
+    assert_eq!(says(&microg(true, 0)), None);
+    assert_eq!(says(&microg(false, 1_798_600_000_000)), None);
+}
+
+#[test]
 fn fr43_microg_waits_for_a_restart_and_is_removed_from_its_row() {
     let microg = |installed: bool, version: &str, waits: bool, user_app: bool| {
         AltStore::read_all(&json!({"stores": [
@@ -223,6 +242,7 @@ fn fr43_alternative_store_strings_exist_in_every_language() {
         "Alternative stores",
         "Replacement for Google services",
         "microG is not a store. Many apps use Google services for notifications and location, and microG takes their place so that those apps work without Google Play. Some apps do not work with it. It becomes part of Android from its next start. It cannot be installed together with Google Play, because both take the same package names.",
+        "Last updated: {0}",
         "Remove microG",
         "Remove microG?",
         "The accounts and data you put into microG are deleted.\n\nThis applies from the next start of Android.",

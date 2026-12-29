@@ -37,6 +37,7 @@ use crate::native_abi::{self, NativeLibraries};
 use crate::session::SessionState;
 use crate::settings::{MachineSettings, Settings, SettingsStore};
 use crate::tasks::TaskRequestError;
+use crate::update::service::CheckTurns;
 use crate::widevine::{self, WidevineStatus};
 
 use super::wire::{
@@ -83,6 +84,11 @@ pub struct AndroidApi {
     /// that failed) and once the thread making it ends, for whoever asked
     /// ([`AndroidService::ring_on_gapps_rebuild`]); nobody does in a real run.
     gapps_rebuild_told: crate::queue::Bells,
+    /// The turns of the update checks, in which microG is looked for too. Without them, as where a
+    /// configuration updates nothing, a newer one comes when the user installs microG again.
+    update_turns: Option<Arc<CheckTurns>>,
+    /// The last look for a newer microG, by user.
+    microg_looks: Mutex<HashMap<String, MicrogLook>>,
     /// The default ARM translation package of the image each user's Android starts from.
     default_arm_translation: Option<DefaultArmTranslationSource>,
     /// Measures the host processes of each user's Android for `dsa memory`.
@@ -114,6 +120,17 @@ pub struct AndroidApi {
     pub(super) key_presses: super::games::KeyPresses,
     /// The connections that watch each user's controllers for the Games page.
     pub(super) gamepad_watchers: super::games::Watchers,
+}
+
+/// A look for a newer microG than a user's Android has.
+struct MicrogLook {
+    /// The turn of the update checks it was for.
+    turn: u64,
+    /// The boot it was made in.
+    boot: Option<u64>,
+    /// The release could not be read or downloaded: the user's next boot looks again, without
+    /// waiting for the next turn.
+    failed: bool,
 }
 
 /// Lets one change to a user's add-ons be made at a time, and tells whoever waits for the next
@@ -178,6 +195,8 @@ impl Default for AndroidApi {
             gapps_retry: GAPPS_RETRY,
             gapps_rebuilding: Mutex::new(HashSet::new()),
             gapps_rebuild_told: Default::default(),
+            update_turns: None,
+            microg_looks: Mutex::new(HashMap::new()),
             default_arm_translation: None,
             host_memory: None,
             memory_wait: MEMORY_WAIT,
@@ -219,6 +238,10 @@ pub trait AndroidService {
 
     /// Installs Google Play for users who ask, downloading it through `source`.
     fn with_gapps(self, source: gapps::Source) -> HostApiService;
+
+    /// Looks for a newer microG in the `turns` of the update checks, for each user whose Android has
+    /// microG as a part of its system.
+    fn with_update_turns(self, turns: Arc<CheckTurns>) -> HostApiService;
 
     /// Waits `wait`, not [`GAPPS_RETRY`], before downloading again the builds a user's Google
     /// apps image is made again from, when they could not be downloaded.
@@ -303,6 +326,10 @@ impl AndroidService for HostApiService {
 
     fn with_gapps(self, source: gapps::Source) -> HostApiService {
         with_android(self, |android| android.gapps = Some(Arc::new(source)))
+    }
+
+    fn with_update_turns(self, turns: Arc<CheckTurns>) -> HostApiService {
+        with_android(self, |android| android.update_turns = Some(turns))
     }
 
     fn with_gapps_retry(self, wait: Duration) -> HostApiService {
@@ -1928,19 +1955,7 @@ impl AndroidApi {
             }
         };
         match gapps::upkeep(installed.as_ref(), &guest, on_disk, can_rebuild) {
-            gapps::Upkeep::Nothing => {
-                // microG has no Play Store that keeps it up to date. Where the source says so, each
-                // start of Android asks its release for a newer one.
-                if let (Some(package), Ok(target), true) = (&installed, &target, guest.active) {
-                    let looks = self
-                        .gapps
-                        .as_ref()
-                        .is_some_and(|source| source.microg_updates_at_start());
-                    if package.kind() == Kind::Microg && looks {
-                        self.start_gapps_work(service, user, package.clone(), *target, true);
-                    }
-                }
-            }
+            gapps::Upkeep::Nothing => {}
             gapps::Upkeep::RemoveImage => remove_left(),
             gapps::Upkeep::MoveImage => match &disk {
                 Ok(disk) => {
@@ -2122,6 +2137,45 @@ impl AndroidApi {
         }
     }
 
+    /// Looks for a newer microG than `user`'s Android has, when the update checks have had a turn
+    /// since the last look, or the last look failed in another boot than `boot`. Only the deciding
+    /// is done here; reading the release and downloading it is a thread's own
+    /// ([`start_gapps_work`](Self::start_gapps_work)), so no boot waits for a network.
+    fn microg_upkeep(&self, service: &Arc<HostApiService>, user: &str, boot: Option<u64>) {
+        let turn = self.update_turns.as_ref().map_or(0, |turns| turns.now());
+        let mut looks = self.microg_looks.lock().unwrap_or_else(|e| e.into_inner());
+        let looked = looks
+            .get(user)
+            .is_some_and(|look| look.turn == turn && (!look.failed || look.boot == boot));
+        if turn == 0 || looked || self.gapps.is_none() {
+            return;
+        }
+        let (Some((store, _)), Ok(android)) =
+            (service.settings_store(), service.guests().guest(user))
+        else {
+            return;
+        };
+        let Some(guest) = self.android_parts.of(&*android).gapps() else {
+            return;
+        };
+        let look = MicrogLook {
+            turn,
+            boot,
+            failed: false,
+        };
+        looks.insert(user.to_string(), look);
+        drop(looks);
+        // The settings name no microG that the organization's policy forbids. One whose image is
+        // made again gets the newest release with it.
+        let package = store.gapps(user).ok().flatten();
+        let target = gapps::Target::for_guest(guest.sdk, &guest.abi);
+        if let (Some(package), Ok(target), true) = (package, target, guest.active) {
+            if package.kind() == Kind::Microg && !package.outdated() {
+                self.start_gapps_work(service, user, package, target, true);
+            }
+        }
+    }
+
     /// Starts making `user`'s Google apps image again for their installed `package` on a thread
     /// of its own ([`rebuild_gapps_apart`]), from the newest builds for `target` downloaded
     /// again. That takes minutes, so it never runs on the thread that looks after every user's
@@ -2171,6 +2225,8 @@ impl AndroidApi {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
                     match end {
+                        // It made no image, so it says nothing of one that could not be made.
+                        GappsRebuildEnd::Left if update => {}
                         GappsRebuildEnd::Made | GappsRebuildEnd::Left => {
                             failed.remove(&who);
                         }
@@ -2504,7 +2560,10 @@ impl AndroidApi {
                         .filter(|package| guest.active && play.microg() && !package.outdated());
                     if let Some(recorded) = recorded {
                         let android = self.android_parts.of(&*android);
-                        install_microg_over(android, &peer.user, &downloaded, &play, &guest.abi)?;
+                        if install_microg_over(android, &peer.user, &downloaded, &play, &guest.abi)?
+                        {
+                            note_microg_updated(&**store, &peer.user, recorded);
+                        }
                         if downloaded.package().permissions == recorded.permissions
                             && disk.holds(Addon::Gapps)
                         {
@@ -2655,14 +2714,15 @@ fn microg_admitted(store: &dyn SettingsStore) -> Result<(), String> {
 /// Installs `downloaded`, microG's newest release, over the microG `android` has as a part of its
 /// system (`play`), where it is newer. That is an update like any app's: Android checks the
 /// certificate against the installed one's and the computer's install policy decides it, the data
-/// stays, and no restart is needed. `abi` is the guest's own.
+/// stays, and no restart is needed. `abi` is the guest's own. Says whether anything was newer.
 fn install_microg_over(
     android: &dyn AndroidUser,
     user: &str,
     downloaded: &gapps::Downloaded,
     play: &PlayPackages,
     abi: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    let mut updated = false;
     let apks = downloaded.microg().map_or(&[][..], |release| &release.apks);
     for apk in apks {
         if !gapps::microg::newer_than(play, &apk.package, apk.version_code) {
@@ -2685,8 +2745,20 @@ fn install_microg_over(
             "gapps: installed {} {} over the one in {user}'s Android; no restart is needed",
             apk.package, apk.version_code
         );
+        updated = true;
     }
-    Ok(())
+    Ok(updated)
+}
+
+/// Records that `user`'s microG, installed as `package`, was updated in the running Android now.
+fn note_microg_updated(store: &dyn SettingsStore, user: &str, package: &GappsPackage) {
+    let package = GappsPackage {
+        updated_unix_ms: crate::backup::now_ms(),
+        ..package.clone()
+    };
+    if let Err(why) = store.set_gapps(user, Some(&package)) {
+        eprintln!("gapps: when {user}'s microG was updated is not recorded: {why}");
+    }
 }
 
 /// How many times one boot's upkeep is tried while the guest has not said where its add-ons
@@ -2845,13 +2917,14 @@ fn rebuild_gapps_apart(
     }
 }
 
-/// Looks for a newer microG than `user`'s Android has, on a thread of its own, once in each boot
-/// that has microG as a part of its system ([`AndroidApi::start_gapps_work`]). It reads the
-/// description of microG's newest release alone, and downloads the release only when it is newer.
+/// Looks for a newer microG than `user`'s Android has, on a thread of its own, in each turn of the
+/// update checks ([`AndroidApi::microg_upkeep`]). It reads the description of microG's newest
+/// release alone, and downloads the release only when it is newer.
 /// That is installed over the one in Android, and the image is made of it when it asks for
-/// permissions the image's list does not name, which it then has from the next start. Without
-/// a connection nothing is done until the next start of Android, or until the user installs microG
-/// again: what they have goes on working.
+/// permissions the image's list does not name, which it then has from the next start. Without a
+/// connection nothing is done until the next start of Android or the next turn, and the log alone
+/// says so: what the user has goes on working. Where the organization's policy or the computer's
+/// install policy forbids microG, nothing is asked for.
 fn update_microg_apart(
     service: &std::sync::Weak<HostApiService>,
     user: &str,
@@ -2869,6 +2942,11 @@ fn update_microg_apart(
     }
     let looked = running(service, user).and_then(|(service, guest)| {
         let android = service.guest::<AndroidApi>()?;
+        let (store, _) = service.settings_store()?;
+        if let Err(why) = microg_admitted(&**store) {
+            eprintln!("gapps: no newer microG is looked for, for {user}: {why}");
+            return None;
+        }
         let play = play_packages(android.android_parts.of(&*guest)).ok()?;
         Some((android.gapps.clone()?, play))
     });
@@ -2888,6 +2966,17 @@ fn update_microg_apart(
                 "gapps: a newer microG for {user}'s Android could not be looked for ({why}); the \
                  one it has stays, and DSA looks again at its next start"
             );
+            if let Some(service) = service.upgrade() {
+                if let Some(android) = service.guest::<AndroidApi>() {
+                    let mut looks = android
+                        .microg_looks
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(look) = looks.get_mut(user) {
+                        look.failed = true;
+                    }
+                }
+            }
             return GappsRebuildEnd::Left;
         }
     };
@@ -2911,9 +3000,13 @@ fn update_microg_apart(
     if !facts.active || !play.microg() {
         return GappsRebuildEnd::Left;
     }
-    if let Err(why) = install_microg_over(part, user, &downloaded, &play, &facts.abi) {
-        eprintln!("gapps: the newer microG is not in {user}'s Android: {why}");
-        return GappsRebuildEnd::Left;
+    match install_microg_over(part, user, &downloaded, &play, &facts.abi) {
+        Ok(true) => note_microg_updated(&**store, user, package),
+        Ok(false) => return GappsRebuildEnd::Left,
+        Err(why) => {
+            eprintln!("gapps: the newer microG is not in {user}'s Android: {why}");
+            return GappsRebuildEnd::Left;
+        }
     }
     if downloaded.package().permissions == package.permissions {
         return GappsRebuildEnd::Left;
@@ -2982,8 +3075,8 @@ impl Drop for CloseOnDrop {
 /// Runs each boot's upkeep of the add-ons ([`AndroidApi::addon_upkeep`]) once that boot
 /// reaches its desktop, until `stop` is set or the service is gone. Boots are told apart by their
 /// number, so one that follows another before this looks again gets its own upkeep. It sleeps until
-/// a user's Android is made, changes its state or says late where its add-ons stand, or a change to
-/// an add-on ends.
+/// a user's Android is made, changes its state or says late where its add-ons stand, a change to an
+/// add-on ends, or the update checks have a turn, in which a newer microG is looked for too.
 fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
     // Each user's boot this has looked after, how many times, and whether that is done.
     let mut boots: HashMap<String, (Option<u64>, u32, bool)> = HashMap::new();
@@ -2994,6 +3087,9 @@ fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
             running.guests().ring_on_change(&changed);
             if let Some(android) = running.guest::<AndroidApi>() {
                 android.addon_change.ended.add(changed.clone());
+                if let Some(turns) = &android.update_turns {
+                    turns.ring_on_turn(&changed);
+                }
             }
         }
         None => return,
@@ -3031,14 +3127,18 @@ fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
                     }
                 })
                 .or_insert((boot, 0, false));
-            if *done {
-                continue;
+            if !*done {
+                let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    android.addon_upkeep(&running, user)
+                }));
+                *tried += 1;
+                *done = caught.unwrap_or(true) || *tried >= ADDON_UPKEEP_TRIES;
             }
-            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                android.addon_upkeep(&running, user)
-            }));
-            *tried += 1;
-            *done = caught.unwrap_or(true) || *tried >= ADDON_UPKEEP_TRIES;
+            if *done {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    android.microg_upkeep(&running, user, boot)
+                }));
+            }
         }
         drop(running);
         if !changed.wait(&mut seen) {

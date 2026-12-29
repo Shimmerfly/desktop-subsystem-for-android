@@ -2861,6 +2861,9 @@ DSA не поставляет и не передаёт Widevine.</value>
   <data name="AltStore_UserApp" xml:space="preserve">
     <value>Установлен как приложение, версия {0}. Установите ещё раз, чтобы сделать его частью Android. Данные сохранятся.</value>
   </data>
+  <data name="AltStore_Updated" xml:space="preserve">
+    <value>Последнее обновление: {0}</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>Загрузка и установка…</value>
   </data>
