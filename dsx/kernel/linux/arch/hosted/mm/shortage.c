@@ -22,11 +22,13 @@
  */
 
 #include <linux/gfp.h>
+#include <linux/init.h>
 #include <linux/ktime.h>
 #include <linux/mmzone.h>
 #include <linux/printk.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
+#include <linux/string.h>
 #include <linux/swap.h>
 #include <linux/vmstat.h>
 #include <linux/workqueue.h>
@@ -35,9 +37,41 @@
 #include <asm/report.h>
 #include <asm/walks.h>
 
+/* What a shortage starts: files are dropped, unused pages of walks go back, a round of reports comes at once. */
+#define DROPS_FILES	1U
+#define LETS_WALKS_GO	2U
+#define REPORTS_NOW	4U
+
+#if defined(CONFIG_HOSTED_TEST_SHORTAGE) || defined(CONFIG_HOSTED_TEST_MEMORY)
+static unsigned int does __ro_after_init = DROPS_FILES | LETS_WALKS_GO | REPORTS_NOW;
+
+/* `hosted_shortage_test=files,walks,round`, or fewer of them, or `none`: a kernel made to be tested does those alone. */
+static int __init shortage_ask(char *what)
+{
+	unsigned int asked = 0;
+	char *one;
+
+	while ((one = strsep(&what, ","))) {
+		if (!strcmp(one, "files"))
+			asked |= DROPS_FILES;
+		else if (!strcmp(one, "walks"))
+			asked |= LETS_WALKS_GO;
+		else if (!strcmp(one, "round"))
+			asked |= REPORTS_NOW;
+		else if (strcmp(one, "none"))
+			return 0;
+	}
+	does = asked;
+	return 1;
+}
+__setup("hosted_shortage_test=", shortage_ask);
+#else
+static const unsigned int does = DROPS_FILES | LETS_WALKS_GO | REPORTS_NOW;
+#endif
+
 static void drop(struct work_struct *work)
 {
-	unsigned long unused = global_node_page_state(NR_INACTIVE_FILE);
+	unsigned long unused = does & DROPS_FILES ? global_node_page_state(NR_INACTIVE_FILE) : 0;
 	unsigned long dropped = 0, some;
 	unsigned int noreclaim;
 	u64 start = ktime_get_ns();
@@ -55,7 +89,8 @@ static void drop(struct work_struct *work)
 	pr_info("hosted_shortage: the host's memory is short: dropped %lu kB, of %lu kB of files not used lately, in %llu us\n",
 		dropped << (PAGE_SHIFT - 10), unused << (PAGE_SHIFT - 10),
 		(ktime_get_ns() - start) / NSEC_PER_USEC);
-	hosted_small_shortage();
+	if (does & REPORTS_NOW)
+		hosted_small_shortage();
 }
 
 static DECLARE_WORK(dropping, drop);
@@ -64,7 +99,8 @@ static DECLARE_WORK(dropping, drop);
 void hosted_shortage(void)
 {
 	queue_work(system_unbound_wq, &dropping);
-	hosted_walks_let_go();
+	if (does & LETS_WALKS_GO)
+		hosted_walks_let_go();
 }
 
 #ifdef CONFIG_HOSTED_TEST_MEMORY
