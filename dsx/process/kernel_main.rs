@@ -631,7 +631,8 @@ fn inside(
         .iter()
         .map(|folder| container.dismiss(folder))
         .collect();
-    let removed = Container::remove(name);
+    // Another kernel may run in the same container.
+    let removed = container.leave(name);
     let ended = ended?;
     // The kernel's process says why it ends itself, and nothing when the host ends it.
     if let Some(why) = crate::ended::by_the_host(ended) {
