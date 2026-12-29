@@ -446,6 +446,19 @@ impl Container {
         Ok(())
     }
 
+    pub(crate) fn leave(&self, name: &str) -> Result<()> {
+        Self::remove(name)
+    }
+
+    /// Who is let in is of this container alone, whatever others of its name were let into.
+    pub(crate) fn dismiss(&self, folder: &Path) -> Result<()> {
+        self.expel(folder)
+    }
+
+    pub(crate) fn expel(&self, folder: &Path) -> Result<()> {
+        self.admit(folder, Right::None)
+    }
+
     /// What the host sees a program inside as: the user it runs as.
     pub(crate) fn identity(_name: &str) -> Result<String> {
         // SAFETY: a plain query.
