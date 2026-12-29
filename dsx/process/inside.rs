@@ -267,6 +267,15 @@ impl Inside {
                 process.applies(channel)?;
                 Ok(Next::RunsOn)
             }
+            // The kernel's code took something of the program's memory away and goes on only once no thread of
+            // the process has it. This one is out of the compartment, so it waits for the others itself, and
+            // the kernel's process has no part in it.
+            Exit::Rings {
+                number: door::RINGS_CHANGES,
+            } => {
+                process.applies(channel)?;
+                Ok(Next::RunsOn)
+            }
             // The kernel's code has an interrupt for a processor of the kernel's that sleeps. The interrupt
             // is in the kernel's memory, and all that is left to do is to wake the processor.
             Exit::Rings { number } => {

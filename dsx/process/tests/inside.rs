@@ -17,7 +17,7 @@ use dsx_process::ahead::Mode;
 use dsx_process::guests::Guests;
 use dsx_process::kernel::{Asked, Guest, Waiting};
 use dsx_syscall::channel::{no_way, LEFT_WORDS};
-use dsx_syscall::door::{OUTSIDE, REGISTERS_LEN};
+use dsx_syscall::door::{OUTSIDE, REGISTERS_LEN, RINGS_CHANGES};
 use dsx_syscall::x86_64::{ENTRY_PAGE, FRAME_RFLAGS, FRAME_RIP, RING0_BASE, TOP_TABLE};
 use dsx_syscall::{Compartment, Frame, Reply, Request};
 use spins::Spins;
@@ -1150,6 +1150,100 @@ fn x_fr33_the_process_rings_a_processor_that_sleeps_and_its_call_goes_on() {
     // SAFETY: the events are this test's own.
     let rung = rings.map(|ring| unsafe { WaitForSingleObject(ring as _, 0) });
     assert_eq!(rung, [WAIT_TIMEOUT, WAIT_OBJECT_0]);
+    channel.reply(Reply::Exit(3));
+    assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
+/// The kernel's code has the process apply what is queued in the middle of a call, and goes on behind that.
+/// The kernel's process hears of nothing until the next call.
+#[test]
+fn x_fr33_the_kernels_code_has_the_changes_applied_in_the_middle_of_a_call() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    const TAKEN_AT: u64 = 0x70_0000;
+    // mov eax, 39; syscall; syscall
+    const PROGRAM: [u8; 9] = [0xB8, 0x27, 0, 0, 0, 0x0F, 0x05, 0x0F, 0x05];
+    let (text, code, data) = (2 * PAGE, VIEW, 3 * VIEW);
+    let (stack, times, done) = (data + 0x2008, data + 0x4000, data + 0x4008);
+    let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    for at in [0, code, data] {
+        pool.commit(at, VIEW).unwrap();
+    }
+    let base = pool.address(0) as u64;
+    // cmp qword [rdi + 120], 39 (the call's number); jne other; mov rbx, rdi; mov rcx, times;
+    // again: mov edi, RINGS_CHANGES; hlt; inc qword [rcx]; cmp qword [rcx + 8], 0; je again;
+    // mov qword [rbx + 80], 1234 (the call's result); ret; other: ud2
+    let mut kernel_code = vec![
+        0x48, 0x83, 0x7F, 0x78, 0x27, 0x75, 0x26, 0x48, 0x89, 0xFB, 0x48, 0xB9,
+    ];
+    kernel_code.extend((base + times).to_le_bytes());
+    kernel_code.push(0xBF);
+    kernel_code.extend((RINGS_CHANGES as u32).to_le_bytes());
+    kernel_code.extend([
+        0xF4, 0x48, 0xFF, 0x01, 0x48, 0x83, 0x79, 0x08, 0, 0x74, 0xF0, 0x48, 0xC7, 0x43, 0x50,
+        0xD2, 0x04, 0, 0, 0xC3, 0x0F, 0x0B,
+    ]);
+    pool.write(text, &PROGRAM).unwrap();
+    pool.write(code, &kernel_code).unwrap();
+    let kernel = [base, pool.len(), code, code + PAGE, 0, 0, 0, 0, 0];
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, kernel, &Asked::default()).unwrap();
+    let channel = guest.channel.clone();
+    assert!(matches!(channel.next(), Some(Request::Start { .. })));
+    for (guest_at, access) in [
+        (CODE_AT, Access::READ_EXECUTE),
+        (TAKEN_AT, Access::READ_WRITE),
+    ] {
+        assert!(guest.changes.push(Change::Map {
+            guest: guest_at,
+            pages: 1,
+            at: text,
+            access,
+        }));
+    }
+    channel.reply(Reply::Enter {
+        stack: base + stack,
+        door: base + data + 0x3000,
+        enter: base + code,
+    });
+    if !matches!(channel.next(), Some(Request::Done(1..))) {
+        eprintln!("skipped: this processor has too few addresses");
+        channel.reply(Reply::Exit(0));
+        return;
+    }
+    let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
+    (frame[FRAME_RIP], frame[FRAME_RFLAGS]) = (CODE_AT, 2);
+    channel.reply(Reply::SetFrame(frame));
+    for from in [data, code] {
+        assert_eq!(channel.next(), Some(Request::Piece { from }));
+        give(&guest, &pool, from);
+        channel.reply(Reply::Resume);
+    }
+    let word = |at: u64| {
+        let mut bytes = [0; 8];
+        pool.read(at, &mut bytes).unwrap();
+        u64::from_le_bytes(bytes)
+    };
+    let soon = |holds: &dyn Fn() -> bool| {
+        let began = std::time::Instant::now();
+        while !holds() && began.elapsed() < Duration::from_secs(5) {
+            std::hint::spin_loop();
+        }
+        holds()
+    };
+    // The call is under way.
+    assert!(soon(&|| word(times) > 0));
+    assert!(guest.changes.push(Change::Unmap {
+        guest: TAKEN_AT,
+        pages: 1,
+    }));
+    let applied = soon(&|| !guest.changes.behind());
+    pool.write(done, &1u64.to_le_bytes()).unwrap();
+    assert!(applied, "the change waited for the end of the call");
+    // The second call, whose number is the first one's result, is the next that is heard of.
+    assert_eq!(channel.next(), Some(Request::Outside));
+    assert_eq!(word(stack - REGISTERS_LEN + 120), 1234);
     channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
 }

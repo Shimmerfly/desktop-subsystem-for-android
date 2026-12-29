@@ -43,6 +43,11 @@
  */
 #define HOSTED_SLOT_ASKED	96
 #define HOSTED_ASKED_CHANGES	4
+/*
+ * What hosted_ring() is given in place of a processor's number to have the program's process apply all that is
+ * queued for it. No computer has as many processors.
+ */
+#define HOSTED_RINGS_CHANGES	1073741824
 /* Where the function of the host's that rings a processor is, on ARM64 (Slot::ring). */
 #define HOSTED_SLOT_RING	112
 /* The number of the kernel's own tables in a compartment (its ASID), on ARM64. */
