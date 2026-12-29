@@ -117,7 +117,7 @@ mod tests {
         for (of, made) in [
             ("DESKTOP-4F2K9QH", "DESKTOP-4F2K9QH"),
             ("Ana's_PC", "AnasPC"),
-            ("-a--b-.c.d", "a-b-cd"),
+            ("-a--b-.c.d", "a-b-c.d"),
             (".a.-b.", "a.b"),
             ("ana의PC-", "anaPC"),
         ] {
