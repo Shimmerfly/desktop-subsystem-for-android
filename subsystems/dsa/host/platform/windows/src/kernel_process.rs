@@ -287,6 +287,62 @@ impl Drop for Admitted {
     }
 }
 
+/// What a start lets the container do before its programs run: read and write in the folders it
+/// needs, sign in to the user's proxy, and be reached from this computer.
+struct LetIn {
+    signing: Signing,
+    reachable: Reachable,
+    admitted: Admitted,
+}
+
+impl LetIn {
+    /// For the Android of `user`: into the folders of `programs` (the kernel's process and the
+    /// one each of Android's runs from) and of `kernel`, and into `folders`.
+    fn of(
+        user: &str,
+        (program, guest_program): (&Path, &Path),
+        kernel: &Path,
+        folders: &[KernelFolder],
+    ) -> Result<LetIn, String> {
+        let mut admitted = Admitted::open(&kernel_container(user), user)?;
+        // Each folder once: what is let in is taken back as often. Android's processes start from
+        // one of them, and the others are the kernel's process's alone.
+        let theirs = guest_program.parent();
+        let mut programs: Vec<&Path> = [program.parent(), theirs, kernel.parent()]
+            .into_iter()
+            .flatten()
+            .collect();
+        programs.sort();
+        programs.dedup();
+        for folder in programs {
+            match Some(folder) == theirs {
+                true => admitted.admit(folder)?,
+                false => admitted.admit_kernel(folder)?,
+            }
+        }
+        for folder in folders {
+            match folder.writable {
+                true => admitted.admit_for_good(&folder.path)?,
+                false => admitted.admit_kernel(&folder.path)?,
+            }
+        }
+        // A proxy that asks who the user is hears it from here, with the user's rights: the
+        // programs inside may not make it.
+        let signing = Signing::start(&admitted.container)
+            .map_err(|why| format!("the user's sign-in for proxies could not be offered: {why}"))?;
+        // An app that listens is reached from this computer too (LocalSend, KDE Connect), not only
+        // from other computers. Windows drops that otherwise, as it comes to a container.
+        let reachable = admitted.container.reachable_from_host().map_err(|why| {
+            format!("programs of this computer could not be let reach Android's apps: {why}")
+        })?;
+        Ok(LetIn {
+            signing,
+            reachable,
+            admitted,
+        })
+    }
+}
+
 /// One boot's first files, in a folder of their own: they hold the boot's secret, and the
 /// container is let into the whole folder.
 struct BootFolder {
@@ -559,12 +615,16 @@ impl KernelLauncher {
     }
 
     fn run(&mut self, secret: &BootSecret) -> Result<Running, String> {
+        let (boot, disk_key) = dsa_host_core::kernel_launch::boot_and_key(
+            &mut self.config,
+            self.data_disk_key.as_mut(),
+        );
         let KernelBoot {
             guest: vm,
             folders,
             bootconfig: checked,
             properties,
-        } = (self.config)()?;
+        } = boot?;
         let id = new_id()?;
         let initrd = vm
             .initrd
@@ -573,13 +633,11 @@ impl KernelLauncher {
         // Android's data is never on the host's disk unencrypted: no key, no start.
         let data_disk_key = match dsa_host_core::data_disk::names_data_disk(&vm.kernel_cmdline) {
             true => Some(
-                match &mut self.data_disk_key {
-                    Some(key) => key(),
-                    None => Err("this host keeps no such key".to_owned()),
-                }
-                .map_err(|why| {
-                    format!("the key of the disk Android's data is on cannot be had: {why}")
-                })?,
+                disk_key
+                    .unwrap_or_else(|| Err("this host keeps no such key".to_owned()))
+                    .map_err(|why| {
+                        format!("the key of the disk Android's data is on cannot be had: {why}")
+                    })?,
             ),
             false => None,
         };
@@ -590,23 +648,37 @@ impl KernelLauncher {
             folder: self.boot_dir.join(id.to_string()),
         };
         let first_files = boot.folder.join("first-files");
+        std::fs::create_dir_all(&boot.folder)
+            .map_err(|why| format!("creating {}: {why}", boot.folder.display()))?;
         if by_service {
             // The kernel reads it as the user, whom the service's own folder lets into nothing.
-            std::fs::create_dir_all(&boot.folder)
-                .map_err(|why| format!("creating {}: {why}", boot.folder.display()))?;
             crate::folder_access::protect_folder_as(
                 &boot.folder,
                 &crate::machine_user_folder::folder_sddl(&self.user),
             )?;
         }
-        let more = checked + &(self.bootconfig)(&vm) + &self.record.bootconfig();
-        boot.files = Some(write_boot_initrd(
-            &initrd,
-            properties.as_deref(),
-            secret,
-            &more,
-            &first_files,
-        )?);
+        // The first files are written while the container is let in where it needs to be: neither
+        // asks for anything of the other's. Their own folder comes after both, as a file that is
+        // made while a folder's access list is written may miss the new entry.
+        let programs = (self.program.as_path(), self.guest_program.as_path());
+        let user = self.user.as_str();
+        let (bootconfig, record) = (&mut self.bootconfig, &mut self.record);
+        let (files, let_in) = thread::scope(|scope| {
+            let let_in = scope.spawn(|| LetIn::of(user, programs, &vm.kernel, &folders));
+            let more = checked + &bootconfig(&vm) + &record.bootconfig();
+            let files =
+                write_boot_initrd(&initrd, properties.as_deref(), secret, &more, &first_files);
+            (files, dsa_host_core::kernel_launch::joined(let_in))
+        });
+        // What was written goes with `boot` when the container could not be let in, and the
+        // container is closed out again when nothing was written.
+        boot.files = files.map(Some)?;
+        let LetIn {
+            signing,
+            reachable,
+            mut admitted,
+        } = let_in?;
+        admitted.admit_kernel(&boot.folder)?;
         let last_lines = self.record.begin_lines(&self.console).is_some();
         let mut arguments = arguments(
             &self.guest_program,
@@ -620,39 +692,6 @@ impl KernelLauncher {
             last_lines,
             self.graphics.is_some(),
         );
-
-        let mut admitted = Admitted::open(&kernel_container(&self.user), &self.user)?;
-        // Each folder once: what is let in is taken back as often. Android's processes start from
-        // one of them, and the others are the kernel's process's alone.
-        let theirs = self.guest_program.parent();
-        let mut programs: Vec<&Path> = [self.program.parent(), theirs, vm.kernel.parent()]
-            .into_iter()
-            .flatten()
-            .collect();
-        programs.sort();
-        programs.dedup();
-        for folder in programs {
-            match Some(folder) == theirs {
-                true => admitted.admit(folder)?,
-                false => admitted.admit_kernel(folder)?,
-            }
-        }
-        admitted.admit_kernel(&boot.folder)?;
-        for folder in &folders {
-            match folder.writable {
-                true => admitted.admit_for_good(&folder.path)?,
-                false => admitted.admit_kernel(&folder.path)?,
-            }
-        }
-        // A proxy that asks who the user is hears it from here, with the user's rights: the
-        // programs inside may not make it.
-        let signing = Signing::start(&admitted.container)
-            .map_err(|why| format!("the user's sign-in for proxies could not be offered: {why}"))?;
-        // An app that listens is reached from this computer too (LocalSend, KDE Connect), not only
-        // from other computers. Windows drops that otherwise, as it comes to a container.
-        let reachable = admitted.container.reachable_from_host().map_err(|why| {
-            format!("programs of this computer could not be let reach Android's apps: {why}")
-        })?;
 
         // Another program that ends one of Android's processes waits until that did what it does for the
         // kernel. The kernel hears of it from here.
@@ -988,6 +1027,28 @@ mod tests {
         };
         assert!(lends(None) && lends(Some(512)));
         assert!(!lends(Some(0)));
+    }
+
+    /// The configuration waits here until the key is asked for, which a start that did one after
+    /// the other would never do.
+    #[test]
+    fn nfr4_the_data_disks_key_is_asked_for_while_the_start_looks_at_what_it_boots() {
+        let (asked, hear) = std::sync::mpsc::channel();
+        let mut start = launcher(None)
+            .with_hypervisor(|| Ok(()))
+            .with_data_disk_key(Box::new(move || {
+                let _ = asked.send(());
+                Err("no key here".into())
+            }));
+        start.config = Box::new(move || {
+            Err(match hear.recv_timeout(Duration::from_secs(20)) {
+                Ok(()) => "nothing to boot".to_owned(),
+                Err(why) => format!("the key was not asked for: {why}"),
+            })
+        });
+        // What is wrong with the image is said first, as before.
+        let why = start.start(&BootSecret::generate().unwrap()).unwrap_err();
+        assert_eq!(why, "nothing to boot");
     }
 
     #[test]

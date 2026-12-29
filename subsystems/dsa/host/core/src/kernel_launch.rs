@@ -267,11 +267,52 @@ fn how(code: &Result<u32, String>) -> String {
     }
 }
 
+/// What a start boots, as `boot` finds and checks it, and what `key` gives for the disk Android's
+/// data is on. The computer's hardware takes its time to open the key, and neither tells the other
+/// anything, so both are asked at once.
+pub fn boot_and_key<B>(
+    boot: impl FnOnce() -> Result<B, String>,
+    key: Option<impl FnOnce() -> Result<crate::host_keys::Secret, String> + Send>,
+) -> (
+    Result<B, String>,
+    Option<Result<crate::host_keys::Secret, String>>,
+) {
+    std::thread::scope(|scope| {
+        let key = key.map(|key| scope.spawn(key));
+        (boot(), key.map(joined))
+    })
+}
+
+/// What the thread `of` a start came to. One that ended in a panic stops the start, as an error
+/// of its work does.
+pub fn joined<T>(of: std::thread::ScopedJoinHandle<'_, Result<T, String>>) -> Result<T, String> {
+    of.join()
+        .unwrap_or_else(|_| Err("a part of the start ended before it was done".to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+
+    /// What is booted waits here until the key is asked for, which a start that did one after the
+    /// other would never do.
+    #[test]
+    fn nfr4_the_data_disks_key_is_asked_for_while_the_start_looks_at_what_it_boots() {
+        let (asked, hear) = std::sync::mpsc::channel();
+        let key = move || {
+            let _ = asked.send(());
+            Err("no key here".to_owned())
+        };
+        let boot = || {
+            hear.recv_timeout(std::time::Duration::from_secs(20))
+                .map_err(|why| format!("the key was not asked for: {why}"))
+        };
+        let (boot, key) = boot_and_key(boot, Some(key));
+        assert_eq!(boot, Ok(()));
+        assert_eq!(key.unwrap().err(), Some("no key here".to_owned()));
+    }
 
     #[test]
     fn fr32_the_kernel_is_given_the_users_limit_or_all_the_host_has() {
