@@ -25,6 +25,7 @@ use super::{Attach, Change, Memory, Run, Runs, Source, Step};
 #[cfg(windows)]
 use crate::file::Held;
 use crate::file::{View, SHOWN};
+use crate::gone::Gone;
 use crate::own::Own;
 use crate::refusal::is_refusal;
 #[cfg(windows)]
@@ -86,6 +87,20 @@ fn unview<T: Attach>(
         }
     }
     done
+}
+
+/// Pages of the process's own that are to be there and attached: changes that come one behind the other, for
+/// which the host is asked together ([`AddressSpace::make`]).
+#[derive(Default)]
+struct Making(Vec<Made>);
+
+struct Made {
+    guest: u64,
+    run: Run,
+    /// The page was copied just before, and the host has given its memory.
+    there: bool,
+    /// The kernel wants room for the whole piece of the page at `guest` ([`Change::Whole`]).
+    whole: bool,
 }
 
 /// What is attached to one compartment, and from where.
@@ -487,7 +502,8 @@ impl AddressSpace {
         asked: &dyn Fn(),
     ) -> Result<(), T::Error> {
         // Pages of its own the kernel let go of, one after the other: they leave together.
-        let mut gone: Vec<(u64, u64)> = Vec::new();
+        let mut gone = Gone::default();
+        let mut making = Making::default();
         // The pages may have gone with everything else since the last pass.
         self.copied = None;
         for change in changes {
@@ -498,17 +514,23 @@ impl AddressSpace {
                 Change::Give { .. } | Change::Take { .. } => self.pool.inside_len(),
                 _ => self.pool.len(),
             });
+            // Until something else comes, the host is asked for all of them at once.
+            if !matches!(change, Change::MapOwn { .. } | Change::Whole { .. }) {
+                self.make(to, &mut making, &mut gone)?;
+            }
             // The place of one that went may be used again by these alone. Past all others the pages wait, so
             // that the threads are told once for all that a call took away.
-            if matches!(
-                change,
-                Change::MapOwn { .. }
-                    | Change::Noted { .. }
-                    | Change::Whole { .. }
-                    | Change::Bring { .. }
-                    | Change::Home { .. }
-                    | Change::Copy { .. }
-            ) {
+            let again = match change {
+                Change::MapOwn { own, pages, .. }
+                | Change::Noted { own, pages, .. }
+                | Change::Bring { own, pages, .. }
+                | Change::Home { own, pages, .. } => gone.holds(own, pages * PAGE),
+                Change::Whole { own, .. } => gone.holds(own - own % WHOLE, WHOLE),
+                Change::Copy { at, from } => gone.holds(at, PAGE) || gone.holds(from, PAGE),
+                _ => false,
+            };
+            if again {
+                self.make(to, &mut making, &mut gone)?;
                 self.drop_own(to, &mut gone)?;
             }
             match change {
@@ -557,18 +579,17 @@ impl AddressSpace {
                     ..
                 } => {
                     // Nearly always the page that was copied just before, and the host has given its memory.
-                    self.copied = copied.filter(|&at| (at, 1) == (own, pages));
-                    let from = Source::Own;
-                    self.put(
-                        to,
+                    making.0.push(Made {
                         guest,
-                        Run {
+                        run: Run {
                             pages,
-                            from,
+                            from: Source::Own,
                             at: own,
                             access,
                         },
-                    )?;
+                        there: copied == Some(own) && pages == 1,
+                        whole: false,
+                    });
                 }
                 Change::Noted {
                     guest,
@@ -577,7 +598,16 @@ impl AddressSpace {
                     access,
                     ..
                 } => self.note(to, guest, (pages, own), access),
-                Change::Whole { guest, own, .. } => self.make_whole(to, guest, own)?,
+                Change::Whole { guest, own, .. } => match making.0.last_mut() {
+                    // Nearly always the page that is mapped just before.
+                    Some(last) if (last.guest, last.run.at, last.run.pages) == (guest, own, 1) => {
+                        last.whole = true;
+                    }
+                    _ => {
+                        self.make(to, &mut making, &mut gone)?;
+                        self.make_whole(to, guest, own)?;
+                    }
+                },
                 Change::Bring {
                     guest,
                     pages,
@@ -590,7 +620,7 @@ impl AddressSpace {
                     at,
                     own,
                 } => self.home(to, guest, pages, at, own)?,
-                Change::Drop { pages, own: at, .. } => gone.push((at, at + pages * PAGE)),
+                Change::Drop { pages, own: at, .. } => gone.add(at, pages * PAGE),
                 #[cfg_attr(not(windows), allow(unused_variables))]
                 Change::Give {
                     at,
@@ -648,6 +678,7 @@ impl AddressSpace {
                 Change::ReadOnly { guest, pages } => self.read_only(to, guest, pages)?,
             }
         }
+        self.make(to, &mut making, &mut gone)?;
         self.drop_own(to, &mut gone)?;
         self.left = false;
         let refused = self.refused;
@@ -658,12 +689,61 @@ impl AddressSpace {
         })
     }
 
-    /// Gives the host back the process's own pages at `gone`, each run by where it begins and
-    /// ends, and empties the list. The kernel frees a program's memory page by page, and one call
-    /// to the host takes as long for all the pages that lie side by side as for one.
+    /// Has the pages of `making` be there, none of which is at a place in `gone`, attaches each in the order
+    /// they came, and empties the list. The host is asked once for all that lie side by side, which takes it
+    /// as long as for one, and with a page for the rest of its piece where the kernel wants that.
+    ///
+    /// Where the host has no memory for them together, it is asked for each by itself, once it has back what
+    /// is in `gone`.
+    fn make<T: Attach>(
+        &mut self,
+        to: &T,
+        making: &mut Making,
+        gone: &mut Gone,
+    ) -> Result<(), T::Error> {
+        if making.0.is_empty() {
+            return Ok(());
+        }
+        let len = self.pool.len();
+        let mut wanted = Gone::default();
+        for one in making.0.iter().filter(|one| !one.there) {
+            for (_, run) in self.runs.differing(one.guest, one.run) {
+                wanted.add(run.at, run.pages * PAGE);
+            }
+        }
+        for one in making.0.iter().filter(|one| one.whole) {
+            let first = one.run.at - one.run.at % WHOLE;
+            wanted.add(first, WHOLE.min(len - first));
+        }
+        let own = self.own_pages()?;
+        let mut there = true;
+        for (at, len) in wanted.all() {
+            match to.host(Step::Make, || own.have(at, len)) {
+                Err(why) if is_refusal(&why) => {
+                    there = false;
+                    break;
+                }
+                done => done?,
+            }
+        }
+        if !there {
+            self.drop_own(to, gone)?;
+        }
+        for one in making.0.drain(..) {
+            self.put_there(to, one.guest, one.run, there || one.there)?;
+            match one.whole {
+                true if there => to.has_room(one.guest),
+                true => self.make_whole(to, one.guest, one.run.at)?,
+                false => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the host back the process's own pages at `gone`, and empties the list.
     ///
     /// No thread knows the way to any of them when this returns, so their places may be used again at once.
-    fn drop_own<T: Attach>(&mut self, to: &T, gone: &mut Vec<(u64, u64)>) -> Result<(), T::Error> {
+    fn drop_own<T: Attach>(&mut self, to: &T, gone: &mut Gone) -> Result<(), T::Error> {
         // A page may be one the kernel put there and never mapped: a copy for this process that
         // turned out not to be needed. With no places made yet, nobody put one there.
         if self.left && !gone.is_empty() {
@@ -671,17 +751,9 @@ impl AddressSpace {
             // it has forgotten, and is not to find it without memory.
             self.settle(to)?;
         }
-        if let (Some(own), false) = (&self.own, gone.is_empty()) {
-            gone.sort_unstable();
-            gone.dedup_by(|next, before| {
-                let beside = next.0 <= before.1;
-                if beside {
-                    before.1 = before.1.max(next.1);
-                }
-                beside
-            });
-            for &(at, end) in gone.iter() {
-                to.host(Step::Drop, || own.drop_pages(at, end - at))?;
+        if let Some(own) = &self.own {
+            for (at, len) in gone.all() {
+                to.host(Step::Drop, || own.drop_pages(at, len))?;
             }
         }
         gone.clear();
@@ -860,6 +932,17 @@ impl AddressSpace {
 
     /// Attaches what of `wanted` is not at `guest` yet.
     fn put<T: Attach>(&mut self, to: &T, guest: u64, wanted: Run) -> Result<(), T::Error> {
+        self.put_there(to, guest, wanted, false)
+    }
+
+    /// As [`AddressSpace::put`]. With `there` the host has given the memory for pages of the process's own.
+    fn put_there<T: Attach>(
+        &mut self,
+        to: &T,
+        guest: u64,
+        wanted: Run,
+        there: bool,
+    ) -> Result<(), T::Error> {
         let differing = self.differing(guest, wanted);
         if differing.is_empty() {
             to.host(Step::Same, || ());
@@ -870,7 +953,6 @@ impl AddressSpace {
                 Source::Own => {
                     // A page may be there again at a place where one went: every thread forgot the
                     // way to that one before it went ([`AddressSpace::drop_own`]).
-                    let there = self.copied.take() == Some(run.at) && run.pages == 1;
                     let own = self.own_pages()?;
                     let made = match there {
                         true => Ok(()),
