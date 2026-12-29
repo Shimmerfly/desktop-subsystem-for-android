@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use crate::addon_disk::{self, AttachedAddons};
+use crate::addon_disk::{self, Addon, AttachedAddons};
 use crate::host_facts::HostFacts;
 use crate::settings::SettingsStore;
 use crate::system_settings::UserLanguages;
@@ -57,6 +57,25 @@ pub fn for_boot(
                 .or_else(|| facts.physical_memory_kb()),
         )
         + &languages(&in_languages)
+}
+
+/// The add-ons whose images the bootconfig `text` ([`for_boot`]) has the guest mount.
+pub fn addons_in(text: &str) -> Vec<Addon> {
+    [
+        (Addon::Gapps, crate::gapps::IMAGE_KEY),
+        (Addon::ArmTranslation, crate::arm_translation::IMAGE_KEY),
+        (Addon::Widevine, crate::widevine::IMAGE_KEY),
+    ]
+    .into_iter()
+    .filter(|(_, key)| {
+        text.lines().any(|line| {
+            line.strip_prefix("androidboot.dsa.")
+                .and_then(|line| line.strip_prefix(key))
+                .is_some_and(|rest| rest.starts_with(" = "))
+        })
+    })
+    .map(|(addon, _)| addon)
+    .collect()
 }
 
 /// The bootconfig lines that start Android in `languages`, its user's system languages as

@@ -146,6 +146,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body};
 use dsa_transport::{Closer, Connection, FrameSender, Listener, Stop, TransportError};
+use dsx_process::orders::Quiet;
 
 use crate::accessibility::{
     AccessibilityTarget, AccessibilityWatch, ActionRequest, ActionResult, GuestAccessibility,
@@ -153,6 +154,7 @@ use crate::accessibility::{
 };
 use crate::adb_bridge::{AdbBridge, BridgeStream, GuestAdb};
 use crate::adb_discovery::{AdbAdvertise, AdbServerLink, AutoConnectState, AutoConnectWatcher};
+use crate::addon_disk::Addon;
 use crate::apk::{self, InstallOutcome, InstallPart, InstalledPackage};
 use crate::app_audio::{self, AppAudioHub, AppAudioWatch, AppStream, VolumeChange};
 use crate::apps::UninstallOutcome;
@@ -628,7 +630,9 @@ pub trait GuestLauncher: Send + 'static {
     /// It returns before they did.
     /// The session calls it once for each time the screen goes off so, once as the guest comes into
     /// Doze after that, and once for each wake and each maintenance window that ends while it dozes.
-    fn let_go_of_unused(&mut self);
+    /// `quiet` says which: only a guest that dozes rests, and what its processes have of their own may be
+    /// put away. As its screen goes off it is about to work for that.
+    fn let_go_of_unused(&mut self, quiet: Quiet);
 
     /// The user opened the app `package`, and the running guest was just told so. A launcher that
     /// makes a process of the host for each of the guest's begins the app's now, if none of it runs:
@@ -1715,6 +1719,7 @@ impl Shared {
     /// that is not under way is dropped and logged.
     /// Hands the control daemon's word on ARM translation to whoever waits for it.
     fn arm_translation_event(&self, state: control::ArmTranslationState) {
+        let asked = self.tell_first_boot(Addon::ArmTranslation, state.active);
         let waiting = self
             .arm_translation
             .lock()
@@ -1723,6 +1728,7 @@ impl Shared {
             Some(waiting) => {
                 let _ = waiting.send(state);
             }
+            None if asked => {}
             None => {
                 eprintln!("arm translation: the guest's word came after the wait for it");
                 // Whoever asked and heard nothing in time asks again now that it answers.
@@ -1733,16 +1739,30 @@ impl Shared {
 
     /// Hands the control daemon's word on the Google apps to whoever waits for it.
     fn gapps_event(&self, state: control::GappsState) {
+        let asked = self.tell_first_boot(Addon::Gapps, state.active);
         let waiting = self.gapps.lock().unwrap_or_else(|e| e.into_inner());
         match waiting.as_ref() {
             Some(waiting) => {
                 let _ = waiting.send(state);
             }
+            None if asked => {}
             None => {
                 eprintln!("gapps: the guest's word came after the wait for it");
                 self.state_bells.ring();
             }
         }
+    }
+
+    /// Tells whoever follows the first starts whether this boot runs with `addon`, `active`, and
+    /// returns whether anybody does.
+    fn tell_first_boot(&self, addon: Addon, active: bool) -> bool {
+        let Some(first) = self.first_boot().filter(|first| first.asks()) else {
+            return false;
+        };
+        if !active {
+            first.runs_without(addon);
+        }
+        true
     }
 
     /// Hands the control daemon's part of an add-on image to whoever reads it.
@@ -3653,12 +3673,12 @@ impl Session {
     /// Keeps, in `first_boot`, how the starts go until Android has opened the user's data: each
     /// start is counted before it is made, and once Android has booted its agent is asked to
     /// read its apps' files. Set before the first start.
-    pub fn follow_first_boot(&self, first_boot: crate::first_boot::FirstBoot) {
+    pub fn follow_first_boot(&self, first_boot: impl Into<Arc<crate::first_boot::FirstBoot>>) {
         *self
             .shared
             .first_boot
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(first_boot));
+            .unwrap_or_else(|e| e.into_inner()) = Some(first_boot.into());
     }
 
     /// Gives the guest's agent the device name `source` says each time it connects, which the
@@ -6499,7 +6519,7 @@ impl Worker {
                     self.send_body(Body::ScreenState(control::ScreenState { on }));
                     // While the host sleeps, a window that is shown goes on where it was.
                     if !on && !self.lifecycle.shown() && !self.lifecycle.host_asleep() {
-                        self.launcher.let_go_of_unused();
+                        self.launcher.let_go_of_unused(Quiet::Soon);
                     }
                 }
             }
@@ -8481,12 +8501,21 @@ impl Worker {
     }
 
     /// The guest dozes now and is done with what it did before: with its screen going off, or with
-    /// what it woke for. What the processes read for it goes as it did when the screen went off,
-    /// unless a window is shown meanwhile or was when the host went to sleep: its app goes on
-    /// where it was.
+    /// what it woke for. What the processes read for it goes as it did when the screen went off, now with
+    /// what they have of their own, unless a window is shown meanwhile or was when the host went to
+    /// sleep: its app goes on where it was.
     fn done_in_doze(&mut self) {
         if self.state() == SessionState::Dozing && !self.lifecycle.shown() {
-            self.launcher.let_go_of_unused();
+            self.launcher.let_go_of_unused(Quiet::Rests);
+            // This process has as little to do from here on.
+            match dsx_process::service_rest::rest() {
+                Ok(0) => {}
+                Ok(bytes) => eprintln!(
+                    "memory: {} KiB of the service's own were put away",
+                    bytes >> 10
+                ),
+                Err(why) => eprintln!("memory: the service keeps what it has: {why}"),
+            }
         }
     }
 
@@ -8506,6 +8535,9 @@ impl Worker {
             && boot.agent_connected
             && self.shared.first_boot().is_some_and(|first| first.asks())
         {
+            // The control daemon answers these itself, before the agent's word on the data.
+            self.send_body(Body::GappsQuery(control::GappsQuery {}));
+            self.send_body(Body::ArmTranslationQuery(control::ArmTranslationQuery {}));
             self.send_body(Body::CheckData(control::CheckData {}));
         }
         // A new agent takes the screen to be on, so what the last one said of Doze is over.

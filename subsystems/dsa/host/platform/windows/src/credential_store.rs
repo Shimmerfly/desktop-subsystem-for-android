@@ -7,8 +7,9 @@
 //! - `tpm+dpapi` (a TPM 2.0) and `tpm12+dpapi` (a TPM 1.2): first encrypted (RSA-OAEP, with
 //!   SHA-256 on a TPM 2.0 and SHA-1, the only hash a TPM 1.2 takes, on a TPM 1.2) to a key the
 //!   computer's TPM keeps through the Microsoft Platform Crypto Provider (a persisted 2048-bit
-//!   RSA key named for DSA and the user's SID, which never leaves the TPM), then sealed by
-//!   DPAPI as below. It opens only for that user on this computer: a copy of the file and of
+//!   RSA key of the user's own, named for DSA and their SID, which never leaves the TPM), then
+//!   sealed by DPAPI as below. Windows keeps the TPM keys of each account apart, and the user's
+//!   is the one used whoever runs this: the service makes and uses it as them. It opens only for that user on this computer: a copy of the file and of
 //!   the user's credentials is not enough without this TPM.
 //! - `dpapi`: DPAPI under the user's own account (`CryptProtectData`, with what the secret is
 //!   for as its entropy). Only that user, on this computer or wherever their account's
@@ -243,16 +244,14 @@ mod sealers {
         NCryptOpenStorageProvider, NCryptSetProperty, BCRYPT_OAEP_PADDING_INFO,
         BCRYPT_SHA1_ALGORITHM, BCRYPT_SHA256_ALGORITHM, CRYPTPROTECT_UI_FORBIDDEN,
         CRYPT_INTEGER_BLOB, MS_PLATFORM_CRYPTO_PROVIDER, NCRYPT_ALLOW_DECRYPT_FLAG,
-        NCRYPT_KEY_USAGE_PROPERTY, NCRYPT_LENGTH_PROPERTY, NCRYPT_MACHINE_KEY_FLAG,
-        NCRYPT_PAD_OAEP_FLAG, NCRYPT_PCP_PLATFORM_TYPE_PROPERTY, NCRYPT_RSA_ALGORITHM,
-        NCRYPT_SILENT_FLAG,
+        NCRYPT_KEY_USAGE_PROPERTY, NCRYPT_LENGTH_PROPERTY, NCRYPT_PAD_OAEP_FLAG,
+        NCRYPT_PCP_PLATFORM_TYPE_PROPERTY, NCRYPT_RSA_ALGORITHM, NCRYPT_SILENT_FLAG,
     };
 
     use super::{
         dpapi_entropy, sealer_named, tpm_key_name, tpm_version, unseal_error, unusable_reason,
         TpmVersion, DPAPI,
     };
-    use crate::pipe::current_user_sid;
 
     const NTE_BAD_KEYSET: i32 = super::NTE_BAD_KEYSET as i32;
     const NTE_EXISTS: i32 = 0x8009_000F_u32 as i32;
@@ -437,29 +436,17 @@ mod sealers {
         tpm_version(text.trim_end_matches('\0'))
     }
 
-    /// The TPM key of one user, through the Microsoft Platform Crypto Provider.
+    /// The TPM key of one user, through the Microsoft Platform Crypto Provider. Every use of it
+    /// is as the user ([`as_user`]).
     struct TpmKey {
         name: Vec<u16>,
-        /// Whether the key is the machine's (named for the user) rather than in the user
-        /// profile of this process's account: the service, as SYSTEM, keeps machine keys.
-        machine: bool,
     }
 
     impl TpmKey {
         fn of(sid: &str) -> TpmKey {
             TpmKey {
                 name: wide(&tpm_key_name(sid)),
-                machine: !current_user_sid().is_ok_and(|me| me == sid),
             }
-        }
-
-        fn flags(&self) -> u32 {
-            NCRYPT_SILENT_FLAG
-                | if self.machine {
-                    NCRYPT_MACHINE_KEY_FLAG
-                } else {
-                    0
-                }
         }
 
         /// The key, `Err(NTE_BAD_KEYSET)` when the TPM has none by that name.
@@ -467,7 +454,13 @@ mod sealers {
             let mut key = 0usize;
             // SAFETY: a provider handle, a NUL-terminated name and an out handle.
             hr_ok(unsafe {
-                NCryptOpenKey(provider.0, &mut key, self.name.as_ptr(), 0, self.flags())
+                NCryptOpenKey(
+                    provider.0,
+                    &mut key,
+                    self.name.as_ptr(),
+                    0,
+                    NCRYPT_SILENT_FLAG,
+                )
             })?;
             Ok(NcryptObject(key))
         }
@@ -487,11 +480,7 @@ mod sealers {
                     NCRYPT_RSA_ALGORITHM,
                     self.name.as_ptr(),
                     0,
-                    if self.machine {
-                        NCRYPT_MACHINE_KEY_FLAG
-                    } else {
-                        0
-                    },
+                    0,
                 )
             };
             if hr == NTE_EXISTS {
@@ -600,6 +589,10 @@ mod sealers {
         /// provider opens, it reports a TPM version DSA knows, the user's key is there or can
         /// be made, and a test secret goes through it and back. `Err` says why not.
         pub fn check(sid: &str) -> Result<TpmDpapiSealer, String> {
+            as_user(sid, || Self::check_as_them(sid)).map_err(|why| why.to_string())?
+        }
+
+        fn check_as_them(sid: &str) -> Result<TpmDpapiSealer, String> {
             let provider =
                 provider().map_err(|hr| unusable_reason("opening the TPM's key provider", hr))?;
             let version = platform_version(&provider).ok_or_else(|| {
@@ -638,25 +631,30 @@ mod sealers {
                     unusable_reason(step, hr)
                 ))
             };
-            let provider = provider().map_err(|hr| failed("opening the TPM's key provider", hr))?;
-            let key = TpmKey::of(&self.sid)
-                .open_or_create(&provider)
-                .map_err(|hr| failed("making the TPM key", hr))?;
-            let inner = rsa(&key, self.version, plain, true)
-                .map_err(|hr| failed("encrypting to the TPM key", hr))?;
+            let inner = as_user(&self.sid, || {
+                let provider =
+                    provider().map_err(|hr| failed("opening the TPM's key provider", hr))?;
+                let key = TpmKey::of(&self.sid)
+                    .open_or_create(&provider)
+                    .map_err(|hr| failed("making the TPM key", hr))?;
+                rsa(&key, self.version, plain, true)
+                    .map_err(|hr| failed("encrypting to the TPM key", hr))
+            })??;
             dpapi_protect(&self.sid, &inner, &dpapi_entropy(self.name(), label), label)
         }
 
         fn unseal(&self, sealed: &[u8], label: &str) -> Result<Vec<u8>, KeyError> {
             let inner =
                 dpapi_unprotect(&self.sid, sealed, &dpapi_entropy(self.name(), label), label)?;
-            let provider = provider()
-                .map_err(|hr| unseal_error(label, "opening the TPM's key provider", hr))?;
-            let key = TpmKey::of(&self.sid)
-                .open(&provider)
-                .map_err(|hr| unseal_error(label, "opening the TPM key", hr))?;
-            rsa(&key, self.version, &inner, false)
-                .map_err(|hr| unseal_error(label, "decrypting with the TPM key", hr))
+            as_user(&self.sid, || {
+                let provider = provider()
+                    .map_err(|hr| unseal_error(label, "opening the TPM's key provider", hr))?;
+                let key = TpmKey::of(&self.sid)
+                    .open(&provider)
+                    .map_err(|hr| unseal_error(label, "opening the TPM key", hr))?;
+                rsa(&key, self.version, &inner, false)
+                    .map_err(|hr| unseal_error(label, "decrypting with the TPM key", hr))
+            })?
         }
 
         fn kind(&self) -> &str {
