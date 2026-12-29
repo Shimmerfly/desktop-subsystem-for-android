@@ -174,6 +174,7 @@ pub fn download(
             image_format: IMAGE_FORMAT,
             services: None,
             permissions: permissions_of(&apks),
+            updated_unix_ms: crate::backup::now_ms(),
         };
         Ok(Release {
             dir: dir.to_path_buf(),

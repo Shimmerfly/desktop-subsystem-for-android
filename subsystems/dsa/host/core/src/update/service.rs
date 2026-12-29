@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -94,6 +94,28 @@ impl CheckNow {
     /// Whether a check was asked for since the last call.
     pub fn take(&self) -> bool {
         self.0.swap(false, Ordering::SeqCst)
+    }
+}
+
+/// The turns of the update checks. What Android gets beside its image (microG) is looked for in the
+/// same turns, so it goes by the same time, the same interval and the same switch, and nothing else
+/// keeps a clock for it.
+#[derive(Default)]
+pub struct CheckTurns(AtomicU64, crate::queue::Bells);
+
+impl CheckTurns {
+    /// Another turn has come.
+    pub fn next(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        self.1.ring();
+    }
+    /// The newest turn; 0 until the first one comes.
+    pub fn now(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+    /// Rings `bell` at each turn.
+    pub fn ring_on_turn(&self, bell: &crate::queue::Bell) {
+        self.1.add(bell.clone());
     }
 }
 
@@ -2030,6 +2052,8 @@ pub struct Updates {
     pub trial_running: Arc<AtomicBool>,
     /// Set when a user chose another Android version, so the image is checked for at once.
     pub check_now: Arc<CheckNow>,
+    /// Moves on with each check.
+    pub turns: Arc<CheckTurns>,
 }
 
 /// What a host's configuration says about the update store.
@@ -2171,6 +2195,7 @@ pub fn open_updates(config: UpdatesConfig<'_>, build: &str) -> Result<Option<Upd
         boot_timeout: Duration::from_secs(config.boot_timeout_secs.unwrap_or(300)),
         trial_running: Arc::new(AtomicBool::new(false)),
         check_now: Arc::new(CheckNow::default()),
+        turns: Arc::new(CheckTurns::default()),
     }))
 }
 
@@ -2341,6 +2366,11 @@ impl UpdateChecker {
                     ));
                 }
             }
+        }
+        // A check the settings turned off, which only fetches an image Android cannot start without,
+        // is no turn for anything else.
+        if self.check.store.machine().image_updates {
+            updates.turns.next();
         }
         // A download takes minutes: the next check counts from its end.
         let after = now.max(Instant::now());
