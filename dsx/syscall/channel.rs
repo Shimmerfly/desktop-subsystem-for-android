@@ -1975,8 +1975,8 @@ mod tests {
             let asks = scope.spawn(|| channel.request(Request::Emptied { went: 2 }));
             assert_eq!(channel.next(), Some(Request::Emptied { went: 2 }));
             assert_eq!(channel.pieces_left(2), Some(vec![7, 0x1_0002]));
-            assert_eq!(channel.leave_pieces(&[0; STATE / 4 + 1]), ALL_WENT);
-            assert_eq!(channel.pieces_left(ALL_WENT), None);
+            assert_eq!(channel.leave_pieces(&[0; STATE / 4 + 1]), super::ALL_WENT);
+            assert_eq!(channel.pieces_left(super::ALL_WENT), None);
             channel.reply(Reply::Resume);
             assert_eq!(asks.join().unwrap(), Some(Reply::Resume));
         });
