@@ -24,7 +24,7 @@
  *
  * It also checks that limits on the time on a processor hold for a program that makes no calls, and
  * that whoever reads how long it ran finds what it ran until then. Threads that let go of the same memory
- * at once each find nothing there when their own call is over.
+ * at once each find nothing there when their own call is over. No thread reaches a page that was taken from it.
  *
  * On x86-64 the first two lines tell where a call's time goes. `cpuid` leaves the compartment and is
  * answered in the program's own host process, so it costs the way out and back alone. A system
@@ -3077,6 +3077,228 @@ static void lets_go_beside_others(void)
 	let_go_beside();
 }
 
+/*
+ * What each change of a program's memory takes, alone and while other threads of the program run: they have to
+ * forget what went.
+ */
+#define CHANGED 256UL
+#define MOVES_ONLY_PAGES 7	/* MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP */
+static word change_rounds;
+static half begun;
+
+static void runs_beside(void)
+{
+	__atomic_add_fetch(&begun, 1, __ATOMIC_SEQ_CST);
+	for (;;)
+		steps(1000);
+}
+
+static void says_it_began(void)
+{
+	__atomic_add_fetch(&begun, 1, __ATOMIC_SEQ_CST);
+	for (;;)
+		call(EXIT, 0, 0, 0, 0, 0, 0);
+}
+
+static void touch(char *pages, word count)
+{
+	word at;
+
+	for (at = 0; at < count; at++)
+		*(volatile char *)(pages + at * PAGE) = 1;
+}
+
+static void unmap(char *pages, word count)
+{
+	must(call(MUNMAP, (long)pages, (long)(count * PAGE), 0, 0, 0, 0), "munmap");
+}
+
+static void not_needed(char *pages, word count)
+{
+	must(call(MADVISE, (long)pages, (long)(count * PAGE), NOT_NEEDED, 0, 0, 0), "madvise");
+}
+
+static void time_changes(const char *const *what)
+{
+	word at, from, rounds = change_rounds;
+	char *pages, *second, *was;
+
+	for (at = 0; at < rounds; at++) {
+		pages = map(CHANGED, READ_WRITE);
+		touch(pages + at * 37 % CHANGED * PAGE, 1);
+		from = counter();
+		touch(pages + (at * 37 + 91) % CHANGED * PAGE, 1);
+		took[at] = counter() - from;
+		unmap(pages, CHANGED);
+	}
+	tell(what[0], rounds, 10000);
+	for (at = 0; at < rounds; at++) {
+		pages = map(1, READ_WRITE);
+		touch(pages, 1);
+		from = counter();
+		unmap(pages, 1);
+		took[at] = counter() - from;
+	}
+	tell(what[1], rounds, 10000);
+	pages = map(CHANGED, READ_WRITE);
+	touch(pages, CHANGED);
+	for (at = 0; at < rounds; at++) {
+		from = counter();
+		protect(pages, 1, READ_ONLY);
+		protect(pages, 1, READ_WRITE);
+		touch(pages, 1);
+		took[at] = counter() - from;
+	}
+	tell(what[2], rounds, 10000);
+	for (at = 0; at < rounds; at++) {
+		touch(pages, 1);
+		from = counter();
+		not_needed(pages, 1);
+		touch(pages, 1);
+		took[at] = counter() - from;
+	}
+	tell(what[3], rounds, 10000);
+	for (at = 0; at < rounds / 5; at++) {
+		touch(pages, CHANGED);
+		from = counter();
+		not_needed(pages, CHANGED);
+		took[at] = (counter() - from) / CHANGED;
+	}
+	tell(what[4], rounds / 5, 10000);
+	second = map(CHANGED, READ_WRITE);
+	for (at = 0; at < rounds / 5; at++) {
+		touch(pages, CHANGED);
+		from = counter();
+		must(call(MREMAP, (long)pages, CHANGED * PAGE, CHANGED * PAGE, MOVES_ONLY_PAGES, (long)second, 0),
+		     "mremap");
+		took[at] = (counter() - from) / CHANGED;
+		was = pages;
+		pages = second;
+		second = was;
+	}
+	tell(what[5], rounds / 5, 10000);
+	unmap(pages, CHANGED);
+	unmap(second, CHANGED);
+}
+
+static void changes_memory(void)
+{
+	static const char *const alone_is[] = {
+		"the first touch of one page alone",
+		"munmap of a page that was touched",
+		"mprotect to read, back, and a write",
+		"DONTNEED of a page, and its touch",
+		"DONTNEED of 1 MiB, for each page",
+		"mremap DONTUNMAP of 1 MiB, for each page",
+	};
+	static const char *const beside_is[] = {
+		"beside 3 that run: first touch of one page",
+		"beside 3 that run: munmap of a page",
+		"beside 3 that run: mprotect, back, a write",
+		"beside 3 that run: DONTNEED of a page, a touch",
+		"beside 3 that run: DONTNEED, for each page",
+		"beside 3 that run: mremap, for each page",
+	};
+	word at, from;
+
+	time_changes(alone_is);
+	/* On the same stack each time: the one before is done with it once it only ends. */
+	others_do = says_it_began;
+	for (at = 0; at < change_rounds; at++) {
+		half before = __atomic_load_n(&begun, __ATOMIC_SEQ_CST);
+
+		from = counter();
+		must(start_thread((word)(stack + (at % THREADS + 1) * sizeof(stack) / THREADS)), "a thread");
+		while (__atomic_load_n(&begun, __ATOMIC_SEQ_CST) == before)
+			;
+		took[at] = counter() - from;
+		steps(100000);
+	}
+	tell("a thread made, until it runs", change_rounds, 20000);
+	begun = 0;
+	others_do = runs_beside;
+	for (at = 1; at < THREADS; at++)
+		must(start_thread((word)(stack + at * sizeof(stack) / THREADS)), "a thread");
+	while (__atomic_load_n(&begun, __ATOMIC_SEQ_CST) != THREADS - 1)
+		steps(1000);
+	time_changes(beside_is);
+	leave(ANSWER);
+}
+
+/*
+ * x_fr33_a_page_that_was_taken_is_reached_by_no_thread
+ *
+ * Other threads write to pages all the time while this one lets go of them, by either call, and has others at
+ * once, some of which are the same memory. Nothing that the others write is ever in those, and what comes back
+ * where the pages were has nothing of what was there before.
+ */
+#define TAKEN 32UL
+#define THEIRS 0x7e7e7e7e7e7e7e7eUL
+static char *written;
+static half stands, stood;
+
+static void writes_all_the_time(void)
+{
+	word at;
+
+	for (;;) {
+		for (at = 0; at < TAKEN; at++)
+			*(volatile word *)(written + at * PAGE) = THEIRS;
+		if (__atomic_load_n(&stands, __ATOMIC_SEQ_CST)) {
+			__atomic_add_fetch(&stood, 1, __ATOMIC_SEQ_CST);
+			while (__atomic_load_n(&stands, __ATOMIC_SEQ_CST))
+				steps(100);
+			__atomic_sub_fetch(&stood, 1, __ATOMIC_SEQ_CST);
+		}
+	}
+}
+
+static void takes_what_others_write(void)
+{
+	word round, at, look;
+	char *other_pages;
+
+	written = map(TAKEN, READ_WRITE);
+	others_do = writes_all_the_time;
+	for (at = 1; at < THREADS; at++)
+		must(start_thread((word)(stack + at * sizeof(stack) / THREADS)), "a thread");
+	for (round = 1; round <= change_rounds; round++) {
+		char *gone = map(TAKEN, READ_WRITE);
+
+		touch(gone, TAKEN);
+		/* Its pages may be those that the others wrote to, and theirs the ones that go here. */
+		not_needed(written, TAKEN);
+		unmap(gone, TAKEN);
+		other_pages = map(TAKEN, READ_WRITE);
+		for (at = 0; at < TAKEN; at++) {
+			if (*(volatile word *)(other_pages + at * PAGE))
+				must(-1, "a new page has what another thread wrote to one that was taken");
+			*(volatile word *)(other_pages + at * PAGE) = round;
+		}
+		for (look = 0; look < 4; look++) {
+			steps(500);
+			for (at = 0; at < TAKEN; at++)
+				if (*(volatile word *)(other_pages + at * PAGE) != round)
+					must(-1, "a thread wrote to a page that was taken from it");
+		}
+		unmap(other_pages, TAKEN);
+		if (round % 8)
+			continue;
+		/* With the others at rest nobody writes what is read here. */
+		__atomic_store_n(&stands, 1, __ATOMIC_SEQ_CST);
+		while (__atomic_load_n(&stood, __ATOMIC_SEQ_CST) != THREADS - 1)
+			steps(100);
+		not_needed(written, TAKEN);
+		for (at = 0; at < TAKEN; at++)
+			if (*(volatile word *)(written + at * PAGE))
+				must(-1, "a page that was let go of has what it held");
+		__atomic_store_n(&stands, 0, __ATOMIC_SEQ_CST);
+		while (__atomic_load_n(&stood, __ATOMIC_SEQ_CST))
+			steps(100);
+	}
+	leave(ANSWER);
+}
+
 /* An app's process has some thousands of pages of its own in a thousand maps or more. */
 static void grow(void)
 {
@@ -3242,6 +3464,10 @@ void begin(word *start)
 	check_reads();
 	let_go_rounds = 3000 / part;
 	ends_with(child_that(lets_go_beside_others), ANSWER << 8, "threads that let go of the same memory");
+	change_rounds = 1000 / part;
+	ends_with(child_that(takes_what_others_write), ANSWER << 8, "pages taken from threads that write to them");
+	change_rounds = 300 / part;
+	ends_with(child_that(changes_memory), ANSWER << 8, "the changes of a program's memory");
 	read_rounds = 500 / part;
 	ends_with(child_that(time_reads_of_threads), ANSWER << 8, "the reads of a time");
 	time_processes(arguments[0], environment, part == 1 ? 20 : 4, "a process made, until its maker goes on",
