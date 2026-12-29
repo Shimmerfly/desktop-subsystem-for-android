@@ -973,6 +973,32 @@ def preload_count(text):
     """How many classes a preloaded-classes list names: its lines but comments and blank ones."""
     return sum(1 for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
 
+# The control groups Android makes. It has a memory group for each app user and one more for each
+# process, below the two for all apps and for the system. A phone's maker sets limits on them (Android
+# 17's MemoryLimiter, which does nothing without the maker's /vendor/etc/memory-limiter-config.xml);
+# here nothing limits an app's memory, and nothing reads theirs. Each costs the kernel a record and
+# counters for each processor, about 40 KiB with 22 of them, and each page is counted at each
+# level. MaxActivationDepth says how far down the kernel makes them: 1 keeps the groups right below the
+# root, and a process is counted in the one above it. The groups themselves stay, for the freezer and to end a
+# process with its children.
+CGROUPS_FILES = ["SYSTEM/etc/cgroups.json", "VENDOR/etc/cgroups.json"]
+MEMORY_CGROUP_DEPTH = 1
+
+
+def memory_cgroups(text):
+    """The entries a cgroups.json has for the memory controller of cgroup v2."""
+    return [entry for entry in json.loads(text).get("Cgroups2", {}).get("Controllers", [])
+            if entry.get("Controller") == "memory"]
+
+
+def edit_cgroups(text):
+    """A cgroups.json with no memory group for each user and process."""
+    description = json.loads(text)
+    for entry in description.get("Cgroups2", {}).get("Controllers", []):
+        if entry.get("Controller") == "memory":
+            entry["MaxActivationDepth"] = MEMORY_CGROUP_DEPTH
+    return json.dumps(description, indent=2) + "\n"
+
 # Isolated compilation recompiles the system server's and the boot image's code inside a
 # protected VM of Android's own virtualization framework, which needs KVM in the guest. The
 # guest has none, so the service system_server starts for it, and the daily job it
@@ -9032,6 +9058,11 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = edit_preloaded_classes(stock).encode()
                     print(f"{name}: the zygote preloads {preload_count(data.decode())} of the build's "
                           f"{preload_count(stock)} classes", flush=True)
+                elif name in CGROUPS_FILES:
+                    if name == CGROUPS_FILES[0] and not memory_cgroups(data.decode()):
+                        raise ValueError(f"{name} does not describe the memory controller; find where this build "
+                                         "says how deep its groups go, and keep them to the top there")
+                    data = edit_cgroups(data.decode()).encode()
                 elif name == VENDOR_UEVENTD:
                     data = add_host_program_ueventd_rules(data.decode()).encode()
                 elif name.endswith(SETTINGS_APK):

@@ -633,6 +633,13 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     if "META/file_contexts.bin" in names and b"/vendor/bin/hw/dsa-hwcomposer" not in z.read("META/file_contexts.bin"):
         problems.append("META/file_contexts.bin does not label dsa-hwcomposer, so init refuses to start it")
 
+    # A memory control group for each process costs the kernel memory for each, and nobody uses it.
+    for name in make_image.CGROUPS_FILES:
+        if name in names:
+            for entry in make_image.memory_cgroups(z.read(name).decode()):
+                if entry.get("MaxActivationDepth") != make_image.MEMORY_CGROUP_DEPTH:
+                    problems.append(f"{name} has the kernel make a memory control group for each process")
+
     # DSA's power, health and thermal HALs, one program: without it the host never hears the guest's
     # power hints, and the guest has no battery.
     for name, instances in [("dsa-power", ["IPower/default", "IHealth/default", "IThermal/default"])]:

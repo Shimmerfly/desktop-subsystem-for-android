@@ -4377,6 +4377,31 @@ class GuestMemoryTests(unittest.TestCase):
                        * size[make_image.MEMORY_PROPS[f"dalvik.vm.heap{name}free"][-1]] for name in ("min", "max"))
         self.assertLess(least, most)
 
+    # /system/etc/cgroups.json of Android 16 and 17 (system/core/libprocessgroup/profiles), without the
+    # controllers of cgroup v1.
+    CGROUPS = {"Cgroups": [{"Controller": "cpu", "Path": "/dev/cpuctl", "Mode": "0755"}],
+               "Cgroups2": {"Path": "/sys/fs/cgroup", "Mode": "0775", "UID": "system", "GID": "system",
+                            "Controllers": [{"Controller": "freezer", "Path": "."},
+                                            {"Controller": "memory", "Path": ".", "NeedsActivation": True,
+                                             "MaxActivationDepth": 3, "Optional": True}]}}
+
+    def test_nfr1_no_process_has_a_memory_group_of_its_own(self):
+        system, vendor = make_image.CGROUPS_FILES
+        with tempfile.TemporaryDirectory() as tmp, self._modify(
+                Path(tmp), extra={system: json.dumps(self.CGROUPS)}) as archive:
+            image = json.loads(archive.read(system).decode())
+            self.assertNotIn(vendor, archive.namelist())
+        expected = json.loads(json.dumps(self.CGROUPS))
+        expected["Cgroups2"]["Controllers"][1]["MaxActivationDepth"] = 1
+        # Everything else stays, the freezer and the groups themselves with it.
+        self.assertEqual(image, expected)
+
+    def test_nfr1_a_build_that_describes_the_memory_groups_elsewhere_is_refused(self):
+        moved = json.loads(json.dumps(self.CGROUPS))
+        del moved["Cgroups2"]["Controllers"][1]
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "memory controller"):
+            self._modify(Path(tmp), extra={make_image.CGROUPS_FILES[0]: json.dumps(moved)})
+
     def test_nfr1_zygote_does_not_preload_what_a_desktop_never_uses(self):
         listed = [
             "# Preloaded-classes filter file for phones.",
