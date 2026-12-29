@@ -33,6 +33,7 @@ const HEADER: u64 = 10;
 /// The last of those words.
 const NEEDED: u64 = 4;
 const DROPPED: u64 = 5;
+#[cfg(windows)]
 const VISITS: u64 = 6;
 const RECORD: u64 = 4;
 const WORD: u64 = 8;
