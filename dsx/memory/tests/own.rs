@@ -460,6 +460,62 @@ fn nfr4_a_page_that_the_kernels_code_attached_is_the_processs_as_any_other() {
     space.apply(&code, [whole(AT + 4 * PAGE, 1)]).unwrap();
 }
 
+/// The kernel's code takes a page away and gives it back in one go. No thread knows the way to it any more by the
+/// time its memory goes.
+#[test]
+fn x_fr33_a_page_that_goes_at_once_keeps_its_memory_until_it_is_forgotten() {
+    /// Whether something was taken away since the threads forgot last.
+    struct Known<'a>(&'a Pages, Cell<bool>, Cell<u32>);
+    impl Attach for Known<'_> {
+        type Error = Error;
+        unsafe fn attach(&self, to: u64, of: Memory, at: u64, len: u64, how: Access) -> Result<()> {
+            // SAFETY: the caller's contract.
+            unsafe { self.0.attach(to, of, at, len, how) }
+        }
+        fn detach(&self, guest: u64, len: u64) -> Result<()> {
+            self.1.set(true);
+            self.0.detach(guest, len)
+        }
+        fn settle(&self) -> Result<()> {
+            self.1.set(false);
+            self.0.settle()
+        }
+        fn release(&self, memory: Memory) -> Result<()> {
+            self.0.release(memory)
+        }
+        fn host<T>(&self, step: Step, work: impl FnOnce() -> T) -> T {
+            if matches!(step, Step::Drop) {
+                assert!(!self.1.get(), "a thread may still know the way");
+                self.2.set(self.2.get() + 1);
+            }
+            work()
+        }
+    }
+    let (_pool, mut space, code) = space();
+    let code = Known(&code, Cell::default(), Cell::default());
+    space
+        .apply(&code, [own(AT, 2, 1, Access::READ_WRITE)])
+        .unwrap();
+    code.0.write(AT, 7);
+    let gone = [
+        Change::Unmap {
+            guest: AT,
+            pages: 2,
+        },
+        Change::Drop {
+            pages: 2,
+            at: PAGE,
+            own: PAGE,
+        },
+    ];
+    space.apply(&code, gone).unwrap();
+    assert_eq!(code.2.get(), 1, "both pages go together");
+    space
+        .apply(&code, [own(AT, 1, 1, Access::READ_WRITE)])
+        .unwrap();
+    assert_eq!(code.0.read(AT), 0, "the page comes back as zeros");
+}
+
 /// A compartment that counts how often the host is asked to have pages of the process's own be there.
 struct Asks<'a>(&'a Pages, Cell<u32>);
 

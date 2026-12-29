@@ -931,6 +931,33 @@ fn fr44_a_copy_of_a_processs_own_page_is_in_its_memory_too() {
     guest.guests.close(space, false);
 }
 
+/// The page that such a copy goes to may be new, with nothing in the kernel's memory: the process makes
+/// the copy, and the kernel holds nothing of it. One that no process can make stays new.
+#[test]
+fn nfr4_a_new_page_is_filled_with_a_processs_own_without_the_kernels_memory() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    let (copy, shared) = (PAGE_AT + PAGE, PAGE_AT + 2 * PAGE);
+    let owners = guest.guests.owners().unwrap();
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert!(owners.ready(copy));
+    owners.set(copy, Owner::New);
+    // What the kernel has itself is the kernel's to copy.
+    guest.pool.commit(shared, PAGE).unwrap();
+    assert!(!guest.guests.own_copy(copy, shared, thread));
+    assert_eq!(owners.of(copy), Owner::New);
+    assert!(guest.guests.own_copy(copy, PAGE_AT, thread));
+    assert!(matches!(owners.of(copy), Owner::Space { space: whose, .. } if whose == space));
+    guest
+        .guests
+        .map(space, DATA_AT, 1, copy, Access::READ_WRITE);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.own_word(copy), Some(2));
+    assert_eq!(guest.own_word(PAGE_AT), Some(1));
+    guest.guests.close(space, false);
+}
+
 /// What each part of a write to a page that a process shares takes: the test prints the times, and
 /// checks only that each copy is right.
 #[test]

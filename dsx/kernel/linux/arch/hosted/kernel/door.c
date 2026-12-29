@@ -179,7 +179,7 @@ static bool changes_outside(long number, const unsigned long *arguments)
 	case __NR_mremap:
 		return (arguments[3] & MREMAP_FIXED) || !nothing_in(start, length);
 	case __NR_madvise:
-		if (current->thread.door.files_to)
+		if (current->thread.door.takes_to)
 			return false;
 		switch ((int)arguments[2]) {
 		case MADV_NORMAL:
@@ -201,22 +201,35 @@ static bool changes_outside(long number, const unsigned long *arguments)
 		return true;
 	}
 	/* munmap */
-	return !current->thread.door.files_to && !nothing_in(start, length);
+	return !current->thread.door.takes_to && !nothing_in(start, length);
 }
 
 /*
- * A call that takes away what a program has of files alone, no page of which is its own, frees nothing that
- * the host has to take back. So all that is left for the host's process of the program is to have those
- * pages no more, which the thread does itself at the call's end. What a call takes otherwise goes on in the
- * kernel's process, as does this one where a page of the program's comes to it meanwhile.
+ * Whether pages that the program has for itself can go without the kernel's process: the host process has each
+ * at the place of its number, and gives its memory back itself (mm/own.c). Where the pages move among places the
+ * kernel's process alone frees one, and it takes back what a driver holds.
  */
-static void takes_files(long number, const unsigned long *arguments)
+static bool own_go(const struct mm_struct *mm)
+{
+	const struct hosted_queue *queue = (const struct hosted_queue *)mm->context.queue;
+
+	return hosted_host->page_owners && queue && READ_ONCE(queue->open) == 1 &&
+	       !READ_ONCE(mm->context.device_holds);
+}
+
+/*
+ * A call that takes away what a program has of files, and what it has for itself, needs nobody but the host's
+ * process of the program: that is to have those pages no more, and to give back the memory of the program's own,
+ * which the thread does itself at the call's end. What a call takes otherwise goes on in the kernel's process, as
+ * does this one where it comes to a page that the host has more to do with.
+ */
+static void takes_pages(long number, const unsigned long *arguments)
 {
 	unsigned long start = arguments[0], end, length = arguments[1];
 	struct hosted_door *door = &current->thread.door;
 	struct mm_struct *mm = current->mm;
 	struct vm_area_struct *vma;
-	bool files = false;
+	bool own = own_go(mm), takes = false;
 
 	if (number != __NR_munmap &&
 	    (number != __NR_madvise || (int)arguments[2] != MADV_DONTNEED))
@@ -226,16 +239,17 @@ static void takes_files(long number, const unsigned long *arguments)
 		return;
 	VMA_ITERATOR(vmi, mm, start);
 	for_each_vma_range(vmi, vma, end) {
-		files = vma->vm_file && !vma->anon_vma &&
-			!(vma->vm_flags & (VM_PFNMAP | VM_MIXEDMAP | VM_IO | VM_HUGETLB));
-		if (!files)
+		takes = (vma->vm_file && !vma->anon_vma) || (own && !(vma->vm_flags & VM_SHARED));
+		if (vma->vm_flags & (VM_PFNMAP | VM_MIXEDMAP | VM_IO | VM_HUGETLB))
+			takes = false;
+		if (!takes)
 			break;
 	}
 	mmap_read_unlock(mm);
-	if (!files)
+	if (!takes)
 		return;
-	door->files_from = start;
-	door->files_to = end;
+	door->takes_from = start;
+	door->takes_to = end;
 	door->changes_only = true;
 }
 
@@ -379,8 +393,8 @@ static void begins(bool changes_only)
 	door->changes_only = changes_only;
 	door->lost = 0;
 	door->gained = 0;
-	door->files_from = 0;
-	door->files_to = 0;
+	door->takes_from = 0;
+	door->takes_to = 0;
 }
 
 /* One call. */
@@ -397,7 +411,7 @@ asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
 	syscall_get_arguments(current, regs, arguments);
 	begins(number == __NR_mprotect || number == __NR_pkey_mprotect);
 	local_irq_enable();
-	takes_files(number, arguments);
+	takes_pages(number, arguments);
 	if (begins_outside(number, arguments) || (read_thread_flags() & WATCHED))
 		hosted_go_outside();
 	hosted_guest_syscall(regs);

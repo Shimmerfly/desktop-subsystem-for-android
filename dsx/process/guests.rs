@@ -3800,7 +3800,14 @@ impl<H: Host> Guests<H> {
         if to % PAGE != 0 || from % PAGE != 0 || to >= memory.len() || from >= memory.len() {
             return false;
         }
-        if owners.of(to) != Owner::Kernel || !owners.ready(to) {
+        // A new page has nothing in the kernel's memory, and the kernel has no memory put there for the
+        // copy: it is the process that makes it, or nobody.
+        let new = owners.of(to) == Owner::New;
+        let theirs = matches!(owners.of(from), Owner::Space { space: whose, .. } if whose == space);
+        if new && !(theirs && (H::OWN_COPIES || H::OWN_UNPLACED)) {
+            return false;
+        }
+        if !new && owners.of(to) != Owner::Kernel || !owners.ready(to) {
             return false;
         }
         let Some(its) = self.space(space) else {
@@ -3809,7 +3816,9 @@ impl<H: Host> Guests<H> {
         {
             let mut its = locked(&its);
             if its.guest.is_none() {
-                its.copied.insert(to);
+                if !new {
+                    its.copied.insert(to);
+                }
                 return false;
             }
         }
@@ -4054,6 +4063,11 @@ impl<H: Host> Guests<H> {
     /// process and that it did not have brought.
     fn shut(&self, at: u64, pages: u64, shut: bool) {
         if !cfg!(debug_assertions) {
+            return;
+        }
+        // The kernel's code in a process takes a page back without a word to the host, where each page of a
+        // process's own has its place: nobody would open it again.
+        if shut && self.inside.load(Ordering::Relaxed) && self.places.get().is_none() {
             return;
         }
         if let Some(memory) = self.memory.get() {
@@ -4529,6 +4543,10 @@ impl<H: Host> Space<H> {
     /// this is soon the case again.
     fn own_reachable(&self) -> bool {
         if (self.late.iter()).any(|change| matches!(change, Change::Drop { .. })) {
+            return false;
+        }
+        // The kernel's code gives pages back without this side.
+        if (self.queue.iter()).any(|queue| !queue.drops_applied()) {
             return false;
         }
         match (self.last_drop, &self.queue) {
@@ -10083,6 +10101,18 @@ mod tests {
             own: VIEW,
         });
         assert!(!space.own_reachable());
+
+        // The kernel's code in the process's compartment gave one back by itself.
+        space.late.clear();
+        assert!(space.own_reachable());
+        let words = space.memory.address(space.queue_at).cast::<AtomicU64>();
+        // SAFETY: the queue's page is there as long as the space, and is only reached through atomics.
+        let word = |at: usize| unsafe { &*words.add(at) };
+        let before = word(0).fetch_add(1, Ordering::AcqRel) + 1;
+        word(5).store(before, Ordering::Release);
+        assert!(!space.own_reachable(), "that drop is not applied");
+        word(1).store(before, Ordering::Release);
+        assert!(space.own_reachable());
 
         // With no queue, the process has applied nothing.
         let mut gone = self::space(false);

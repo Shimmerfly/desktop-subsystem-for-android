@@ -309,7 +309,7 @@ bool hosted_signals_inside(void)
 	 * A call that changed the program's memory ends first: the frame is written to that memory, and the
 	 * program's process may still have it as it was. So with what another thread changed.
 	 */
-	if (!hosted_is_inside() || current->ptrace || door->owes || door->changes_only || door->files_to ||
+	if (!hosted_is_inside() || current->ptrace || door->owes || door->changes_only || door->takes_to ||
 	    hosted_queue_waits(current->mm) || !all_handled())
 		return false;
 	guest_signals(&current->thread.regs);
