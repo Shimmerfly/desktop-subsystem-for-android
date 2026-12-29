@@ -30,10 +30,11 @@
 //!   take what work that is over has left there for this one's.
 //! - The kernel's code leaves the compartment from the middle of its work by one function
 //!   ([`Doorway::out`]), which writes every register into the kernel's memory before the word says
-//!   [`OUTSIDE`]: whoever has that memory can go on from there.
+//!   [`OUTSIDE`]: whoever has that memory can go on from there. Where it leaves by a touch or a stop
+//!   instead, the host writes them.
 //! - A thread that the host sees on its way goes on by itself where it can: behind the `hlt` of the way back
-//!   it goes to its own code as its slot says, and behind that of a fault of the kernel's code, whose work
-//!   somebody else finished meanwhile, it takes the way back with what is on the kernel stack by then
+//!   it goes to its own code as its slot says, and behind that of a fault of the kernel's code or of
+//!   [`Doorway::out`], where somebody else finished the work meanwhile, it takes the way back with what is on the kernel stack by then
 //!   ([`Slot::back`]). To give a processor registers is a call of the hypervisor's. Either way takes the
 //!   process's page tables out of the slot before the thread's own code runs, so the host has the processor
 //!   forget where they led by what it writes there.
@@ -45,9 +46,10 @@ use crate::x86_64::{ENTRY_PAGE, PAGE, RING0_BASE};
 use std::sync::OnceLock;
 
 /// The words [`Doorway::out`] writes, in this order: the registers in the order of
-/// [`crate::x86_64::FRAME`] up to the flags, the address of the last page fault (CR2), and the
-/// error code of an exception, which is 0 there.
-pub const OUTSIDE_WORDS: usize = 20;
+/// [`crate::x86_64::FRAME`] up to the flags, two that are the address and the error code of a page fault
+/// where the host writes them and 0 here, and the bases of FS and GS that the thread's own code has.
+pub const OUTSIDE_WORDS: usize = 22;
+const _: () = assert!(OUTSIDE_WORDS == crate::channel::LEFT_WORDS);
 
 /// The length of the kernel's `struct pt_regs`.
 pub const REGISTERS_LEN: u64 = 21 * 8;
@@ -82,6 +84,10 @@ pub(crate) const NOTE: u64 = note(said(KERNELS_DOOR, "HOSTED_DOOR_STACK"));
 pub(crate) struct Slot {
     /// The processor's error code of a page fault. It and the five words behind it are what the
     /// processor writes for one, down from [`FRAME_END`].
+    ///
+    /// The kernel's code has its own use for it right before a `hlt` that asks the host for something, with no
+    /// touch of memory between the two: the number it rings with ([`crate::Exit::Rings`]). For
+    /// [`Doorway::out`] it is the base of FS that the thread's own code has, and `address` that of GS.
     pub code: u64,
     /// What `iretq` takes: where the thread goes on, with which flags and which stack, and ring 3's
     /// selectors. The stack pointer is here on every way in and out.
@@ -104,7 +110,7 @@ pub(crate) struct Slot {
     pub asked: u64,
     /// Always 0: the selector that `verw` is given.
     pub none: u16,
-    /// Not 0 when a thread behind [`Doorway::failed`] does not go on in the kernel's code, but takes the way
+    /// Not 0 when a thread behind [`Doorway::failed`] or [`Doorway::gone`] does not go on in the kernel's code, but takes the way
     /// back with the registers on its kernel stack.
     pub back: u16,
     /// Not 0 when the kernel's code in the compartment is to hear of the thread's writes to pages that
@@ -142,10 +148,14 @@ pub(crate) const SLOTS_BASE: u64 = RING0_BASE + (1 << 30);
 pub(crate) const SLOT_COUNT: usize = ((crate::inside::TOP - SLOTS) / SLOT) as usize;
 
 const _: () = assert!(crate::stop::PLACES <= SLOT_COUNT);
-// The kernel's code writes it there.
+// The kernel's code writes them there.
 const _: () = assert!(
     std::mem::offset_of!(Slot, asked) as u64 == said(KERNELS_DOOR, "HOSTED_SLOT_ASKED"),
     "the kernel writes elsewhere that a thread is to leave"
+);
+const _: () = assert!(
+    std::mem::offset_of!(Slot, code) as u64 == said(KERNELS_DOOR, "HOSTED_SLOT_RINGS"),
+    "the kernel writes elsewhere which processor it wakes"
 );
 /// Where in a slot is what `iretq` takes ([`Slot::here`]).
 pub(crate) const HERE: u64 = std::mem::offset_of!(Slot, ip) as u64;
@@ -162,6 +172,11 @@ pub(crate) const USER_SS: u64 = crate::x86_64::SELECTOR_USER_DATA as u64;
 /// Where the instructions are in the page of the system call target.
 const AT: u64 = 0x200;
 const BASE: u64 = RING0_BASE + ENTRY_PAGE + AT;
+// The first of them is what the kernel's code goes to by its address.
+const _: () = assert!(
+    BASE == said(KERNELS_DOOR, "HOSTED_DOOR_OUT"),
+    "the kernel leaves its compartment elsewhere"
+);
 
 core::arch::global_asm!(
     ".section .rdata,\"dr\"",
@@ -189,6 +204,58 @@ core::arch::global_asm!(
     ".globl dsx_door_tables_5",
     ".globl dsx_door_forget",
     ".globl dsx_door_forgot",
+    ".balign 16",
+    // The kernel's code comes here by its address, with where to write in rdi, where it goes on in rsi and its
+    // stack as it is to be then. Nothing changes but rax, rcx and rdx, which no function keeps for whoever
+    // calls it: so what the registers have goes on at rsi from each of these instructions.
+    "dsx_door_out:",
+    "mov [rdi], rax",
+    "mov [rdi + 1 * 8], rcx",
+    "mov [rdi + 2 * 8], rdx",
+    "mov [rdi + 3 * 8], rbx",
+    "mov [rdi + 4 * 8], rsp",
+    "mov [rdi + 5 * 8], rbp",
+    "mov [rdi + 6 * 8], rsi",
+    "mov [rdi + 7 * 8], rdi",
+    "mov [rdi + 8 * 8], r8",
+    "mov [rdi + 9 * 8], r9",
+    "mov [rdi + 10 * 8], r10",
+    "mov [rdi + 11 * 8], r11",
+    "mov [rdi + 12 * 8], r12",
+    "mov [rdi + 13 * 8], r13",
+    "mov [rdi + 14 * 8], r14",
+    "mov [rdi + 15 * 8], r15",
+    "mov [rdi + 16 * 8], rsi",
+    // No function hands flags over, and it leaves for no fault.
+    "mov qword ptr [rdi + 17 * 8], {flags_fixed}",
+    "mov qword ptr [rdi + 18 * 8], 0",
+    "mov qword ptr [rdi + 19 * 8], 0",
+    "mov ecx, {fs_base}",
+    "rdmsr",
+    "shl rdx, 32",
+    "or rax, rdx",
+    "mov [rdi + 20 * 8], rax",
+    "mov ecx, {own_gs_base}",
+    "rdmsr",
+    "shl rdx, 32",
+    "or rdx, rax",
+    "mov [rdi + 21 * 8], rdx",
+    "mov rcx, [rdi + 20 * 8]",
+    "mov rax, gs:[{state}]",
+    "mov dword ptr [rax], {outside}",
+    // For the host, which then asks the hypervisor for nothing.
+    "mov gs:[{code}], rcx",
+    "mov gs:[{address}], rdx",
+    "hlt",
+    "dsx_door_gone:",
+    "cmp word ptr gs:[{back}], 0",
+    "jne 16f",
+    "ud2",
+    "16:",
+    "mov word ptr gs:[{back}], 0",
+    "mov rsp, gs:[{stack}]",
+    "sub rsp, {registers}",
+    "jmp dsx_door_leave",
     ".balign 16",
     "dsx_door_begin:",
     // The processor changed neither the stack nor GS, and no page of the kernel's is there yet.
@@ -352,36 +419,6 @@ core::arch::global_asm!(
     "swapgs",
     "dsx_door_parted:",
     "jmp 14b",
-    ".balign 16",
-    "dsx_door_out:",
-    "mov [rdi], rax",
-    "mov [rdi + 1 * 8], rcx",
-    "mov [rdi + 2 * 8], rdx",
-    "mov [rdi + 3 * 8], rbx",
-    "mov [rdi + 5 * 8], rbp",
-    "mov [rdi + 6 * 8], rsi",
-    "mov [rdi + 7 * 8], rdi",
-    "mov [rdi + 8 * 8], r8",
-    "mov [rdi + 9 * 8], r9",
-    "mov [rdi + 10 * 8], r10",
-    "mov [rdi + 11 * 8], r11",
-    "mov [rdi + 12 * 8], r12",
-    "mov [rdi + 13 * 8], r13",
-    "mov [rdi + 14 * 8], r14",
-    "mov [rdi + 15 * 8], r15",
-    // Whoever goes on does so behind the call that got here.
-    "pushfq",
-    "pop qword ptr [rdi + 17 * 8]",
-    "pop qword ptr [rdi + 16 * 8]",
-    "mov [rdi + 4 * 8], rsp",
-    "mov rax, cr2",
-    "mov [rdi + 18 * 8], rax",
-    "mov qword ptr [rdi + 19 * 8], 0",
-    "mov rax, gs:[{state}]",
-    "mov dword ptr [rax], {outside}",
-    "hlt",
-    "dsx_door_gone:",
-    "ud2",
     // The host has a processor run this alone, with no thread on its way: rax is CR4 with its global bit
     // the other way round and rcx CR4 as it was. Any change of that bit has the processor forget all it
     // looked up, whatever address space it was of.
@@ -517,6 +554,8 @@ core::arch::global_asm!(
     none = const std::mem::offset_of!(Slot, none),
     back = const std::mem::offset_of!(Slot, back),
     registers = const REGISTERS_LEN,
+    fs_base = const 0xC000_0100u32,
+    own_gs_base = const 0xC000_0102u32,
     address = const std::mem::offset_of!(Slot, address),
     code = const std::mem::offset_of!(Slot, code),
     here = const std::mem::offset_of!(Slot, here),
@@ -579,10 +618,10 @@ pub struct Doorway {
     /// Behind it, where the thread goes on by itself, and where GS leads to its slot again.
     pub(crate) left: u64,
     pub(crate) parted: u64,
-    /// A function of the kernel's code in a compartment: it leaves the compartment, with every
-    /// register written where its argument says, [`OUTSIDE_WORDS`] words of the kernel's memory.
+    /// Where the kernel's code in a compartment goes to leave it, with every register written where rdi
+    /// says, [`OUTSIDE_WORDS`] words of the kernel's memory. Whoever has that goes on at the address in rsi.
     pub out: u64,
-    /// Behind its `hlt`.
+    /// Behind its `hlt`, where the thread takes the way back once [`Slot::back`] says so.
     pub(crate) gone: u64,
     /// Where a thread begins in ring 0 that the host stopped in its own code, with its slot saying
     /// where it was.
@@ -615,10 +654,10 @@ impl Doorway {
         static FOUND: OnceLock<Doorway> = OnceLock::new();
         FOUND.get_or_init(|| {
             // Only the addresses of the names are taken.
-            let begin = &raw const dsx_door_begin as u64;
-            let at = |name: *const u8| BASE + (name as u64 - begin);
+            let first = &raw const dsx_door_out as u64;
+            let at = |name: *const u8| BASE + (name as u64 - first);
             Doorway {
-                begin: BASE,
+                begin: at(&raw const dsx_door_begin),
                 leave: at(&raw const dsx_door_leave),
                 last: at(&raw const dsx_door_last),
                 last_whole: at(&raw const dsx_door_last_whole),
@@ -653,6 +692,12 @@ impl Doorway {
     pub(crate) fn takes_tables_again(&self, at: u64) -> Option<u64> {
         let from = at.wrapping_sub(TAKES_TABLES);
         self.tables.contains(&from).then_some(from)
+    }
+
+    /// Whether `at` is in [`Doorway::out`]: all that the kernel's code goes on with is in the registers, with
+    /// the address in rsi.
+    pub(crate) fn is_going_out(&self, at: u64) -> bool {
+        (self.out..self.gone).contains(&at)
     }
 
     /// Whether `at` is on the way back, where it can begin again.
@@ -746,7 +791,7 @@ const _: () = assert!(SEGMENTS_AT + SEGMENTS_REGISTER.1 as u64 <= GATES_AT);
 pub(crate) fn instructions() -> (usize, &'static [u8]) {
     // SAFETY: the bytes between the two names are this program's, and never written.
     let bytes = unsafe {
-        let begin = &raw const dsx_door_begin;
+        let begin = &raw const dsx_door_out;
         let len = &raw const dsx_door_end as usize - begin as usize;
         std::slice::from_raw_parts(begin, len)
     };
@@ -782,14 +827,14 @@ mod tests {
         assert!(at >= 4 && !bytes.is_empty());
         let way = Doorway::get();
         let order = [
+            way.out,
+            way.gone,
             way.begin,
             way.leave,
             way.last,
             way.last_whole,
             way.parting,
             way.left,
-            way.out,
-            way.gone,
             way.forget,
             way.forgot,
             way.interrupt,
@@ -801,7 +846,7 @@ mod tests {
             way.end,
         ];
         assert!(order.is_sorted(), "{order:x?}");
-        let byte = |at: u64| bytes[(at - way.begin) as usize];
+        let byte = |at: u64| bytes[(at - BASE) as usize];
         // swapgs, sysretq, iretq, and the two hlt.
         for begins in [way.begin, way.interrupt] {
             assert_eq!([0, 1, 2].map(|n| byte(begins + n)), [0x0F, 0x01, 0xF8]);

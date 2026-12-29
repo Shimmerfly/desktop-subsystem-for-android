@@ -632,6 +632,16 @@ impl Process for FakeProcess {
         Ok(Arc::new(Channel::create(Channel::SPIN)?))
     }
 
+    fn waits_on(&self, _thread: &Arc<Channel>) -> bool {
+        false
+    }
+
+    fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
+        None
+    }
+
+    fn none_waits(&self) {}
+
     fn halt(&self) {
         self.manner.halted.store(true, Ordering::SeqCst);
     }

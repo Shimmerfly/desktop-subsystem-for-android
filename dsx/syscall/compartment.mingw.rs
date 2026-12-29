@@ -949,7 +949,10 @@ unsafe impl partition::Hypervisor for Partition {
                 WHvRunVpExitReasonCanceled => Ran::Canceled {
                     stopped: Left::Stopped { at, flags },
                 },
-                WHvRunVpExitReasonX64Halt => Ran::Left(Left::Halted { at }),
+                WHvRunVpExitReasonX64Halt => Ran::Left(Left::Halted {
+                    at,
+                    ring0: context.VpContext.Cs.Selector & 3 == 0,
+                }),
                 WHvRunVpExitReasonException => {
                     let exception = &context.Anonymous.VpException;
                     Ran::Left(Left::Exception {
@@ -1345,7 +1348,7 @@ pub(crate) const BASE_ATTRIBUTES: u16 = 0xC0F3;
 const STATE_SEGMENT: u16 = 0x008B;
 
 /// The most registers one call reads or writes.
-const MOST_AT_ONCE: usize = 40;
+const MOST_AT_ONCE: usize = 48;
 
 /// The values of one call. The hypervisor's library reads and writes them as 16-byte aligned
 /// data, which the type's own alignment (8) does not promise: without this an optimised build
@@ -3352,30 +3355,177 @@ mod tests {
 
     #[test]
     fn x_nfr7_all_of_the_kernels_work_is_in_its_memory_once_it_leaves_in_the_middle() {
-        // mov rbx, rdi; mov rdi, imm64; mov rax, imm64; call rax; ud2
+        // mov rbx, rdi; mov rdi, imm64; lea rsi, [rip + 12]; mov rax, imm64; jmp rax; ud2
         let kernel_base = 0x12_3456_0000u64;
         let mut leaves = vec![0x48, 0x89, 0xFB, 0x48, 0xBF];
         leaves.extend((kernel_base + DATA + LEFT).to_le_bytes());
-        leaves.extend([0x48, 0xB8]);
+        leaves.extend([0x48, 0x8D, 0x35, 12, 0, 0, 0, 0x48, 0xB8]);
         leaves.extend(crate::door::Doorway::get().out.to_le_bytes());
-        leaves.extend([0xFF, 0xD0]);
+        leaves.extend([0xFF, 0xE0]);
         let behind = kernel_base + leaves.len() as u64;
         leaves.extend([0x0F, 0x0B]);
-        with_door(&leaves, CALLS, |_, thread, kernel, data| {
+        with_door(&leaves, CALLS, |compartment, thread, kernel, data| {
             assert_eq!(kernel.base, kernel_base);
+            let mut before = thread.frame().unwrap();
+            (before[18], before[19]) = (0x7000, 0x7FFF_1234_8000);
+            thread.set_frame(&before).unwrap();
             assert_eq!(thread.run().unwrap(), Exit::Outside);
             let left = |index: usize| word(data, LEFT as usize + index * 8);
             let registers = kernel.base + DATA + STACK - crate::door::REGISTERS_LEN;
             assert_eq!(left(3), registers);
             // On the kernel's stack, below the way back.
             assert_eq!((left(16), left(4)), (behind, registers - 8));
-            assert_eq!(left(17) & 0x200, 0);
+            assert_eq!([17, 18, 19].map(left), [2, 0, 0]);
+            assert_eq!([left(20), left(21)], [before[18], before[19]]);
             assert_eq!(word(data, STATE as usize) as u32, crate::door::OUTSIDE);
-            // Whoever took it over says how the thread goes on.
+            // Whoever took it over says how the thread goes on, which it does by itself, also after a register
+            // of its was set meanwhile that says nothing of where it is.
+            thread.set_debug([0; 5]).unwrap();
+            let mut frame = before;
+            (frame[0], frame[3], frame[16], frame[17]) = (0x99, 0x33, before[16] + 2, 0x202);
+            let mut based = frame;
+            based[18] += 8;
+            assert!(!thread.goes_back(&based, |_, _| panic!("nothing is written")));
+            assert!(thread.goes_back(&frame, |at, words| puts(data, kernel, at, words)));
+            assert_eq!(thread.frame().unwrap(), frame);
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            let mut after = thread.frame().unwrap();
+            after[17] &= !crate::x86_64::RESUME_FLAG;
+            assert_eq!(after, frame);
+            assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+
+            // Or with other registers altogether, and a stop that came as it left is told first.
+            thread.set_frame(&before).unwrap();
+            assert_eq!(thread.run().unwrap(), Exit::Outside);
             let mut frame = [0; crate::x86_64::FRAME.len()];
             (frame[16], frame[17]) = (0x40_0002, 2);
             thread.set_frame(&frame).unwrap();
+            assert!(!thread.goes_back(&frame, |_, _| panic!("it is there already")));
+            compartment.stop(thread.place()).unwrap();
+            assert_eq!(thread.run().unwrap(), Exit::Stopped);
             assert_eq!(thread.run().unwrap(), RETURNED);
+        });
+    }
+
+    /// Whoever ends the thread's host thread in the middle of the way out finds the kernel's work where that code
+    /// was: nothing is lost with the words that were not all written.
+    #[test]
+    fn x_nfr5_a_thread_that_ends_on_its_way_out_is_at_the_kernels_work() {
+        let way = crate::door::Doorway::get();
+        let registers = super::super::left_registers();
+        let mut values: Vec<u64> = (0..registers.len() as u64).map(|n| 0x100 + n).collect();
+        for (at, expected) in [(way.out, true), (way.gone - 1, true), (way.begin, false)] {
+            values[crate::x86_64::FRAME_RIP] = at;
+            let words = super::super::words_of(&values, 0, 0);
+            assert_eq!(words.is_some(), expected, "{at:#x}");
+            if let Some(words) = words {
+                // Behind the way out, with the stack and the registers that a function keeps.
+                assert_eq!(
+                    [16, 4, 3, 5, 12].map(|n| words[n]),
+                    [0x106, 0x104, 0x103, 0x105, 0x10C]
+                );
+            }
+        }
+    }
+
+    /// A new thread is given all that it starts with at once, the last word on each register being what it
+    /// has: each time costs a call of the platform's.
+    #[test]
+    fn nfr4_a_new_thread_is_given_its_registers_once() {
+        // mov rax, [rdi + 80]; add rax, [rdi + 112]; mov [rdi + 80], rax; ret
+        const ADDS: &[u8] = &[
+            0x48, 0x8B, 0x47, 0x50, 0x48, 0x03, 0x47, 0x70, 0x48, 0x89, 0x47, 0x50, 0xC3,
+        ];
+        with_door(ADDS, CALLS, |compartment, first, kernel, _| {
+            let mut area = first.extended().unwrap();
+            // xmm0, and that the area has it, with MXCSR as it is at a processor's start.
+            area[160..176].fill(0xA5);
+            area[24..28].copy_from_slice(&0x1F80u32.to_le_bytes());
+            area[512] |= 2;
+            let door = Door {
+                stack: kernel.base + DATA + STACK - 0x100,
+                state: kernel.base + DATA + STATE + 0x100,
+                enter: kernel.base,
+            };
+            let mut thread = compartment.thread(0x40_0000, 0x60_0000).unwrap();
+            thread.open(door).unwrap();
+            // It has a processor from here on, and to make one takes calls of its own.
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            #[cfg(feature = "counts")]
+            host_calls::taken();
+            thread.begin(0x40_0000, 0x60_0000).unwrap();
+            thread.open(door).unwrap();
+            assert!(thread.set_extended(&area).unwrap());
+            assert!(!thread.set_debug([1 << 47, 0, 0, 0, 0]).unwrap());
+            let mut frame = [3; crate::x86_64::FRAME.len()];
+            (frame[0], frame[7], frame[4]) = (40, 2, 0x60_0000);
+            (frame[16], frame[17]) = (0x40_0000, crate::door::FLAGS_FIXED);
+            thread.set_frame(&frame).unwrap();
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            #[cfg(feature = "counts")]
+            {
+                let times = host_calls::taken().map(|[times, ..]| times);
+                assert_eq!(times[Kind::Read as usize], 0);
+                assert_eq!(times[Kind::Write as usize], 1);
+                assert_eq!(times[Kind::State as usize], 1);
+            }
+            let left = thread.frame().unwrap();
+            // The first argument was in rdi.
+            assert_eq!((left[0], left[15], left[4]), (42, 3, 0x60_0000));
+            assert_eq!(thread.extended().unwrap()[160..176], [0xA5; 16]);
+        });
+    }
+
+    /// One that nobody gave more than its start has that, whatever the thread before it in its place left.
+    #[test]
+    fn x_nfr5_a_new_thread_has_nothing_of_the_one_before_it() {
+        // pcmpeqd xmm3, xmm3; mov r14, 5; syscall
+        const FILLS: &[u8] = &[
+            0x66, 0x0F, 0x76, 0xDB, 0x49, 0xC7, 0xC6, 5, 0, 0, 0, 0x0F, 0x05,
+        ];
+        let Some(_turn) = hypervisor() else { return };
+        let mut text = Pages::new(PAGE as usize);
+        text.bytes_mut()[..FILLS.len()].copy_from_slice(FILLS);
+        let compartment = crate::Compartment::new(SyscallTrap::Target).unwrap();
+        let (memory, len) = (text.bytes_mut().as_mut_ptr(), text.len());
+        // SAFETY: the pages outlive the threads' last run.
+        unsafe { compartment.attach(0x40_0000, memory, len, Access::READ_EXECUTE) }.unwrap();
+        let mut thread = compartment.thread(0x40_0000, 0x60_0000).unwrap();
+        let xmm3 = |thread: &crate::Thread| thread.extended().unwrap()[208..224].to_vec();
+        for _ in 0..2 {
+            assert_eq!(thread.run().unwrap(), Exit::Syscall);
+            assert_eq!(xmm3(&thread), [0xFF; 16]);
+            assert_eq!(thread.get(&[Reg::R14]).unwrap(), [5]);
+            // The same thread for another program, and a later thread of the same process.
+            thread.begin(0x40_0000, 0x60_0000).unwrap();
+            assert_eq!(thread.get(&[Reg::R14, Reg::Rcx]).unwrap(), [0, 0]);
+            assert_eq!(xmm3(&thread), [0; 16]);
+            assert_eq!(thread.run().unwrap(), Exit::Syscall);
+            drop(thread);
+            thread = compartment.thread(0x40_0000, 0x60_0000).unwrap();
+            assert_eq!(xmm3(&thread), [0; 16]);
+            assert_eq!(thread.get(&[Reg::R14, Reg::Rcx]).unwrap(), [0, 0]);
+        }
+    }
+
+    /// The number is where the kernel's code put it, whatever its registers have, and nothing of the thread
+    /// changes: it goes on behind the `hlt`.
+    #[test]
+    fn nfr4_the_kernels_code_has_a_processor_woken_with_no_register_asked_for() {
+        // mov rcx, imm64; mov qword ptr gs:[0], 7; mov edi, 9; hlt; mov qword ptr [rcx], 5; ret
+        let mut rings = vec![0x48, 0xB9];
+        rings.extend((0x12_3456_0000u64 + DATA + LEFT).to_le_bytes());
+        rings.extend([0x65, 0x48, 0xC7, 0x04, 0x25, 0, 0, 0, 0, 7, 0, 0, 0]);
+        rings.extend([0xBF, 9, 0, 0, 0, 0xF4, 0x48, 0xC7, 0x01, 5, 0, 0, 0, 0xC3]);
+        with_door(&rings, CALLS, |_, thread, _, data| {
+            assert_eq!(thread.run().unwrap(), Exit::Rings { number: 7 });
+            assert_eq!(word(data, LEFT as usize), 0);
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            assert_eq!(word(data, LEFT as usize), 5);
+        });
+        // One of the program's own is no instruction that it may use.
+        with_door(&rings, &[0xF4], |_, thread, _, _| {
+            assert_eq!(thread.run().unwrap(), Exit::Fault { vector: 13 });
         });
     }
 

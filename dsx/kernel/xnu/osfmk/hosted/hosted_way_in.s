@@ -169,7 +169,8 @@ EXT(hosted_window_word_left):
 /*
  * bool hosted_ring(unsigned long cpu)
  *
- * The program's process wakes the processor, which sleeps, and the code goes on behind the halt. False
+ * The program's process wakes the processor, which sleeps, and the code goes on behind the halt. It reads the
+ * number in the first word of what the host keeps of the thread, which GS leads to in a compartment. False
  * where the code may not halt, and then nobody was woken.
  */
 	.globl	EXT(hosted_ring)
@@ -180,6 +181,7 @@ EXT(hosted_ring):
 	movl	%cs, %eax
 	testb	$3, %al
 	jnz	EXT(hosted_ring_not)
+	movq	%rdi, %gs:0
 	hlt
 EXT(hosted_ring_done):
 	movl	$1, %eax

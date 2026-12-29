@@ -12,7 +12,7 @@
 #
 # Each run is made, whatever became of the ones before, so that the number of those that failed says how
 # often it is. It goes into the summary of the workflow's run. What is in the environment is as for
-# first-run.sh.
+# first-run.sh, and RUN_SECONDS is how long one run of `many` may take, 300 where nothing is said.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 what=$1
@@ -56,8 +56,11 @@ whole() {
 }
 
 many() {
-  bash "$here/stands-still.sh" "$1"
-  grep -a "init: the same with a program run in it took" "$1"
+  # What the kernel finds wrong with its pages need not end it.
+  if grep -a -m 10 -E "BUG: Bad (page|rss)|(list_add|list_del) corruption" "$1"; then
+    return 1
+  fi
+  bash "$here/stands-still.sh" "$1" && grep -a "init: the same with a program run in it took" "$1"
 }
 
 began=$SECONDS
@@ -65,7 +68,7 @@ for ((number = 1; number <= runs; number++)); do
   if [ "$what" = whole ]; then
     run "$number" whole
   else
-    run "$number" many "$out/first-4000.cpio" 300
+    run "$number" many "$out/first-4000.cpio" "${RUN_SECONDS:-300}"
   fi
 done
 said="its whole run"

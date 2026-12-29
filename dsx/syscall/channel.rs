@@ -290,6 +290,10 @@ pub enum Reply {
     },
     /// The thread ends. The process and its other threads go on.
     End,
+    /// As [`Reply::End`], but the host's thread stays, and is the next one that the process begins: it says
+    /// [`Request::Start`] on the same channel. Nothing of the thread before it is left in its registers. One
+    /// that nobody needs for long closes the channel ([`Channel::withdraws`]) and goes.
+    Again,
     /// Make the call on the host after all, as the guest's code made it or with what the kernel
     /// changed in it, and return to the guest's code with what the host's kernel returns: the
     /// kernel checked it, and the host executes it. Only a host whose kernel is Linux sends it,
@@ -390,6 +394,7 @@ impl Reply {
             Self::LetGo(..) => "LetGo",
             Self::Word { .. } => "Word",
             Self::End => "End",
+            Self::Again => "Again",
             Self::Pass(..) => "Pass",
             Self::Host(..) => "Host",
             Self::Wait { .. } => "Wait",
@@ -498,6 +503,7 @@ const LET_GO: u32 = 28;
 const ENTER: u32 = 29;
 const GO_OUTSIDE: u32 = 30;
 const EMPTY: u32 = 31;
+const AGAIN: u32 = 32;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -845,7 +851,8 @@ impl Channel {
 
     /// Forgets all that the thread and the kernel said here for a program that ended, before the
     /// thread asks again: what a request or an answer held, and what was left beside them. What says
-    /// how the channel is used stays. For a thread that has just had [`Reply::Empty`].
+    /// how the channel is used stays. For a thread that has just had [`Reply::Empty`]
+    /// or [`Reply::Again`].
     pub fn forget(&self) {
         let slot = self.slot();
         slot.frame_there.store(0, Ordering::Relaxed);
@@ -1094,6 +1101,7 @@ impl Channel {
             EXIT => Reply::Exit(self.word(0) as i32),
             SPAWN => Reply::Spawn(std::array::from_fn(|index| self.word(index) as usize)),
             END => Reply::End,
+            AGAIN => Reply::Again,
             WANT_EXTENDED => Reply::WantExtended {
                 at: self.word(0),
                 len: self.word(1),
@@ -1189,6 +1197,20 @@ impl Channel {
         self.taken(false)
     }
 
+    /// Closes the channel, unless the kernel's side took the last request already: that is answered then.
+    /// For what [`Channel::request_or_after`] calls. Whether it is closed now by this.
+    pub fn withdraws(&self) -> bool {
+        (self.slot().state)
+            .compare_exchange(CALLED, CLOSED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// The thread is another one of the guest's from here on ([`Reply::Again`]).
+    #[cfg(feature = "counts")]
+    pub fn counts_anew(&self) {
+        self.slot().counts.begins_anew();
+    }
+
     /// Whether the channel is closed ([`Channel::close`]).
     pub fn closed(&self) -> bool {
         self.slot().state.load(Ordering::SeqCst) == CLOSED
@@ -1224,6 +1246,7 @@ impl Channel {
             EXIT => "Exit",
             SPAWN => "Spawn",
             END => "End",
+            AGAIN => "Again",
             WANT_EXTENDED => "WantExtended",
             SET_EXTENDED => "SetExtended",
             WANT_STATE => "WantState",
@@ -1428,6 +1451,7 @@ impl Channel {
             Reply::GoOutside => self.put(GO_OUTSIDE, &[]),
             Reply::Spawn(handles) => self.put(SPAWN, &handles.map(|handle| handle as u64)),
             Reply::End => self.put(END, &[]),
+            Reply::Again => self.put(AGAIN, &[]),
             Reply::Socket(socket) => {
                 let words = [socket.ipv6, socket.datagrams, socket.echoes].map(u64::from);
                 self.put(SOCKET, &words);
@@ -2092,6 +2116,35 @@ mod tests {
             assert_eq!(second, Some(number(2)));
             assert_eq!(guest.join().unwrap(), None);
         });
+    }
+
+    /// A thread that waits for nothing certain goes by itself, and only while nobody took what it said:
+    /// whoever takes it finds a thread that is there, or a closed channel.
+    #[test]
+    fn nfr4_a_request_is_withdrawn_until_the_kernels_side_has_it() {
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        let start = Request::Start { place: 3 };
+        let short = Duration::from_millis(1);
+        let (says, taken) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let kernel = scope.spawn(|| {
+                let first = channel.next();
+                says.send(()).unwrap();
+                first
+            });
+            let answered = channel.request_or_after(start.clone(), short, &|| {
+                taken.recv().unwrap();
+                assert!(!channel.withdraws());
+                channel.reply(Reply::Again);
+            });
+            assert_eq!(answered, Some(Reply::Again));
+            assert_eq!(kernel.join().unwrap(), Some(start.clone()));
+        });
+        let left = channel.request_or_after(start, short, &|| assert!(channel.withdraws()));
+        assert_eq!(left, None);
+        assert!(channel.closed());
+        assert_eq!(channel.next(), None);
+        assert!(!channel.withdraws());
     }
 
     /// What a side knows of the last time decides, for each thing that is said on its own.

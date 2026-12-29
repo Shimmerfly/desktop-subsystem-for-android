@@ -48,6 +48,13 @@
  * queued for it. No computer has as many processors.
  */
 #define HOSTED_RINGS_CHANGES	1073741824
+/*
+ * Where the kernel's code goes to leave the compartment by itself, on x86-64 (Doorway::out): 0xffffff8000003200,
+ * in the numbers that the host reads here.
+ */
+#define HOSTED_DOOR_OUT		18446743523953750528
+/* Where hosted_ring() says what it rings with, on x86-64 (Slot::code). */
+#define HOSTED_SLOT_RINGS	0
 /* Where the function of the host's that rings a processor is, on ARM64 (Slot::ring). */
 #define HOSTED_SLOT_RING	112
 /* The number of the kernel's own tables in a compartment (its ASID), on ARM64. */
@@ -169,6 +176,17 @@ bool hosted_inside_send(unsigned int cpu, unsigned long interrupt);
  * (INTERRUPTED in the host's door.rs). No page fault's error code or syndrome has this bit.
  */
 #define HOSTED_INSIDE_INTERRUPT	(1UL << 63)
+/*
+ * As a call that makes a task begins in a compartment: keeps the thread's extended state for the new task,
+ * so that the host is not asked for it (kernel/process.c). What no task took goes as the call ends.
+ */
+void hosted_maker_begins(void);
+void hosted_maker_ends(void);
+/*
+ * In a compartment: writes the thread's extended state to `area` as the host does, and returns its length. 0
+ * where the host is to be asked (kernel/signal_x86_64.c, kernel/signal_arm64.c).
+ */
+unsigned long hosted_extended_here(unsigned long area);
 /* What is the processor's own of it (kernel/door_x86_64.c, kernel/door_arm64.c). */
 struct thread_struct;
 /* Finds out what the processor does with a program's memory (asm/inside.h). */
@@ -177,6 +195,8 @@ void hosted_door_finds(void);
 void hosted_signal_finds(void);
 /* What the processor said of a touch, as HOSTED_ACCESS_*. */
 unsigned int hosted_door_access(unsigned long code);
+/* Whether the code that goes on at `ip` left by hosted_go_outside(). */
+bool hosted_door_went(unsigned long ip);
 /* Where the code that left at the first instruction of a function goes on behind it. */
 unsigned long hosted_door_caller(const unsigned long *words);
 /* Keeps what of the program's registers did not come with its call. */

@@ -448,6 +448,8 @@ pub fn attached(_channel: &Channel, _from: Option<Instant>) {
 /// Why a thread left the kernel's code in the middle.
 #[derive(Debug, Clone, Copy)]
 pub enum Leaves {
+    /// By the function that is there for that, with nothing asked of the hypervisor.
+    Itself,
     Fault,
     Stopped,
     WithoutPiece,
@@ -463,6 +465,7 @@ pub fn leaves(_channel: &Channel, _why: Leaves, _call: Option<u64>) {
         /// No call has a number like this.
         const NO_CALL: u64 = 1024;
         let work = match _why {
+            Leaves::Itself => Work::LeftByItself,
             Leaves::Fault => Work::LeftAtFault,
             Leaves::Stopped => Work::LeftStopped,
             Leaves::WithoutPiece => Work::LeftWithoutPiece,

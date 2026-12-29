@@ -881,6 +881,52 @@ fn fr48_a_thread_starts_in_a_process_whose_other_threads_have_all_ended() {
     assert_eq!(guest.wait().unwrap().code(), Some(4));
 }
 
+/// The host's thread of one that ended is the process's next: on the same channel, and with a new
+/// thread's registers.
+#[test]
+fn nfr4_a_thread_that_ended_is_the_processs_next_with_nothing_in_its_registers() {
+    if !hypervisor() {
+        return;
+    }
+    let (guest, second, _pool) = two_threads();
+    assert!(guest.waiting().is_none());
+    assert!(guest.waits_on(&second));
+    second.reply(Reply::Again);
+    // One waits, and no more than one.
+    assert!(!guest.waits_on(&guest.channel));
+    let (third, _) = guest.waiting().unwrap();
+    assert!(Arc::ptr_eq(&third, &second));
+    assert!(guest.waiting().is_none());
+    third.reply(Reply::WantFrame);
+    let Some(Request::Frame(frame)) = third.next() else {
+        panic!("the thread's registers were expected");
+    };
+    // The one before had the mark in its first argument, and the base of its FS.
+    let general = [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+    assert_eq!(general.map(|register| frame[register]), [0; 15]);
+    assert_eq!(frame[FRAME_FS_BASE], 0);
+    let mut frame = entry();
+    frame[FRAME_RIP] = SECOND_AT;
+    frame[FRAME_FS_BASE] = DATA_AT;
+    third.reply(Reply::SetFrame(frame));
+    assert_eq!(number_and_first(third.next()), (GETTID, MARK));
+
+    // It is sent away before another program runs, and a new one is made then.
+    assert!(guest.waits_on(&third));
+    third.reply(Reply::Again);
+    guest.none_waits();
+    assert!(guest.waiting().is_none());
+    let fourth = guest.thread().unwrap();
+    assert!(!Arc::ptr_eq(&fourth, &third));
+    started(fourth.next());
+    // One that is told so before it ran at all is the next as well.
+    assert!(guest.waits_on(&fourth));
+    fourth.reply(Reply::Again);
+    assert!(guest.waiting().is_some());
+    guest.channel.reply(Reply::Exit(4));
+    assert_eq!(guest.wait().unwrap().code(), Some(4));
+}
+
 #[test]
 fn fr48_a_guest_process_runs_another_program_with_nothing_of_the_first_left() {
     if !hypervisor() {

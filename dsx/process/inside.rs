@@ -112,6 +112,20 @@ unsafe fn write_words(process: &Process, at: u64, words: [u64; LEFT_WORDS]) {
     }
 }
 
+/// The thread, whose word is at `at`, may have left only because the processor does not say how its counter goes
+/// with the host's.
+///
+/// # Safety
+///
+/// As for [`write_words`].
+unsafe fn hears_of_clock(process: &Process, thread: &Thread, at: u64) {
+    let clock = process.pool.address(at + CLOCK_AT).cast::<AtomicU64>();
+    // SAFETY: the word is in one piece with those that the caller speaks of.
+    if unsafe { (*clock).swap(0, Ordering::Relaxed) } != 0 {
+        thread.misses_clock();
+    }
+}
+
 /// Why a thread that left its compartment asks the kernel for something, or does not.
 pub(super) enum Next {
     /// It left its own code.
@@ -341,6 +355,19 @@ impl Inside {
                 self.leave(process, channel, thread, Leaves::Fault, fault)
             }
             Exit::KernelStopped => self.leave(process, channel, thread, Leaves::Stopped, (0, 0)),
+            // It wrote all of that itself.
+            Exit::Outside => {
+                let (base, state) =
+                    (self.door).ok_or("a thread left the kernel's code with no way in")?;
+                // No change takes the words away meanwhile.
+                let _memory = spent::stood(|| process.still());
+                if process.pool.has_given(state - base) {
+                    spent::leaves(channel, Leaves::Itself, self.call(process, base));
+                    // SAFETY: the lock is held, and the process has the piece.
+                    unsafe { hears_of_clock(process, thread, state - base) };
+                }
+                Ok(Next::Outside)
+            }
             exit => Ok(Next::Left(exit)),
         }
     }
@@ -442,10 +469,7 @@ impl Inside {
         // SAFETY: the kernel keeps the words and those around them for this thread, side by side in
         // one piece of its memory, which this process has while the lock is held.
         unsafe {
-            let clock = process.pool.address(at + CLOCK_AT).cast::<AtomicU64>();
-            if (*clock).swap(0, Ordering::Relaxed) != 0 {
-                thread.misses_clock();
-            }
+            hears_of_clock(process, thread, at);
             write_words(process, at, words);
             // Whoever sees that it left finds the words.
             (*process.pool.address(at).cast::<AtomicU32>()).store(OUTSIDE, Ordering::Release);

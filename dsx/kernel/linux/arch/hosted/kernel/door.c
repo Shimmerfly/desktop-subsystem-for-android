@@ -7,7 +7,7 @@
  * What a call needs that is not in the compartment, the host's calls, a page that is not there or
  * another task, it goes on for in the kernel's process: at the same instruction, on the same stack
  * and with the same registers, up to the call's end. So nothing here is written twice. The code that
- * touches what is not there leaves by that alone, and hosted_go_outside() is such a touch on purpose.
+ * touches what is not there leaves by that alone, and hosted_go_outside() leaves on purpose.
  *
  * All that a thread leaves behind is in the kernel's memory: its registers in its struct hosted_door,
  * and everything else on its stack.
@@ -50,8 +50,10 @@
 
 /* The host's table is in its own memory, which no compartment has. The kernel reads a copy. */
 static struct hosted_host table __ro_after_init;
+#ifdef CONFIG_HOSTED_ARM64
 /* The host's own, which only the kernel's process can read. */
 static const unsigned long *outside __ro_after_init;
+#endif
 
 /* inside_x86_64.S and inside_arm64.S */
 asmlinkage void hosted_inside(struct pt_regs *regs, unsigned long code, unsigned long address);
@@ -82,16 +84,27 @@ void __init hosted_inside_begins(const struct hosted_host *host)
 		hosted_host = &table;
 		return;
 	}
+#ifdef CONFIG_HOSTED_ARM64
 	outside = (const unsigned long *)host;
+#endif
 	hosted_host = &table;
 	hosted_door_finds();
 }
 
 void hosted_go_outside(void)
 {
-	/* Back in the kernel's process the same instruction reads it. */
-	if (hosted_is_inside())
+	if (hosted_is_inside()) {
+#ifdef CONFIG_HOSTED_ARM64
+		/* Back in the kernel's process the same instruction reads it. */
 		(void)READ_ONCE(*outside);
+#else
+		/*
+		 * Every task that waits leaves here. A touch would do as well, but the host would ask the
+		 * hypervisor for all the registers then.
+		 */
+		hosted_direct_out(current->thread.door.words);
+#endif
+	}
 	/* Whoever took the call over changed what is said of the thread. */
 	barrier();
 }
@@ -397,12 +410,29 @@ static void begins(bool changes_only)
 	door->takes_to = 0;
 }
 
+/* Whether the call makes a task, which starts with the caller's extended state. */
+static bool makes_task(long number)
+{
+	switch (number) {
+	case __NR_clone:
+	case __NR_clone3:
+#ifdef __NR_fork
+	case __NR_fork:
+	case __NR_vfork:
+#endif
+		return true;
+	default:
+		return false;
+	}
+}
+
 /* One call. */
 asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
 {
 	struct pt_regs *regs = &current->thread.regs;
 	unsigned long arguments[6];
 	long number;
+	bool makes;
 
 	hosted_shown_visit();
 	*regs = *at;
@@ -412,9 +442,15 @@ asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
 	begins(number == __NR_mprotect || number == __NR_pkey_mprotect);
 	local_irq_enable();
 	takes_pages(number, arguments);
+	/* Whoever watches the thread may change its registers before the call is made. */
+	makes = makes_task(number) && !(read_thread_flags() & WATCHED);
+	if (makes)
+		hosted_maker_begins();
 	if (begins_outside(number, arguments) || (read_thread_flags() & WATCHED))
 		hosted_go_outside();
 	hosted_guest_syscall(regs);
+	if (makes)
+		hosted_maker_ends();
 	return ends(at);
 }
 
@@ -550,7 +586,7 @@ bool hosted_went_outside(unsigned long irqs_on)
 	/* Of a call of the host's and of hosted_go_outside(), whoever called that. */
 	hosted_spent_left(at_touch(current) ? HOSTED_SPENT_MEMORY :
 					      syscall_get_nr(current, &thread->regs),
-			  hosted_spent_place(host_call(ip) || ip - (unsigned long)hosted_go_outside < 64 ?
+			  hosted_spent_place(host_call(ip) || hosted_door_went(ip) ?
 						     hosted_door_caller(words) : ip, sp));
 	/* The rest of the program's registers were in thread->regs as the call began. */
 	hosted_door_rest(thread, words);

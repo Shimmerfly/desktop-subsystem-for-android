@@ -17,7 +17,7 @@ use dsx_process::ahead::Mode;
 use dsx_process::guests::Guests;
 use dsx_process::kernel::{Asked, Guest, Waiting};
 use dsx_syscall::channel::{no_way, LEFT_WORDS};
-use dsx_syscall::door::{OUTSIDE, REGISTERS_LEN, RINGS_CHANGES};
+use dsx_syscall::door::{Doorway, OUTSIDE, REGISTERS_LEN, RINGS_CHANGES};
 use dsx_syscall::x86_64::{ENTRY_PAGE, FRAME_RFLAGS, FRAME_RIP, RING0_BASE, TOP_TABLE};
 use dsx_syscall::{Compartment, Frame, Reply, Request};
 use spins::Spins;
@@ -1085,11 +1085,11 @@ fn x_fr33_the_process_rings_a_processor_that_sleeps_and_its_call_goes_on() {
     }
     // mov eax, 39; syscall; syscall
     const PROGRAM: [u8; 9] = [0xB8, 0x27, 0, 0, 0, 0x0F, 0x05, 0x0F, 0x05];
-    // cmp qword [rdi + 120], 39 (the call's number); jne other; mov rbx, rdi; mov edi, 1; hlt;
+    // cmp qword [rdi + 120], 39 (the call's number); jne other; mov rbx, rdi; mov qword gs:[0], 1; hlt;
     // mov qword [rbx + 80], 1234 (the call's result); ret; other: ud2
-    const KERNEL: [u8; 27] = [
-        0x48, 0x83, 0x7F, 0x78, 0x27, 0x75, 0x12, 0x48, 0x89, 0xFB, 0xBF, 1, 0, 0, 0, 0xF4, 0x48,
-        0xC7, 0x43, 0x50, 0xD2, 0x04, 0, 0, 0xC3, 0x0F, 0x0B,
+    const KERNEL: [u8; 35] = [
+        0x48, 0x83, 0x7F, 0x78, 0x27, 0x75, 0x1A, 0x48, 0x89, 0xFB, 0x65, 0x48, 0xC7, 0x04, 0x25,
+        0, 0, 0, 0, 1, 0, 0, 0, 0xF4, 0x48, 0xC7, 0x43, 0x50, 0xD2, 0x04, 0, 0, 0xC3, 0x0F, 0x0B,
     ];
     let (text, code, data) = (2 * PAGE, VIEW, 3 * VIEW);
     let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
@@ -1154,6 +1154,84 @@ fn x_fr33_the_process_rings_a_processor_that_sleeps_and_its_call_goes_on() {
     assert_eq!(guest.wait().unwrap().code(), Some(3));
 }
 
+/// The kernel's code goes to the way out by itself, as a task does that waits. All that the kernel's process
+/// needs to go on is in the kernel's memory, and the thread goes on in its program with what it is given.
+#[test]
+fn nfr4_the_kernels_code_leaves_by_itself_and_the_thread_goes_on_with_what_it_is_given() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    // mov eax, 39; syscall; syscall
+    const PROGRAM: [u8; 9] = [0xB8, 0x27, 0, 0, 0, 0x0F, 0x05, 0x0F, 0x05];
+    let (text, code, data) = (2 * PAGE, VIEW, 3 * VIEW);
+    let (stack, door) = (data + 0x2008, data + 0x3000);
+    let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    for at in [0, code, data] {
+        pool.commit(at, VIEW).unwrap();
+    }
+    let base = pool.address(0) as u64;
+    // mov rdi, imm64 (where the words go); lea rsi, [rip + 12]; mov rax, imm64; jmp rax; ud2
+    let mut kernel_code = vec![0x48, 0xBF];
+    kernel_code.extend((base + door + 8).to_le_bytes());
+    kernel_code.extend([0x48, 0x8D, 0x35, 12, 0, 0, 0, 0x48, 0xB8]);
+    kernel_code.extend(Doorway::get().out.to_le_bytes());
+    kernel_code.extend([0xFF, 0xE0]);
+    let behind = base + code + kernel_code.len() as u64;
+    kernel_code.extend([0x0F, 0x0B]);
+    pool.write(text, &PROGRAM).unwrap();
+    pool.write(code, &kernel_code).unwrap();
+    let kernel = [base, pool.len(), code, code + PAGE, 0, 0, 0, 0, 0];
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, kernel, &Asked::default()).unwrap();
+    let channel = guest.channel.clone();
+    assert!(matches!(channel.next(), Some(Request::Start { .. })));
+    assert!(guest.changes.push(Change::Map {
+        guest: CODE_AT,
+        pages: 1,
+        at: text,
+        access: Access::READ_EXECUTE,
+    }));
+    channel.reply(Reply::Enter {
+        stack: base + stack,
+        door: base + door,
+        enter: base + code,
+    });
+    if !matches!(channel.next(), Some(Request::Done(1..))) {
+        eprintln!("skipped: this processor has too few addresses");
+        channel.reply(Reply::Exit(0));
+        return;
+    }
+    let word = |at: u64| {
+        let mut bytes = [0; 8];
+        pool.read(at, &mut bytes).unwrap();
+        u64::from_le_bytes(bytes)
+    };
+    let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
+    (frame[FRAME_RIP], frame[FRAME_RFLAGS]) = (CODE_AT, 2);
+    channel.reply(Reply::SetFrame(frame));
+    for from in [data, code] {
+        assert_eq!(channel.next(), Some(Request::Piece { from }));
+        give(&guest, &pool, from);
+        channel.reply(Reply::Resume);
+    }
+    for number in [39, 1234] {
+        assert_eq!(channel.next(), Some(Request::Outside));
+        assert_eq!(word(door) as u32, OUTSIDE);
+        let registers = stack - REGISTERS_LEN;
+        assert_eq!(word(registers + 120), number);
+        // Where it goes on, and with which stack.
+        assert_eq!(word(door + 8 + 16 * 8), behind);
+        assert_eq!(word(door + 8 + 4 * 8), base + registers - 8);
+        if number == 39 {
+            frame[0] = 1234;
+            frame[FRAME_RIP] = CODE_AT + 7;
+            channel.reply(Reply::SetFrame(frame));
+        }
+    }
+    channel.reply(Reply::Exit(3));
+    assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
 /// The kernel's code has the process apply what is queued in the middle of a call, and goes on behind that.
 /// The kernel's process hears of nothing until the next call.
 #[test]
@@ -1173,16 +1251,16 @@ fn x_fr33_the_kernels_code_has_the_changes_applied_in_the_middle_of_a_call() {
     }
     let base = pool.address(0) as u64;
     // cmp qword [rdi + 120], 39 (the call's number); jne other; mov rbx, rdi; mov rcx, times;
-    // again: mov edi, RINGS_CHANGES; hlt; inc qword [rcx]; cmp qword [rcx + 8], 0; je again;
+    // again: mov qword gs:[0], RINGS_CHANGES; hlt; inc qword [rcx]; cmp qword [rcx + 8], 0; je again;
     // mov qword [rbx + 80], 1234 (the call's result); ret; other: ud2
     let mut kernel_code = vec![
-        0x48, 0x83, 0x7F, 0x78, 0x27, 0x75, 0x26, 0x48, 0x89, 0xFB, 0x48, 0xB9,
+        0x48, 0x83, 0x7F, 0x78, 0x27, 0x75, 0x2E, 0x48, 0x89, 0xFB, 0x48, 0xB9,
     ];
     kernel_code.extend((base + times).to_le_bytes());
-    kernel_code.push(0xBF);
+    kernel_code.extend([0x65, 0x48, 0xC7, 0x04, 0x25, 0, 0, 0, 0]);
     kernel_code.extend((RINGS_CHANGES as u32).to_le_bytes());
     kernel_code.extend([
-        0xF4, 0x48, 0xFF, 0x01, 0x48, 0x83, 0x79, 0x08, 0, 0x74, 0xF0, 0x48, 0xC7, 0x43, 0x50,
+        0xF4, 0x48, 0xFF, 0x01, 0x48, 0x83, 0x79, 0x08, 0, 0x74, 0xE8, 0x48, 0xC7, 0x43, 0x50,
         0xD2, 0x04, 0, 0, 0xC3, 0x0F, 0x0B,
     ]);
     pool.write(text, &PROGRAM).unwrap();
