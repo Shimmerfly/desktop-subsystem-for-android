@@ -34,8 +34,9 @@
 //! - A thread that the host sees on its way goes on by itself where it can: behind the `hlt` of the way back
 //!   it goes to its own code as its slot says, and behind that of a fault of the kernel's code, whose work
 //!   somebody else finished meanwhile, it takes the way back with what is on the kernel stack by then
-//!   ([`Slot::back`]). To give a processor registers is a call of the hypervisor's. Either way changes the
-//!   page tables before the thread's own code runs, so the processor forgets where the old ones led.
+//!   ([`Slot::back`]). To give a processor registers is a call of the hypervisor's. Either way takes the
+//!   process's page tables out of the slot before the thread's own code runs, so the host has the processor
+//!   forget where they led by what it writes there.
 //! - The way back can begin again from the kernel stack at any of its instructions, since it only
 //!   reads there. So a thread that is stopped on it needs nothing undone.
 
@@ -91,6 +92,9 @@ pub(crate) struct Slot {
     pub ss: u64,
     /// Where that is for ring 0: the address of `ip`.
     pub here: u64,
+    /// What CR3 is given on the way in and on the way out. The host writes both before each run
+    /// ([`crate::partition::Thread::goes_by`]): on a processor that tells address spaces apart they have the
+    /// numbers of the two, and say that what was looked up in either is kept.
     pub kernel_tables: u64,
     pub user_tables: u64,
     pub stack: u64,
@@ -178,11 +182,19 @@ core::arch::global_asm!(
     ".globl dsx_door_told",
     ".globl dsx_door_failed",
     ".globl dsx_door_end",
+    ".globl dsx_door_tables_1",
+    ".globl dsx_door_tables_2",
+    ".globl dsx_door_tables_3",
+    ".globl dsx_door_tables_4",
+    ".globl dsx_door_tables_5",
+    ".globl dsx_door_forget",
+    ".globl dsx_door_forgot",
     ".balign 16",
     "dsx_door_begin:",
     // The processor changed neither the stack nor GS, and no page of the kernel's is there yet.
     "swapgs",
     "mov gs:[{sp}], rsp",
+    "dsx_door_tables_1:",
     "mov rsp, gs:[{kernel_tables}]",
     "mov cr3, rsp",
     "mov rsp, gs:[{stack}]",
@@ -275,6 +287,7 @@ core::arch::global_asm!(
     "mov rdi, [rsp + 5 * 8]",
     "mov gs:[{sp}], rdi",
     "pop rdi",
+    "dsx_door_tables_2:",
     "mov rsp, gs:[{user_tables}]",
     "mov cr3, rsp",
     "mov rsp, gs:[{sp}]",
@@ -320,6 +333,7 @@ core::arch::global_asm!(
     "cmp dword ptr gs:[{ip} + 4], 0x7fff",
     "ja 5f",
     "14:",
+    "dsx_door_tables_3:",
     "mov rsp, gs:[{user_tables}]",
     "mov cr3, rsp",
     "mov rsp, gs:[{here}]",
@@ -368,12 +382,22 @@ core::arch::global_asm!(
     "hlt",
     "dsx_door_gone:",
     "ud2",
+    // The host has a processor run this alone, with no thread on its way: rax is CR4 with its global bit
+    // the other way round and rcx CR4 as it was. Any change of that bit has the processor forget all it
+    // looked up, whatever address space it was of.
+    ".balign 16",
+    "dsx_door_forget:",
+    "mov cr4, rax",
+    "mov cr4, rcx",
+    "hlt",
+    "dsx_door_forgot:",
     // The registers are those of the thread's own code but for the instruction, the flags and the
     // segments. The stack is not used before it is the kernel's.
     ".balign 16",
     "dsx_door_interrupt:",
     "swapgs",
     "mov gs:[{sp}], rsp",
+    "dsx_door_tables_4:",
     "mov rsp, gs:[{kernel_tables}]",
     "mov cr3, rsp",
     "mov rsp, gs:[{stack}]",
@@ -470,6 +494,7 @@ core::arch::global_asm!(
     // The processor does not go on with the thread's own GS before it knows which one it has.
     "lfence",
     "or qword ptr gs:[{asked}], {touch}",
+    "dsx_door_tables_5:",
     "mov rsp, gs:[{kernel_tables}]",
     "mov cr3, rsp",
     "mov rsp, gs:[{stack}]",
@@ -527,6 +552,13 @@ extern "C" {
     static dsx_door_told: u8;
     static dsx_door_failed: u8;
     static dsx_door_end: u8;
+    static dsx_door_tables_1: u8;
+    static dsx_door_tables_2: u8;
+    static dsx_door_tables_3: u8;
+    static dsx_door_tables_4: u8;
+    static dsx_door_tables_5: u8;
+    static dsx_door_forget: u8;
+    static dsx_door_forgot: u8;
 }
 
 /// The addresses of the instructions, for ring 0.
@@ -567,7 +599,16 @@ pub struct Doorway {
     pub(crate) told: u64,
     pub(crate) failed: u64,
     pub(crate) end: u64,
+    /// Where the way takes the address of other page tables out of the slot. The instruction behind it
+    /// gives that to the processor.
+    pub(crate) tables: [u64; 5],
+    /// Where a processor forgets all it looked up, and behind the `hlt` of that.
+    pub(crate) forget: u64,
+    pub(crate) forgot: u64,
 }
+
+/// The length of the instruction at each of [`Doorway::tables`].
+const TAKES_TABLES: u64 = 9;
 
 impl Doorway {
     pub fn get() -> &'static Self {
@@ -593,8 +634,25 @@ impl Doorway {
                 told: at(&raw const dsx_door_told),
                 failed: at(&raw const dsx_door_failed),
                 end: at(&raw const dsx_door_end),
+                tables: [
+                    at(&raw const dsx_door_tables_1),
+                    at(&raw const dsx_door_tables_2),
+                    at(&raw const dsx_door_tables_3),
+                    at(&raw const dsx_door_tables_4),
+                    at(&raw const dsx_door_tables_5),
+                ],
+                forget: at(&raw const dsx_door_forget),
+                forgot: at(&raw const dsx_door_forgot),
             }
         })
+    }
+
+    /// Where a thread at `at` takes the address of the page tables out of its slot once more, when it has
+    /// that in its stack pointer and is about to give it to the processor: the slot may say another by now.
+    /// Nothing but the stack pointer changes between the two instructions.
+    pub(crate) fn takes_tables_again(&self, at: u64) -> Option<u64> {
+        let from = at.wrapping_sub(TAKES_TABLES);
+        self.tables.contains(&from).then_some(from)
     }
 
     /// Whether `at` is on the way back, where it can begin again.
@@ -732,6 +790,8 @@ mod tests {
             way.left,
             way.out,
             way.gone,
+            way.forget,
+            way.forgot,
             way.interrupt,
             way.fault,
             way.seen,
@@ -748,8 +808,17 @@ mod tests {
         }
         assert_eq!([0, 1, 2].map(|n| byte(way.last + n)), [0x48, 0x0F, 0x07]);
         assert_eq!([0, 1].map(|n| byte(way.last_whole + n)), [0x48, 0xCF]);
-        for halted in [way.left, way.gone, way.told, way.failed] {
+        for halted in [way.left, way.gone, way.forgot, way.told, way.failed] {
             assert_eq!(byte(halted - 1), 0xF4);
+        }
+        for takes in way.tables {
+            // `mov rsp, gs:[...]`, and `mov cr3, rsp` behind it.
+            assert_eq!([0, 1, 2].map(|n| byte(takes + n)), [0x65, 0x48, 0x8B]);
+            let gives = takes + TAKES_TABLES;
+            assert_eq!([0, 1, 2].map(|n| byte(gives + n)), [0x0F, 0x22, 0xDC]);
+            assert_eq!(way.takes_tables_again(gives), Some(takes));
+            assert_eq!(way.takes_tables_again(takes), None);
+            assert_eq!(way.takes_tables_again(gives + 3), None);
         }
         assert_eq!(way.parting, way.left - 1);
         // GS is the thread's own again before the first of them.

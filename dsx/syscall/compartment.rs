@@ -835,6 +835,18 @@ impl Thread<'_> {
         }
         // SAFETY: the slot is this thread's alone, and its code does not run.
         unsafe { slot.write_volatile(filled) };
+        const {
+            assert!(
+                std::mem::offset_of!(Slot, kernel_tables) + 8
+                    == std::mem::offset_of!(Slot, user_tables)
+            )
+        };
+        // SAFETY: a field of the slot, which is there as long as the compartment. The way in and out only
+        // reads them, and nobody else writes them while the thread is there.
+        unsafe {
+            let tables = (&raw mut (*slot).kernel_tables).cast();
+            (self.host).goes_by(std::ptr::NonNull::new_unchecked(tables));
+        }
         self.enters = true;
         self.arm()
     }
