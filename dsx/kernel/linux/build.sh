@@ -154,6 +154,18 @@ if [[ -n "${DSX_KERNEL_CONFIG:-}" ]]; then
     make -s "${flags[@]}" olddefconfig
     check_kept "$DSX_KERNEL_CONFIG"
 fi
+# What nobody named is what was decided for it. A file of options that names one of these is taken at its word.
+named="$out/named.config"
+cat ${own:+"$own"} ${DSX_KERNEL_CONFIG:+"$DSX_KERNEL_CONFIG"} < /dev/null > "$named"
+check_kept "$here/arch/hosted/configs/decided.config" "$named"
+# And nothing is as it is only because the smallest kernel has it so.
+cat "$here/arch/hosted/configs/hosted.config" >> "$named"
+while read -r option; do
+    grep -qxF "$option" "$out/.config" || continue
+    grep -qE "^(# )?${option%%=*}[= ]" "$named" && continue
+    echo "tinyconfig chose $option, and nobody decided it: say in hosted.config what it is to be" >&2
+    exit 1
+done < <(grep -hE '^CONFIG_' "$src"/kernel/configs/tiny*.config)
 if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     # A kernel carries its first files inside itself. The test kernel's are one program.
     program="$DSX_KERNEL_TEST_INIT"

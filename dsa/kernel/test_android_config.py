@@ -375,6 +375,20 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertRegex((HOSTED_ARCH / "Kconfig").read_text(encoding="utf-8"),
                          r"(?m)^\tselect ARCH_USE_CMPXCHG_LOCKREF$")
 
+    def test_nfr4_what_the_smallest_kernel_has_is_nothing_that_nobody_decided(self):
+        # build.sh fails where the configuration it made is not what was decided, and where a choice of
+        # tinyconfig's is named nowhere. A file of options may say otherwise by name, so Android's says
+        # nothing that differs.
+        build = (HOSTED_ARCH.parents[1] / "build.sh").read_text(encoding="utf-8")
+        self.assertIn('check_kept "$here/arch/hosted/configs/decided.config" "$named"', build)
+        self.assertIn('"$src"/kernel/configs/tiny*.config', build)
+        decided = {re.search(r"CONFIG_[A-Z0-9_]+", line).group(): line
+                   for line in fragment_lines(HOSTED_ARCH / "configs" / "decided.config")}
+        for path in (CORE_CONFIG, HOSTED_CONFIG):
+            for line in fragment_lines(path):
+                option = re.search(r"CONFIG_[A-Z0-9_]+", line).group()
+                self.assertEqual(line, decided.get(option, line), path)
+
     def test_nfr4_the_kernel_is_compiled_for_speed(self):
         self.assertIn("CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y", shipped())
 
