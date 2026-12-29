@@ -141,8 +141,10 @@ pub enum Request {
     /// queue that [`Reply::Renew`] named.
     Renewed,
     /// Nothing of the program that ended is left in the process, and it waits for the next one's
-    /// ([`Reply::Empty`]).
-    Emptied,
+    /// ([`Reply::Empty`]). It let go of `went` pieces of the kernel's memory, which it names in the channel
+    /// ([`Channel::leave_pieces`]), and still has the others, which the kernel's code uses. With
+    /// [`ALL_WENT`] it has none.
+    Emptied { went: u64 },
     /// The socket the kernel asked for, as a handle of the process, or the host's error number
     /// when it has none. The process closes its handle when it has the next reply.
     Socket(Result<usize, i32>),
@@ -240,8 +242,9 @@ pub enum Reply {
     /// the pool from `changes_at`, and say [`Request::Renewed`]. The thread is the process's
     /// only one, and is as a new one from then on: nothing of the old program's registers is left.
     ///
-    /// After [`Reply::Empty`] the process has no memory of the pool's, and `piece` is its own handle
-    /// of the file with the queue's piece. It is 0 for a process that has the piece already.
+    /// After [`Reply::Empty`] the process may not have the queue's piece of the pool, and `piece` is its
+    /// own handle of it then, which takes the place of what it has there. It is 0 for a process that has
+    /// the piece already.
     Renew {
         changes_at: u64,
         changes_pages: u64,
@@ -252,6 +255,9 @@ pub enum Reply {
     /// this side of the channel and the process's own memory still say of them, and then say
     /// [`Request::Emptied`]. The kernel's work for the program is all done. [`Reply::Renew`] or the end
     /// of the process comes next. A process that cannot ends itself.
+    ///
+    /// What of the kernel's memory only the kernel's code used there may stay: it is the same for every
+    /// program, and no program reaches it.
     Empty,
     /// Start another thread of the process on the channel these handles open (the process's
     /// own, from [`Channel::handles`] as the kernel's side gave them to it). Sent on the
@@ -447,6 +453,9 @@ pub struct Names {
 /// protection keys, at byte 2696, and an ARM64 one's records are 528 bytes and, with SVE registers
 /// of up to 512 bits, 2200 more. The channel's page has the room.
 pub const STATE: usize = 2752;
+
+/// [`Request::Emptied`] of a process that has no piece of the kernel's memory any more.
+pub const ALL_WENT: u64 = u64::MAX;
 
 const WANT_STATE: u32 = 25;
 const SET_STATE: u32 = 26;
@@ -849,6 +858,28 @@ impl Channel {
         Some(area)
     }
 
+    /// Leaves the numbers of `pieces` for the other side, before [`Request::Emptied`], and says how many
+    /// there are. [`ALL_WENT`], with nothing left there, when they are more than there is room for.
+    pub fn leave_pieces(&self, pieces: &[u32]) -> u64 {
+        let area: Vec<u8> = pieces.iter().flat_map(|it| it.to_le_bytes()).collect();
+        match self.leave_state(&area) {
+            true => pieces.len() as u64,
+            false => ALL_WENT,
+        }
+    }
+
+    /// The numbers that the other side left ([`Channel::leave_pieces`]). `None` for more than there can
+    /// be, as with [`ALL_WENT`].
+    pub fn pieces_left(&self, count: u64) -> Option<Vec<u32>> {
+        let area = self.state_left(count.checked_mul(4)?)?;
+        let numbers = area.chunks_exact(4);
+        Some(
+            numbers
+                .map(|it| u32::from_le_bytes([it[0], it[1], it[2], it[3]]))
+                .collect(),
+        )
+    }
+
     /// Forgets all that the thread and the kernel said here for a program that ended, before the
     /// thread asks again: what a request or an answer held, and what was left beside them. What says
     /// how the channel is used stays. For a thread that has just had [`Reply::Empty`]
@@ -1014,7 +1045,7 @@ impl Channel {
             Request::Spawned => self.put(SPAWNED, &[]),
             Request::Stopped => self.put(STOPPED, &[]),
             Request::Renewed => self.put(RENEWED, &[]),
-            Request::Emptied => self.put(EMPTIED, &[]),
+            Request::Emptied { went } => self.put(EMPTIED, &[*went]),
             Request::Extended { at, len, features } => {
                 self.put(EXTENDED, &[*len, *features, *at]);
             }
@@ -1344,7 +1375,7 @@ impl Channel {
             SPAWNED => Request::Spawned,
             STOPPED => Request::Stopped,
             RENEWED => Request::Renewed,
-            EMPTIED => Request::Emptied,
+            EMPTIED => Request::Emptied { went: self.word(0) },
             EXTENDED => Request::Extended {
                 at: self.word(2),
                 len: self.word(0),
@@ -1940,8 +1971,12 @@ mod tests {
         assert_eq!(slot.frame_there.load(Ordering::Relaxed), 0);
         assert_eq!(slot.inputs_there.load(Ordering::Relaxed), 0);
         std::thread::scope(|scope| {
-            let asks = scope.spawn(|| channel.request(Request::Emptied));
-            assert_eq!(channel.next(), Some(Request::Emptied));
+            assert_eq!(channel.leave_pieces(&[7, 0x1_0002]), 2);
+            let asks = scope.spawn(|| channel.request(Request::Emptied { went: 2 }));
+            assert_eq!(channel.next(), Some(Request::Emptied { went: 2 }));
+            assert_eq!(channel.pieces_left(2), Some(vec![7, 0x1_0002]));
+            assert_eq!(channel.leave_pieces(&[0; STATE / 4 + 1]), super::ALL_WENT);
+            assert_eq!(channel.pieces_left(super::ALL_WENT), None);
             channel.reply(Reply::Resume);
             assert_eq!(asks.join().unwrap(), Some(Reply::Resume));
         });

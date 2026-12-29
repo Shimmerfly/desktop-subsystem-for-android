@@ -331,12 +331,14 @@ struct Emptied<P: Process> {
     reads: Arc<Reads>,
     /// The next child has it.
     taken: bool,
+    /// The pieces of the kernel's memory that the kernel freed and the process was not told of yet.
+    freed: Vec<u64>,
     #[cfg(feature = "settle-dump")]
     spent: Arc<Mutex<crate::spent_since::SpentSince>>,
 }
 
-/// A process that goes on, with the queues that it may read and its only thread.
-type Goes<P> = (Arc<P>, Arc<Reads>, Arc<Mutex<Thread<P>>>);
+/// A process that goes on, with the queues that it may read, its only thread and [`Emptied::freed`].
+type Goes<P> = (Arc<P>, Arc<Reads>, Arc<Mutex<Thread<P>>>, Vec<u64>);
 
 impl<P: Process> Emptied<P> {
     /// Has the process take its changes from the queue in `queue_pages` pages of `memory` from
@@ -349,11 +351,13 @@ impl<P: Process> Emptied<P> {
         queue: &Arc<QueueHeld>,
     ) -> Option<Goes<P>> {
         let at = queue_at - queue_at % VIEW;
-        // It has no piece of the kernel's memory, and reads of this one in its queue.
+        // It cannot read of this one in its queue.
         let piece = match self.guest.piece_to_give(memory, at) {
             Some((handle, made)) => self.guest.give_piece(at, handle, made).ok()?,
             None => 0,
         };
+        // It lets go of what it had there as it takes this one, and has no other then.
+        self.freed.retain(|&freed| freed != at);
         self.reads.add(queue);
         let renew = Reply::Renew {
             changes_at: queue_at,
@@ -363,7 +367,13 @@ impl<P: Process> Emptied<P> {
         let renewed = |it: &Request| (*it == Request::Renewed).then_some(());
         locked(&self.known).ask(renew, renewed)?;
         self.taken = true;
-        Some((self.guest.clone(), self.reads.clone(), self.known.clone()))
+        let freed = std::mem::take(&mut self.freed);
+        Some((
+            self.guest.clone(),
+            self.reads.clone(),
+            self.known.clone(),
+            freed,
+        ))
     }
 }
 
@@ -961,9 +971,17 @@ pub trait Process: Send + Sync + 'static {
     /// old one goes. Called before its thread runs on.
     fn renewed(&self) {}
 
-    /// The process let go of all it was given ([`Reply::Empty`]), every piece of the kernel's memory
-    /// too.
-    fn emptied(&self) {}
+    /// The process let go of all that was its last program's ([`Reply::Empty`]), and of the pieces of the
+    /// kernel's memory at `went`, or without that of every piece. Those that it still has are for the
+    /// kernel's code.
+    fn emptied(&self, _went: Option<&[u64]>) {}
+
+    /// Forgets the pieces that the process has and that are not the ones of `pool` any more, and returns
+    /// where they are: the process is then to let go of them. For one that emptied itself, which heard of
+    /// none that the kernel freed since. A host whose processes are given no pieces has none.
+    fn drop_old_pieces(&self, _pool: &Pool) -> Vec<u64> {
+        Vec::new()
+    }
 }
 
 /// How a thread touched an address: it wrote, it ran code there, or it read.
@@ -1587,8 +1605,16 @@ struct Aways<P> {
 /// A process that was told to empty itself for the next child ([`Reply::Empty`]), by its only thread.
 struct Emptying {
     channel: Arc<Channel>,
-    /// What to do once it said that it is empty, or, without that, once it is gone.
-    then: Box<dyn FnOnce(bool) + Send>,
+    then: Box<ThenEmpty>,
+}
+
+/// What to do once a process said that it is empty, with what it said, or, without that, once it is gone.
+type ThenEmpty = dyn FnOnce(Option<Went>) + Send;
+
+/// The pieces of the kernel's memory that a process let go of as it emptied itself.
+enum Went {
+    All,
+    These(Vec<u64>),
 }
 
 struct AwaysHeld<P> {
@@ -1705,8 +1731,8 @@ impl<P: Process> Aways<P> {
     }
 
     /// Has the process whose only thread is on `channel`, and waits there, empty itself. `then` is called
-    /// once it did, or with `false` once it is gone. Nobody waits for either.
-    fn empties(&self, channel: Arc<Channel>, then: Box<dyn FnOnce(bool) + Send>) {
+    /// once it did, or with `None` once it is gone. Nobody waits for either.
+    fn empties(&self, channel: Arc<Channel>, then: Box<ThenEmpty>) {
         let emptying = Emptying {
             channel: channel.clone(),
             then,
@@ -1741,10 +1767,18 @@ impl<P: Process> Aways<P> {
             emptied
         };
         for Emptying { channel, then } in emptied {
-            let said = channel.next_asked();
+            let went = match channel.next_asked() {
+                Some(Request::Emptied { went }) => Some(match channel.pieces_left(went) {
+                    Some(pieces) => {
+                        Went::These(pieces.iter().map(|&it| u64::from(it) * VIEW).collect())
+                    }
+                    None => Went::All,
+                }),
+                _ => None,
+            };
             // How long the program before ran is not the next one's.
             channel.ran();
-            then(said == Some(Request::Emptied));
+            then(went);
         }
         let woke = {
             let mut held = locked(&self.held);
@@ -2155,6 +2189,8 @@ pub struct Guests<H: Host = ThisHost> {
     cold: Mutex<Cold>,
     /// [`Guests::pieces_not_found`].
     not_found: AtomicU64,
+    /// [`Guests::pieces_asked_for`].
+    asked_for: AtomicU64,
     /// The kernel's code runs in the compartments of the processes too ([`Spaces::kernel_inside`]).
     inside: AtomicBool,
     /// What each process may use of the host, by its space. `None` where nothing is refused by app.
@@ -2241,6 +2277,7 @@ impl<H: Host> Guests<H> {
             opened: AtomicU64::new(0),
             cold: Mutex::default(),
             not_found: AtomicU64::new(0),
+            asked_for: AtomicU64::new(0),
             inside: AtomicBool::new(false),
             allowed: None,
             #[cfg(feature = "settle-dump")]
@@ -2363,13 +2400,13 @@ impl<H: Host> Guests<H> {
 
     /// The kernel is done with the space of `guest`, whose only thread is `known`, and the process is to
     /// be the next child's by `number` ([`Ahead::keeps`]): it is told to let go of all that was this
-    /// one's. Nobody waits for that. `queue` is this one's, `files` what the process calls the files that
-    /// it was given, and `until` hears when it has none of them.
+    /// one's. Nobody waits for that. `freed` is [`Emptied::freed`], `queue` this one's, `files` what the
+    /// process calls the files that it was given, and `until` hears when it has none of them.
     fn empties(
         &self,
         number: u64,
         known: Arc<Mutex<Thread<H::Process>>>,
-        (guest, reads): (Arc<H::Process>, Arc<Reads>),
+        (guest, reads, freed): (Arc<H::Process>, Arc<Reads>, Vec<u64>),
         queue: &Arc<QueueHeld>,
         files: Vec<u32>,
         until: Option<UntilTheEnd>,
@@ -2390,6 +2427,7 @@ impl<H: Host> Guests<H> {
             guest: guest.clone(),
             reads: reads.clone(),
             taken: false,
+            freed,
             #[cfg(feature = "settle-dump")]
             spent: self.spent.clone(),
         });
@@ -2403,10 +2441,14 @@ impl<H: Host> Guests<H> {
         let (ahead, queue) = (self.ahead.clone(), queue.clone());
         self.aways.empties(
             channel,
-            Box::new(move |done| {
-                if done {
+            Box::new(move |went| {
+                let done = went.is_some();
+                if let Some(went) = went {
                     files.into_iter().for_each(|file| guest.take_file(file));
-                    guest.emptied();
+                    guest.emptied(match &went {
+                        Went::All => None,
+                        Went::These(pieces) => Some(pieces),
+                    });
                     // From here on the kernel may use the queue's pages for something else.
                     reads.done_with(&queue);
                 } else {
@@ -3116,6 +3158,7 @@ impl<H: Host> Guests<H> {
         let Some(memory) = self.memory.get() else {
             return false;
         };
+        self.asked_for.fetch_add(1, Ordering::Relaxed);
         let whole = from % VIEW == 0;
         let from = memory.start_of(from);
         let made = || {
@@ -3167,6 +3210,12 @@ impl<H: Host> Guests<H> {
                  {from:#x}: {times} times so far"
             );
         }
+    }
+
+    /// How often a thread left the kernel's code in its compartment to ask for a piece of the kernel's
+    /// memory that its process did not have.
+    pub fn pieces_asked_for(&self) -> u64 {
+        self.asked_for.load(Ordering::Relaxed)
     }
 
     /// How often the kernel's code in a compartment did not find a piece of the kernel's memory that
@@ -4855,6 +4904,18 @@ impl<H: Host> Space<H> {
         }
     }
 
+    /// Has the process, which was the last child's until now, let go of the pieces of the kernel's memory
+    /// that the kernel freed while the process was no space's, and of those at `freed`, before anything
+    /// else that is queued. One that the kernel frees from here on finds the process here
+    /// ([`Guests::pieces_gone`]).
+    fn lets_go_of_old(&mut self, memory: &Pool, freed: Vec<u64>) {
+        let Some(guest) = &self.guest else { return };
+        let old = guest.drop_old_pieces(memory);
+        for at in freed.into_iter().chain(old) {
+            self.late.push_front(Change::Take { at });
+        }
+    }
+
     /// Moves late changes into the queue while it has room. `true` when none is left. The process
     /// is about to apply them, so the pieces it is done with go in first.
     fn queue_late(&mut self) -> bool {
@@ -5743,21 +5804,27 @@ impl<H: Host> Spaces for Guests<H> {
         // Somebody may have found the space in the list before and come to it only now, or wait for
         // its process at this moment. They find neither here any more: nothing is queued where the
         // pages may be another's by then.
-        let (guest, reads, queue, files) = {
+        let (guest, reads, queue, files, freed) = {
             let mut its = locked(&its);
             its.queue = None;
+            let freed: Vec<u64> = (its.late.iter())
+                .filter_map(|change| match change {
+                    Change::Take { at } => Some(*at),
+                    _ => None,
+                })
+                .collect();
             // With those that were offered to it. Nobody reads or writes a page of its own any more.
             if let Some(places) = &its.places {
                 locked(places).over(its.queue_at);
             }
             let files = std::mem::take(&mut its.files);
             let (guest, reads) = (its.guest.take(), its.reads.take());
-            (guest, reads, its.queue_held.clone(), files)
+            (guest, reads, its.queue_held.clone(), files, freed)
         };
         let (renewed, guest, reads) = match (leaves, renewed, guest, reads) {
             (Some(number), Some(known), Some(guest), Some(reads)) => {
                 let files = files.into_values().collect();
-                self.empties(number, known, (guest, reads), &queue, files, until);
+                self.empties(number, known, (guest, reads, freed), &queue, files, until);
                 drop(threads);
                 drop(its);
                 return queue.close();
@@ -6167,8 +6234,8 @@ impl<H: Host> Spaces for Guests<H> {
                         None => (None, None),
                     };
                     starts = Some(starting);
-                    if let Some((guest, reads, known)) = emptied {
-                        Some((guest, reads, begins, program, Some(known)))
+                    if let Some((guest, reads, known, freed)) = emptied {
+                        Some((guest, reads, begins, program, Some((known, freed))))
                     } else {
                         let guest = match (ready.map_or_else(|| start(own), Ok), own) {
                             (Ok(guest), _) => guest,
@@ -6224,6 +6291,11 @@ impl<H: Host> Spaces for Guests<H> {
                     {
                         guest.place_host(address);
                     }
+                    // Before anything is queued for it.
+                    let emptied = emptied.map(|(thread, freed)| {
+                        known.lets_go_of_old(&memory, freed);
+                        thread
+                    });
                     let homed = self.adopt(space, &mut known, claim.as_ref());
                     let first = match emptied {
                         Some(emptied) => First::Emptied(emptied),

@@ -298,6 +298,61 @@ fn x_fr33_a_process_does_not_name_the_pieces_of_the_kernels_code() {
     assert_eq!(apply(&mut space), [VIEW]);
 }
 
+/// A process that empties itself for the next child has the pieces that the kernel's code alone used, and
+/// none with something of the program's: not one that the program had a page of that it might write, whether
+/// that is attached still, went, or was the program's before the last one, and not one that was given for
+/// the program.
+#[test]
+fn x_fr23_an_empty_process_has_no_piece_that_the_program_might_write() {
+    const PIECES: u64 = 9;
+    let pool = Arc::new(Pool::create(PIECES * VIEW).unwrap());
+    pool.commit(0, PIECES * VIEW).unwrap();
+    let there = Arc::new(Pool::open(pool.len()).unwrap());
+    let compartment = Recorder::of(&there);
+    let mut space = AddressSpace::new(there.clone());
+    let give = |piece: u64, stays| Change::Give {
+        at: piece * VIEW,
+        handle: duplicate(pool.piece(piece * VIEW).unwrap().0) as u64,
+        stays,
+        there: 0,
+    };
+    let of = |piece: u64| piece * VIEW / PAGE;
+    // The last one was given for a page of the program's.
+    let gives = (0..PIECES).map(|piece| give(piece, piece != PIECES - 1));
+    space.apply(&compartment, gives).unwrap();
+    let unmap = |page: u64| Change::Unmap {
+        guest: AT + page * PAGE,
+        pages: 1,
+    };
+    let write = |page: u64, piece: u64| map(AT + page * PAGE, 1, of(piece), Access::READ_WRITE);
+    space.apply(&compartment, [write(0, 1)]).unwrap();
+    // Another program comes, which only reads what the first one wrote.
+    space.clear(&compartment).unwrap();
+    let last = [
+        write(1, 2),
+        write(2, 3),
+        unmap(2),
+        map(AT, 1, of(4), Access::READ),
+        map(AT + 8 * PAGE, 1, of(PIECES - 1), Access::READ),
+        // What came where one went has nothing of the program's.
+        write(3, 5),
+        unmap(3),
+        Change::Take { at: 5 * VIEW },
+        give(5, true),
+    ];
+    space.apply(&compartment, last).unwrap();
+    let went = space.empty(&compartment, &[7 * VIEW + 5]).unwrap();
+    assert_eq!(went, [1, 2, 3, 7, 8].map(|piece| piece * VIEW));
+    assert_eq!(pieces(&there), [0, 4, 5, 6].map(|piece| piece * VIEW));
+    assert_eq!(space.pages(), 0);
+    // It is the next one's: what went can come again, and what stayed can go.
+    space
+        .apply(&compartment, [give(1, true), Change::Take { at: 0 }])
+        .unwrap();
+    assert_eq!(space.empty(&compartment, &[]).unwrap(), []);
+    assert_eq!(pieces(&there), [1, 4, 5, 6].map(|piece| piece * VIEW));
+}
+
 /// A second handle of this process to what `handle` names.
 fn duplicate(handle: usize) -> usize {
     use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};

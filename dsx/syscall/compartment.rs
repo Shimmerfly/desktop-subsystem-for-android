@@ -1948,4 +1948,8 @@ impl dsx_memory::Attach for Compartment {
     fn release(&self, memory: Memory) -> Result<(), Error> {
         Compartment::release(self, memory)
     }
+
+    fn empties(&self, memory: Memory) -> Result<(), Error> {
+        self.host.empties(memory)
+    }
 }

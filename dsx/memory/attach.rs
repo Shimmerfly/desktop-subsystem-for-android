@@ -87,6 +87,13 @@ pub trait Attach {
     /// `memory`, which nothing is attached from any more, is about to go.
     fn release(&self, memory: Memory) -> Result<(), Self::Error>;
 
+    /// Nothing is attached from `memory` any more, whose pages are about to go. Its addresses stay and are the
+    /// next program's memory, so what the compartment has for them may stay too: as [`Attach::release`]
+    /// where that is not so.
+    fn empties(&self, memory: Memory) -> Result<(), Self::Error> {
+        self.release(memory)
+    }
+
     /// Does `work`, which asks the host for `step` and the compartment for nothing. Here for who
     /// wants to know how long each takes.
     fn host<T>(&self, _step: Step, work: impl FnOnce() -> T) -> T {

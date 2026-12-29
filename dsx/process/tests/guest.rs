@@ -1477,8 +1477,11 @@ fn x_fr23_a_process_that_emptied_itself_runs_the_next_child_as_a_new_one() {
     assert_eq!(channel.next(), Some(Request::DebugSet { taken: true }));
 
     channel.reply(Reply::Empty);
-    assert_eq!(channel.next(), Some(Request::Emptied));
-    guest.emptied();
+    // The piece with the queue, the only one it had, was the program's.
+    assert_eq!(channel.next(), Some(Request::Emptied { went: 1 }));
+    assert_eq!(channel.pieces_left(1), Some(vec![0]));
+    guest.emptied(Some(&[0]));
+    assert_eq!(guest.given(), []);
     // The old queue is something else by now, and the process reads it no more.
     pool.write(0, &[0xFF; 64]).unwrap();
     let (handle, made) = pool.piece(0).unwrap();

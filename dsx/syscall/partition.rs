@@ -1137,6 +1137,20 @@ impl<H: Hypervisor> Compartment<H> {
         Ok(())
     }
 
+    /// The pages of `memory` go, which nothing is attached from any more, and others come to the same
+    /// addresses, as when the process goes on with another program. The blocks of it stay where they are when
+    /// they are few: the hypervisor finds what is at the addresses then, as with a page that went and
+    /// came. To take a block away and attach it again takes the host longer than a call of the kernel's.
+    pub fn empties(&self, memory: Memory) -> Result<(), Error> {
+        /// A page of the hypervisor's own tables stays for each, 64 KiB at most.
+        const FEW: usize = 16;
+        let there = (self.ways().blocks).count(memory.base as usize);
+        match there <= FEW {
+            true => Ok(()),
+            false => self.release(memory),
+        }
+    }
+
     /// Gives the host back the page tables of a compartment that nothing is attached in any more. They
     /// are made again with the next entry.
     pub fn shed(&self) -> Result<(), Error> {
@@ -1753,6 +1767,47 @@ mod tests {
         fn set_area(&self, _: u32, _: &[u8]) -> Result<(), Error> {
             Ok(())
         }
+    }
+
+    /// The next program's pages are in the blocks that the last one's were in, unless those were many. What
+    /// is released goes in any case.
+    #[test]
+    fn x_nfr4_the_blocks_of_a_processs_own_memory_stay_for_its_next_program() {
+        let made =
+            Compartment::<Fake<false>>::new(SyscallTrap::Target, Ways::new(1 << 40)).unwrap();
+        // Nobody touches it: only where it would be counts.
+        let memory = Memory {
+            base: (1usize << 40) as *mut u8,
+            len: 64 * BLOCK,
+            write: true,
+        };
+        let guest = 1 << 30;
+        let blocks = || {
+            let mut regions = made.attached_from(0);
+            regions.retain(|&(_, len)| len == BLOCK);
+            regions
+        };
+        let program = |count: u64| {
+            for block in 0..count {
+                let to = guest + block * PAGE;
+                // SAFETY: the compartment runs nothing.
+                unsafe { made.attach_part(to, memory, block * BLOCK, PAGE, Access::READ) }.unwrap();
+            }
+            made.detach_part(guest, count * PAGE);
+            made.settle().unwrap();
+        };
+        let none = blocks().len();
+        program(16);
+        let few = blocks();
+        assert_eq!(few.len(), none + 16);
+        made.empties(memory).unwrap();
+        assert_eq!(blocks(), few);
+        program(17);
+        made.empties(memory).unwrap();
+        assert_eq!(blocks().len(), none);
+        program(3);
+        made.release(memory).unwrap();
+        assert_eq!(blocks().len(), none);
     }
 
     /// A process gets pages of its own from wherever the kernel had one free. They are taken up

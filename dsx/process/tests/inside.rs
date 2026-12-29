@@ -1857,9 +1857,128 @@ fn x_fr33_the_kernels_code_does_not_find_a_piece_that_the_kernel_freed() {
     guests.close(space, false);
 }
 
+/// The next child's process still has the pieces that the kernel's code used there for the last one: only
+/// the one with the last child's registers is asked for again. One that the kernel freed while the process
+/// waited is not found: the code reads what is there now.
+#[test]
+fn x_fr23_the_kernels_code_has_its_pieces_in_the_process_of_the_last_child() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    const RESULTS_AT: u64 = 0x60_0000;
+    const MAKER: u64 = u64::MAX;
+    /// So far from each other that none is given beside another.
+    const APART: u64 = 8 * VIEW;
+    /// How many pieces the kernel's code only reads, the last of which goes.
+    const READ: u64 = 6;
+    let (text, results) = (2 * PAGE, 3 * PAGE);
+    let (code, data, read) = (APART, 2 * APART, |piece: u64| (3 + piece) * APART);
+    let pool = Arc::new(Pool::create((3 + READ) * APART).unwrap());
+    for piece in 0..3 + READ {
+        pool.commit(piece * APART, VIEW).unwrap();
+    }
+    // As in the test behind this one.
+    let kernel_code = [
+        0x48, 0x8B, 0x47, 0x78, 0x48, 0x8B, 0x00, 0x48, 0x89, 0x47, 0x50, 0xC3,
+    ];
+    pool.write(code, &kernel_code).unwrap();
+    let base = pool.address(0) as u64;
+    // For each piece: mov rax, a word in it; syscall; mov [RESULTS_AT + 8 * piece], rax
+    let mut program = Vec::new();
+    for piece in 0..READ {
+        program.extend([0x48, 0xB8]);
+        program.extend((base + read(piece)).to_le_bytes());
+        program.extend([0x0F, 0x05, 0x48, 0x89, 0x04, 0x25]);
+        program.extend((RESULTS_AT as u32 + 8 * piece as u32).to_le_bytes());
+    }
+    // mov rax, a word of this process alone; syscall
+    program.extend([0x48, 0xB8]);
+    program.extend((&raw const OUTSIDE_ONLY as u64).to_le_bytes());
+    program.extend([0x0F, 0x05]);
+    pool.write(text, &program).unwrap();
+
+    let guests = Guests::new(HOST.into()).with_ahead(Mode::TakenOver);
+    guests.begin(&pool);
+    guests.on_wake(Box::new(|| {}));
+    assert!(guests.kernel_inside(&KernelPlace {
+        base,
+        len: pool.inside_len(),
+        code: code..code + PAGE,
+        constants: 0..0,
+    }));
+    let word = |at: u64| {
+        let mut bytes = [0; 8];
+        pool.read(at, &mut bytes).unwrap();
+        u64::from_le_bytes(bytes)
+    };
+    let mut last = None;
+    for child in 0..8u64 {
+        let queue = (4 + child % 4 * 2) * PAGE;
+        pool.write(queue, &[0; 2 * PAGE as usize]).unwrap();
+        for piece in 0..READ {
+            let value = 0xB000 + 0x100 * piece + child;
+            pool.write(read(piece), &value.to_le_bytes()).unwrap();
+        }
+        let space = guests.open(queue, 2).unwrap();
+        guests.begins(space, MAKER, None);
+        guests.map(space, CODE_AT, 1, text, Access::READ_EXECUTE);
+        guests.map(space, RESULTS_AT, 1, results, Access::READ_WRITE);
+        let thread = guests.thread_open(space).unwrap();
+        let pid = guests.host_ids()[&space];
+        assert!(
+            last.is_none_or(|last| last == pid),
+            "it has another process"
+        );
+        let entrance = Entrance {
+            stack: base + data + 0x2008 + child * PAGE,
+            door: base + data + 0xF000,
+            enter: base + code,
+        };
+        if !guests.enters(thread, entrance) {
+            eprintln!("skipped: this processor has too few addresses");
+            guests.close(space, false);
+            return;
+        }
+        let asked = guests.pieces_asked_for();
+        let mut registers: Registers = [0; REGISTERS];
+        (registers[IP], registers[FLAGS]) = (CODE_AT, 0x202);
+        let left = guests.run(1, thread, &mut registers, true, &AtomicU64::new(0));
+        assert_eq!(left, Left::Inside);
+        for piece in 0..READ {
+            let found = word(results + 8 * piece);
+            assert_eq!(found, 0xB000 + 0x100 * piece + child, "piece {piece}");
+        }
+        let asked = guests.pieces_asked_for() - asked;
+        match last {
+            None => assert!(asked >= READ, "a new process asked for {asked}"),
+            // The one with the registers, and the one that was freed.
+            Some(_) => assert!(asked <= 2, "the next child asked for {asked}"),
+        }
+        assert_eq!(guests.pieces_not_found(), 0);
+        last = guests.leaves(space, MAKER).then_some(pid);
+        assert_eq!(last.is_some(), child > 0);
+        guests.thread_close(thread);
+        guests.close(space, false);
+        while guests.leaving() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The process has emptied itself by now, or does so meanwhile.
+        if child % 2 == 1 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let gone = pool.give_back(read(READ - 1), VIEW).unwrap();
+        assert_eq!(gone.len(), 1);
+        guests.pieces_gone(&gone);
+        pool.commit(read(READ - 1), VIEW).unwrap();
+    }
+    let counts = guests.made_ahead();
+    assert_eq!((counts.kept, counts.used), (7, 6), "{counts:?}");
+}
+
 /// The process of a child that ended goes on as the next one's, in which the kernel's code runs too. The
 /// kernel is done with the child on the host by then, and its code finds what the kernel's memory holds
-/// now, by pieces that the process is given anew.
+/// now, also in the pieces that the process is given anew.
 #[test]
 fn x_fr23_the_next_child_has_the_kernels_code_in_the_process_of_the_last_one() {
     if !Compartment::available() {
