@@ -65,7 +65,8 @@ data class UnusedComponent(val className: String, val feature: String)
  * [MAX_REAPPLY] times within [REAPPLY_WINDOW_MILLIS] and logs it, rather than fight it
  * forever.
  *
- * Without Google Play services installed this does nothing. Not thread safe: the agent calls
+ * Without Google Play services installed this does nothing, and so it does with microG, which
+ * takes their package name but has none of these components. Not thread safe: the agent calls
  * it from its scheduler's thread.
  */
 class DesktopPlayServices(

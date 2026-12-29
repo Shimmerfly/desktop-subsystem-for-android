@@ -101,6 +101,7 @@ class DiagnosticsCollectorTest {
             "meminfo -a system",
             "meminfo -a com.google.android.gms",
             "meminfo -a com.google.android.gms.persistent",
+            "meminfo -a com.google.android.gms:persistent",
             "meminfo -a com.android.settings",
             "meminfo -a com.android.deskclock",
             "gfxinfo com.android.settings",
