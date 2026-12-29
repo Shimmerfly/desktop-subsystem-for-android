@@ -3164,7 +3164,7 @@ jobs:
           # An allocation that needs the free blocks the host is being told of waits for them and
           # gets them, instead of the kernel being out of memory with most of it free.
           grep -a "hosted_report: " "$RUNNER_TEMP/tests.txt" || true
-          if [ "$(grep -a -c "hosted_report: PASSED" "$RUNNER_TEMP/tests.txt")" -ne 2 ]; then
+          if [ "$(grep -a -c "hosted_report: PASSED" "$RUNNER_TEMP/tests.txt")" -ne 3 ]; then
             echo "an allocation did not get the free memory that a report held" >&2
             grep -a "hosted_report\|oom\|deadlocked on memory" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"

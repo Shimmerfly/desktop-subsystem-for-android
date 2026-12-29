@@ -167,6 +167,13 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 	return at == count ? 0 : -EIO;
 }
 
+/*
+ * Where the kernel's own reporting queues its rounds (schedule_delayed_work()), and so everybody here. A work that
+ * runs is not begun a second time meanwhile only where both come by the same queue: system_wq is another one, though
+ * it goes by the same name.
+ */
+#define rounds	system_percpu_wq
+
 /* It waits two seconds for more to be freed, which is no use to who has no memory. */
 bool hosted_report_now(void)
 {
@@ -175,7 +182,7 @@ bool hosted_report_now(void)
 		return false;
 	if (!delayed_work_pending(&reporting.work))
 		return false;
-	mod_delayed_work(system_wq, &reporting.work, 0);
+	mod_delayed_work(rounds, &reporting.work, 0);
 	return true;
 }
 
@@ -337,13 +344,13 @@ static void round(struct work_struct *work)
 void hosted_report_round(void)
 {
 	if (smp_load_acquire(&reports))
-		schedule_delayed_work(&reporting.work, 2 * HZ);
+		queue_delayed_work(rounds, &reporting.work, 2 * HZ);
 }
 
 #if defined(CONFIG_HOSTED_TEST_MEMORY) || defined(CONFIG_HOSTED_TEST_SHORTAGE)
 void hosted_report_round_now(void)
 {
-	mod_delayed_work(system_wq, &reporting.work, 0);
+	mod_delayed_work(rounds, &reporting.work, 0);
 	flush_delayed_work(&reporting.work);
 }
 #endif
