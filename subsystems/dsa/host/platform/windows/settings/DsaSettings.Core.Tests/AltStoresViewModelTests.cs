@@ -126,11 +126,43 @@ public class AltStoresViewModelTests
         Assert.Equal("Gapps_BlockedByMicrog", vm.GappsBlockedText);
     }
 
+    [Fact]
+    public async Task Fr43_microg_waits_for_a_restart_and_is_removed_from_its_row()
+    {
+        static string Microg(string fields) => Stores(false, fields + ",\"blocked_by\":null");
+        var cli = Cli()
+            .Answer("stores status --json", Microg("\"installed\":true,\"version\":\"0.3.18\",\"restart_needed\":false,\"user_app\":true"))
+            .Answer("stores install microg --json", Microg("\"installed\":true,\"version\":\"0.3.19\",\"restart_needed\":true,\"user_app\":false"))
+            .Answer("stores remove microg --json", Microg("\"installed\":false,\"version\":\"\",\"restart_needed\":true,\"user_app\":false"))
+            .Answer("gapps status --json", Gapps(false, "microg"));
+        var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
+        await vm.LoadAsync();
+        // An app of the user's goes on working, and Install makes it a part of the system.
+        Assert.Equal("AltStore_UserApp", vm.AltStores[3].Status);
+        Assert.True(vm.AltStores[3].CanInstall);
+        Assert.True(vm.AltStores[3].CanOpen);
+
+        await vm.InstallStoreAsync("microg");
+        var waiting = vm.AltStores[3];
+        Assert.Equal("AltStore_WaitsForRestart", waiting.Status);
+        Assert.True(waiting.RestartNeeded);
+        Assert.False(waiting.CanInstall);
+        Assert.False(waiting.CanOpen);
+        Assert.True(waiting.CanRemove);
+        Assert.All(vm.AltStores.Take(3), r => Assert.False(r.CanRemove));
+
+        await vm.RemoveMicrogAsync();
+        Assert.Contains("stores remove microg --json", cli.Calls);
+        Assert.Equal("AltStore_RemovedAtRestart", vm.AltStores[3].Status);
+        Assert.False(vm.AltStores[3].CanRemove);
+    }
+
     private static readonly string[] Keys =
     {
         "AltStoresHeader.Text", "AltStoresCard.Description", "AltStore_NotInstalled", "AltStore_Installed",
         "AltStore_InstalledVersion", "AltStore_Installing", "AltStore_Failed", "AltStoreInstallButton.Content",
         "AltStoreOpenButton.Content", "AltStore_BlockedByGooglePlay", "Gapps_BlockedByMicrog",
+        "AltStore_WaitsForRestart", "AltStore_RemovedAtRestart", "AltStore_UserApp",
     };
 
     [Theory]

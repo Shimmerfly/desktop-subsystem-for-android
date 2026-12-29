@@ -2853,6 +2853,15 @@ DSA does not ship or pass on Widevine.</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>Installed, version {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>Installed, version {0}. Restart Android to apply this.</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>Removed. Restart Android to apply this.</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>Installed as an app, version {0}. Install it again to make it part of Android. Its data stays.</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>Downloading and installing…</value>
   </data>
@@ -2866,10 +2875,10 @@ DSA does not ship or pass on Widevine.</value>
     <value>Open</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>Not available while Google Play is installed: microG takes the same package names. Remove Google Play first.</value>
+    <value>Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data.</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>Not available while microG is installed: Google Play takes the same package names. Uninstall microG first.</value>
+    <value>Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data.</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Games</value>

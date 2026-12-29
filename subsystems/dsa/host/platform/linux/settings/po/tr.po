@@ -1980,11 +1980,20 @@ msgstr "Alternatif mağazalar"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "DSA bir mağazayı resmi sitesinden indirir, kimin imzaladığını denetler ve diğer uygulamalar gibi yükler. DSA bu mağazaları içermez ve her ad kendi sahibinin ticari markasıdır. Yüklenen mağazalar diğer uygulamalar gibi uygulama listesinde görünür ve oradan kaldırılır."
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırın."
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "Yüklü, sürüm {0}. Uygulamak için Android'i yeniden başlatın."
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırın."
+msgid "Removed. Restart Android to apply this."
+msgstr "Kaldırıldı. Uygulamak için Android'i yeniden başlatın."
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "Uygulama olarak yüklü, sürüm {0}. Android'in bir parçası yapmak için yeniden yükleyin. Verileri kalır."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler."
 
 msgid "Installed, version {0}"
 msgstr "Yüklü, sürüm {0}"

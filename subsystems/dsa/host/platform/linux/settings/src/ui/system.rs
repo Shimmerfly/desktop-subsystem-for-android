@@ -1617,7 +1617,7 @@ fn alt_stores(
                 row.set_title_words(&store.name);
                 lock.set_subtitle_words(&view::alt_store_status(store, this, failure));
                 lock.set(!allowed.get());
-                install.set_visible(!store.installed);
+                install.set_visible(store.offers_install());
                 install.set_sensitive(store.can_install(busy));
                 open.set_visible(store.installed);
                 open.set_sensitive(store.can_open(busy));

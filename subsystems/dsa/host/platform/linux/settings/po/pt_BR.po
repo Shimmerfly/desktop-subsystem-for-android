@@ -1980,11 +1980,20 @@ msgstr "Lojas alternativas"
 msgid "DSA downloads a store from its official site, checks who signed it, and installs it like any other app. DSA does not ship these stores, and each name is a trademark of its owner. Installed stores appear in the app list like any other app, and you uninstall them there."
 msgstr "O DSA baixa uma loja do site oficial dela, verifica quem a assinou e a instala como qualquer outro app. O DSA não inclui essas lojas, e cada nome é marca registrada de seu proprietário. As lojas instaladas aparecem na lista de apps como qualquer outro app, e você as desinstala por lá."
 
-msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play first."
-msgstr "Indisponível enquanto o Google Play estiver instalado: o microG usa os mesmos nomes de pacote. Remova o Google Play primeiro."
+msgid "Installed, version {0}. Restart Android to apply this."
+msgstr "Instalado, versão {0}. Reinicie o Android para aplicar isto."
 
-msgid "Not available while microG is installed: Google Play takes the same package names. Uninstall microG first."
-msgstr "Indisponível enquanto o microG estiver instalado: o Google Play usa os mesmos nomes de pacote. Desinstale o microG primeiro."
+msgid "Removed. Restart Android to apply this."
+msgstr "Removido. Reinicie o Android para aplicar isto."
+
+msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
+msgstr "Instalado como app, versão {0}. Instale de novo para torná-lo parte do Android. Os dados são mantidos."
+
+msgid "Not available while Google Play is installed: microG takes the same package names. Remove Google Play and restart Android first. That deletes its accounts and data."
+msgstr "Indisponível enquanto o Google Play estiver instalado: o microG usa os mesmos nomes de pacote. Primeiro remova o Google Play e reinicie o Android. Isso exclui as contas e os dados dele."
+
+msgid "Not available while microG is installed: Google Play takes the same package names. Remove microG and restart Android first. That deletes its accounts and data."
+msgstr "Indisponível enquanto o microG estiver instalado: o Google Play usa os mesmos nomes de pacote. Primeiro remova o microG e reinicie o Android. Isso exclui as contas e os dados dele."
 
 msgid "Installed, version {0}"
 msgstr "Instalada, versão {0}"

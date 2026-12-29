@@ -2852,6 +2852,15 @@ DSA, Widevine'ı dağıtmaz veya başkasına aktarmaz.</value>
   <data name="AltStore_InstalledVersion" xml:space="preserve">
     <value>Yüklü, sürüm {0}</value>
   </data>
+  <data name="AltStore_WaitsForRestart" xml:space="preserve">
+    <value>Yüklü, sürüm {0}. Uygulamak için Android'i yeniden başlatın.</value>
+  </data>
+  <data name="AltStore_RemovedAtRestart" xml:space="preserve">
+    <value>Kaldırıldı. Uygulamak için Android'i yeniden başlatın.</value>
+  </data>
+  <data name="AltStore_UserApp" xml:space="preserve">
+    <value>Uygulama olarak yüklü, sürüm {0}. Android'in bir parçası yapmak için yeniden yükleyin. Verileri kalır.</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>İndiriliyor ve yükleniyor…</value>
   </data>
@@ -2865,10 +2874,10 @@ DSA, Widevine'ı dağıtmaz veya başkasına aktarmaz.</value>
     <value>Aç</value>
   </data>
   <data name="AltStore_BlockedByGooglePlay" xml:space="preserve">
-    <value>Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırın.</value>
+    <value>Google Play yüklüyken kullanılamaz: microG aynı paket adlarını kullanır. Önce Google Play'i kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler.</value>
   </data>
   <data name="Gapps_BlockedByMicrog" xml:space="preserve">
-    <value>microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırın.</value>
+    <value>microG yüklüyken kullanılamaz: Google Play aynı paket adlarını kullanır. Önce microG'yi kaldırıp Android'i yeniden başlatın. Bu, hesaplarını ve verilerini siler.</value>
   </data>
   <data name="NavGames.Content" xml:space="preserve">
     <value>Oyunlar</value>

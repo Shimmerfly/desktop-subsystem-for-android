@@ -17,7 +17,7 @@ struct StoresSection: View {
                 ManagedNote(detail: T("AltStoresNotAllowed.Text"))
             }
             ForEach(vm.stores, id: \.id) { store in
-                if store.installed {
+                if !vm.offersInstall(store) {
                     ButtonRow(title: store.name, detail: vm.status(store), action: T("AltStoreOpenButton.Content"),
                               enabled: vm.canOpen(store)) {
                         Task { await vm.open(store.id) }

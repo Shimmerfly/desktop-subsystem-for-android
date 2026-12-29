@@ -13,9 +13,15 @@ public struct AltStoreInfo: Equatable, Sendable {
     /// What stands in the way of installing it: `google_play` for microG while Google Play is
     /// installed, since both take the same package names; empty when nothing does.
     public var blockedBy: String
+    /// microG was installed or removed, and Android's next start applies it: it is a part of the
+    /// system, as Google Play is.
+    public var restartNeeded: Bool
+    /// microG is an app of the user's, as a DSA from before installed it. Installing it makes it a
+    /// part of the system and keeps its data.
+    public var userApp: Bool
 
     public init(id: String, name: String, package: String, homepage: String, installed: Bool, version: String,
-                blockedBy: String = "") {
+                blockedBy: String = "", restartNeeded: Bool = false, userApp: Bool = false) {
         self.id = id
         self.name = name
         self.package = package
@@ -23,6 +29,8 @@ public struct AltStoreInfo: Equatable, Sendable {
         self.installed = installed
         self.version = version
         self.blockedBy = blockedBy
+        self.restartNeeded = restartNeeded
+        self.userApp = userApp
     }
 
     /// The stores, as a service from before `dsa stores` would have listed them, so the item
@@ -50,7 +58,8 @@ public extension DsaService {
             guard !id.isEmpty else { return nil }
             return AltStoreInfo(id: id, name: s.string("name"), package: s.string("package"),
                                 homepage: s.string("homepage"), installed: s.bool("installed"),
-                                version: s.string("version"), blockedBy: s.string("blocked_by"))
+                                version: s.string("version"), blockedBy: s.string("blocked_by"),
+                                restartNeeded: s.bool("restart_needed"), userApp: s.bool("user_app"))
         }
     }
 
@@ -62,6 +71,12 @@ public extension DsaService {
     /// and installs it, starting Android first when it is not running.
     func installStore(_ id: String) async throws -> [AltStoreInfo] {
         DsaService.readStores(try await runJson(["stores", "install", id]))
+    }
+
+    /// Takes microG out of the system, from the next start of Android, which deletes its accounts
+    /// and data. A store is an app and is removed as one.
+    func removeMicrog() async throws -> [AltStoreInfo] {
+        DsaService.readStores(try await runJson(["stores", "remove", "microg"]))
     }
 
     /// Opens the installed store in a window of its own.
@@ -81,6 +96,7 @@ public final class StoresViewModel: ObservableObject {
 
     @Published public private(set) var stores: [AltStoreInfo] = AltStoreInfo.defaults
     @Published public private(set) var installing: String?
+    @Published private var removing = false
     @Published public private(set) var errors: [String: String] = [:]
     /// Run after microG is installed: microG and Google Play take the same package names, so
     /// the Google Play item reads where it stands again.
@@ -91,7 +107,7 @@ public final class StoresViewModel: ObservableObject {
         self.text = text
     }
 
-    public var isBusy: Bool { installing != nil }
+    public var isBusy: Bool { installing != nil || removing }
 
     /// What stands in the way of installing `store`, in the order every host checks: the
     /// organization's policy (`organization`, shown as managed by the organization), then
@@ -106,9 +122,14 @@ public final class StoresViewModel: ObservableObject {
     }
 
     public func canInstall(_ store: AltStoreInfo, allowed: Bool = true) -> Bool {
-        !isBusy && !store.installed && block(store, allowed: allowed).isEmpty
+        !isBusy && offersInstall(store) && block(store, allowed: allowed).isEmpty
     }
-    public func canOpen(_ store: AltStoreInfo) -> Bool { !isBusy && store.installed }
+    /// Whether the row has Install: also for a microG that is an app of the user's.
+    public func offersInstall(_ store: AltStoreInfo) -> Bool { !store.installed || store.userApp }
+    /// microG that waits for a restart is not there to open yet.
+    public func canOpen(_ store: AltStoreInfo) -> Bool { !isBusy && store.installed && !store.restartNeeded }
+    /// microG, a part of the system, is removed from its row; a store from the app list.
+    public func canRemove(_ store: AltStoreInfo) -> Bool { !isBusy && store.id == "microg" && store.installed }
 
     /// One line on where the store stands.
     public func status(_ store: AltStoreInfo, allowed: Bool = true) -> String {
@@ -120,6 +141,13 @@ public final class StoresViewModel: ObservableObject {
         }
         if block(store, allowed: allowed) == "google_play" && !store.installed {
             return text.get("AltStore_BlockedByGooglePlay")
+        }
+        if store.restartNeeded {
+            return store.installed ? text.format("AltStore_WaitsForRestart", store.version)
+                : text.get("AltStore_RemovedAtRestart")
+        }
+        if store.userApp {
+            return text.format("AltStore_UserApp", store.version)
         }
         if store.installed {
             return store.version.isEmpty ? text.get("AltStore_Installed") : text.format("AltStore_InstalledVersion", store.version)
@@ -134,16 +162,35 @@ public final class StoresViewModel: ObservableObject {
     }
 
     public func install(_ id: String, allowed: Bool = true) async {
-        guard !isBusy, let store = stores.first(where: { $0.id == id }),
+        guard let store = stores.first(where: { $0.id == id }),
               block(store, allowed: allowed).isEmpty else { return }
+        guard !isBusy else { return }
         installing = id
+        await change(id) { try await self.service.installStore(id) }
+        installing = nil
+        await followed(id)
+    }
+
+    /// Removes microG, which Android's next start applies and which deletes its accounts and data.
+    public func removeMicrog() async {
+        guard !isBusy else { return }
+        removing = true
+        await change("microg") { try await self.service.removeMicrog() }
+        removing = false
+        await followed("microg")
+    }
+
+    private func change(_ id: String, _ run: () async throws -> [AltStoreInfo]) async {
         errors[id] = nil
         do {
-            stores = try await service.installStore(id)
+            stores = try await run()
         } catch {
             errors[id] = Format.problem(text, error)
         }
-        installing = nil
+    }
+
+    /// Has the Google Play item read where it stands after a change of microG.
+    private func followed(_ id: String) async {
         if id == "microg" {
             await microgChanged?()
         }
