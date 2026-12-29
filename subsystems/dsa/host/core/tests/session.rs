@@ -37,6 +37,7 @@ use dsa_protocol::handshake::{guest_connect, local_hello, HandshakeError};
 use dsa_transport::memory::{self, MemoryConnector};
 use dsa_transport::stream::{FramedConnection, StreamSocket};
 use dsa_transport::{Closer, Connection, Connector, FrameSender, Listener, TransportError};
+use dsx_process::orders::Quiet;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -88,6 +89,8 @@ struct Guest {
     volume_watch: Option<VolumeChanged>,
     /// How many times the guest was to let go of what it does not use.
     let_go_of_unused: usize,
+    /// How quiet it was said to be the last time.
+    quiet: Option<Quiet>,
     opened: Vec<String>,
     /// Whether the guest can power itself off, and why its launcher cannot ask
     /// it, if it cannot.
@@ -352,8 +355,11 @@ impl TestGuest for FakeLauncher {
         changed().ring();
     }
 
-    fn let_go_of_unused(&mut self) {
-        self.0.lock().unwrap().let_go_of_unused += 1;
+    fn let_go_of_unused(&mut self, quiet: Quiet) {
+        let mut guest = self.0.lock().unwrap();
+        guest.let_go_of_unused += 1;
+        guest.quiet = Some(quiet);
+        drop(guest);
         changed().ring();
     }
 
@@ -3104,14 +3110,17 @@ fn nfr1_files_are_let_go_of_as_the_screen_goes_off_and_as_the_guest_dozes() {
 fn nfr1_what_going_into_doze_read_is_let_go_of_once_the_guest_dozes() {
     let (session, mut agent, launcher) = lifecycle_session(None);
     let let_go = || launcher.0.lock().unwrap().let_go_of_unused;
+    let quiet = || launcher.0.lock().unwrap().quiet;
     assert_eq!(next_body(&mut agent), screen(false));
     wait_until("the files are let go of", || let_go() == 1);
+    assert_eq!(quiet(), Some(Quiet::Soon));
     // The guest turns its screen off and goes into Doze, which reads files again.
     std::thread::sleep(DOZE_DELAY);
     assert_eq!(let_go(), 1);
     send_body(&mut agent, device_idle(true));
     assert!(session.wait_for(SessionState::Dozing, WAIT));
     wait_until("what that read is let go of", || let_go() == 2);
+    assert_eq!(quiet(), Some(Quiet::Rests));
     // The same word again says nothing new, and nothing goes on by itself.
     send_body(&mut agent, device_idle(true));
     std::thread::sleep(DOZE_DELAY * 3);
@@ -3148,6 +3157,7 @@ fn nfr1_files_are_let_go_of_again_when_a_wake_in_doze_ends() {
     wait_until("the alarm's files are let go of", || let_go() == 3);
     send_body(&mut agent, doze_wake_ended());
     wait_until("the push's files are let go of", || let_go() == 4);
+    assert_eq!(launcher.0.lock().unwrap().quiet, Some(Quiet::Rests));
     // Nothing goes on by itself afterwards.
     std::thread::sleep(DOZE_DELAY * 3);
     assert_eq!(let_go(), 4);
