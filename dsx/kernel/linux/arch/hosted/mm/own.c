@@ -932,6 +932,9 @@ void arch_free_page(struct page *page, int order)
 	/* A page given from a piece of a process's is freed alone, as it was given. */
 	if (!order)
 		own_page_freed(page_to_pfn(page));
+	/* It was filled and did not go to the program after all: the process gives back what it has there. */
+	if (!order && at && current->thread.filled == at && current->mm)
+		hosted_owner_goes(at, current->mm->context.space - 1, 0);
 	if (!hosted_host->page_owners || at >= hosted_host->memory_size)
 		return;
 	/* At its start the kernel frees all of its memory here once, which is no process's. */
@@ -1230,6 +1233,7 @@ ssize_t __wrap_mfill_atomic_copy(struct userfaultfd_ctx *ctx, unsigned long dst_
 				      ctx->mm == current->mm;
 	copied = __real_mfill_atomic_copy(ctx, dst_start, src_start, len, flags);
 	current->thread.fills_pages = false;
+	current->thread.filled = 0;
 	return copied;
 }
 
@@ -1272,6 +1276,52 @@ bool hosted_page_fills(const void *to, unsigned long count)
 void hosted_page_to_fill(void *page)
 {
 	clear_for_one(page);
+}
+
+struct page *hosted_page_of_room(void)
+{
+	struct page *page = hosted_is_inside() ? room_page() : NULL;
+
+	room_given(page);
+	return page;
+}
+
+bool hosted_page_filled_here(void *to, unsigned long from, const void *page)
+{
+#if defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_LOCK_WAIT)
+	struct mm_struct *mm = current->mm;
+	unsigned long at = __pa(to), space;
+	const struct hosted_owner *owner;
+	bool begun, whole;
+
+	if (!hosted_is_inside() || !hosted_page_fills(to, PAGE_SIZE) || at < current->thread.room_from ||
+	    at + PAGE_SIZE > current->thread.room_to)
+		return false;
+	space = mm->context.space - 1;
+	if (hosted_queue_fill(mm, at, from, &begun)) {
+		current->thread.filled = at;
+		return true;
+	}
+	if (begun) {
+		/*
+		 * What the process has there now is not zeros. It takes that back, and the page is as new as before
+		 * for whoever fills it next.
+		 */
+		hosted_owner_goes(at, space, 0);
+		hosted_host->page_drop(at, 1);
+		clear_for_one(to);
+		return false;
+	}
+	/* The first page of a piece, which the process has yet to hear of. The caller holds the one at `page`. */
+	owner = page ? hosted_owner_of(__pa(page)) : NULL;
+	whole = owner && hosted_owner_leaves(owner, space);
+	if (!whole || !hosted_queue_copy(mm, at, __pa(page)))
+		return false;
+	current->thread.filled = at;
+	return true;
+#else
+	return false;
+#endif
 }
 
 bool hosted_page_filled(void *to, const void *from)

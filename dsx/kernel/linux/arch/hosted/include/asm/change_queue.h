@@ -133,7 +133,8 @@ struct hosted_queue {
 	unsigned long needed;
 	/*
 	 * How many were queued up to the last one with which the kernel's code gave pages of the process's own
-	 * back (HOSTED_CHANGE_DROP). Until that is applied the host reads and writes none in the process.
+	 * back (HOSTED_CHANGE_DROP) or has one copied (HOSTED_CHANGE_COPY). Until that is applied the host reads and
+	 * writes none in the process.
 	 */
 	unsigned long dropped;
 	/*
@@ -170,6 +171,8 @@ struct hosted_offers {
 #define HOSTED_CHANGE_SLOT	32
 /* The process's own pages at that place are free: their memory is the host's again. They are nowhere by then. */
 #define HOSTED_CHANGE_DROP	(1UL << 12)
+/* The process's own page at `at`, which is new, holds what its own page at `guest` of the kernel's memory does then. */
+#define HOSTED_CHANGE_COPY	(1UL << 17)
 /* What is there is not written any more. */
 #define HOSTED_CHANGE_READ_ONLY	(1UL << 16)
 /*
@@ -477,7 +480,7 @@ HOSTED_STATIC void hosted_queue_put(struct hosted_queue *queue, unsigned long wr
 	HOSTED_STORE(change->flags, flags);
 	/* Whoever sees the count finds the change. */
 	__atomic_store_n(&queue->written, written + 1, __ATOMIC_RELEASE);
-	if (flags & HOSTED_CHANGE_DROP)
+	if (flags & (HOSTED_CHANGE_DROP | HOSTED_CHANGE_COPY))
 		__atomic_store_n(&queue->dropped, written + 1, __ATOMIC_RELEASE);
 	/* Behind the count: what has to be applied is there to be taken. */
 	if (!(flags & HOSTED_CHANGE_NOTED))
@@ -766,6 +769,24 @@ HOSTED_STATIC bool hosted_queue_gone(struct hosted_queue *queue, unsigned long a
 	if (done)
 		hosted_queue_put(queue, written, 0, pages, at,
 				 HOSTED_CHANGE_DROP | (at >> PAGE_SHIFT) << HOSTED_CHANGE_SLOT);
+	hosted_lock_let_go(&queue->turn, hosted_lock_me);
+	return done;
+}
+
+/*
+ * Has the process fill its own page at `at`, which is new and nowhere yet, with its own page at `from`: both as
+ * bytes of the kernel's memory. False when there is no room for that.
+ */
+HOSTED_STATIC bool hosted_queue_copied(struct hosted_queue *queue, unsigned long at, unsigned long from)
+{
+	unsigned long written;
+	bool done;
+
+	hosted_lock_take(&queue->turn, hosted_lock_me);
+	written = HOSTED_LOAD(queue->written);
+	done = HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS && hosted_queue_has_room(queue, written);
+	if (done)
+		hosted_queue_put(queue, written, from, 1, at, HOSTED_CHANGE_COPY);
 	hosted_lock_let_go(&queue->turn, hosted_lock_me);
 	return done;
 }

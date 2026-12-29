@@ -13,6 +13,7 @@
 
 #include <asm/barrier.h>
 #include <asm/direct.h>
+#include <asm/door.h>
 #include <asm/host.h>
 #include <asm/inside.h>
 #include <asm/own.h>
@@ -145,6 +146,37 @@ bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pag
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
 	done = hosted_queue_gone(queue, at, pages);
+	WRITE_ONCE(door->turn, 0);
+	local_irq_restore(flags);
+	return done;
+}
+
+bool hosted_queue_fill(struct mm_struct *mm, unsigned long at, unsigned long from, bool *begun)
+{
+	unsigned long beside = READ_ONCE(mm->context.room_at), guest = READ_ONCE(mm->context.room_guest);
+
+	*begun = false;
+	if (mm != current->mm || !beside || beside >> HOSTED_WHOLE_SHIFT != at >> HOSTED_WHOLE_SHIFT)
+		return false;
+	if (hosted_direct_fill(from, guest, at - beside, begun))
+		return true;
+	/* The process was told of the piece just before, with the page that this call filled first. */
+	return !*begun && hosted_queue_waits(mm) && hosted_ring(HOSTED_RINGS_CHANGES) &&
+	       hosted_direct_fill(from, guest, at - beside, begun);
+}
+
+bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long from)
+{
+	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
+	struct hosted_door *door = &current->thread.door;
+	unsigned long flags;
+	bool done;
+
+	if (!hosted_is_inside() || mm != current->mm || !READ_ONCE(queue->open))
+		return false;
+	local_irq_save(flags);
+	WRITE_ONCE(door->turn, 1);
+	done = hosted_queue_copied(queue, at, from);
 	WRITE_ONCE(door->turn, 0);
 	local_irq_restore(flags);
 	return done;

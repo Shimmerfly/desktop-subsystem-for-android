@@ -72,6 +72,13 @@ unsigned long hosted_direct_entry(unsigned long guest, unsigned long beside, uns
 				  unsigned long base);
 /* hosted_entry_written(), as above. `base` is where the other has it, and what is between is for nothing. */
 unsigned long hosted_direct_written(unsigned long guest, unsigned long, unsigned long, unsigned long base);
+/*
+ * In a compartment: has the kernel's code reach the new page that is `offset` bytes from the one that the program has
+ * at `beside`, by the entry at `entry` of a table that the program has no way to. As hosted_entry_new() finds the
+ * page. With `beside` 0 nothing is there any more. 0 when it was done. The page is at `at` then.
+ */
+unsigned long hosted_direct_show(unsigned long *entry, unsigned long beside, unsigned long offset,
+				 unsigned long base, unsigned long at);
 /* hosted_entry_unwritten(), the same way. */
 unsigned long hosted_direct_unwritten(unsigned long guest, unsigned long, unsigned long, unsigned long base);
 /*
@@ -96,6 +103,12 @@ struct hosted_direct_way {
 };
 extern const struct hosted_direct_way hosted_direct_ways[], hosted_direct_ways_end[];
 #endif
+
+/*
+ * Copies the page of the program's at `from` into the new page that is `offset` bytes from the one that it has at
+ * `beside`, before it has that page itself. False when it was not done: with `*begun` some of it may have been.
+ */
+bool hosted_direct_fill(unsigned long from, unsigned long beside, unsigned long offset, bool *begun);
 
 /*
  * Whether the window shows all of the `count` bytes from `address`, for a program whose addresses end

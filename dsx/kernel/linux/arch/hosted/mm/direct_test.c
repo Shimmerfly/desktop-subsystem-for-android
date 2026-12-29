@@ -47,7 +47,7 @@ static unsigned long goes_on(unsigned long fixup, unsigned long result, unsigned
 	return x0;
 }
 #else
-#define WAYS	13
+#define WAYS	14
 #define TOLD	true
 #define AC	0x40000
 
@@ -156,6 +156,8 @@ static const char *wrong_fixups(void)
 		return "a page that can only be read is said to be one that can be written";
 	if (goes_on(goes_to(way_in(hosted_direct_unwritten)), 0, 0, &old, &open, 0) != 1)
 		return "a page that can be written is said to be one that can only be read";
+	if (goes_on(goes_to(way_in(hosted_direct_show)), 0, 0, &old, &open, 0) != 1)
+		return "a page that the kernel's code does not reach is said to be reached";
 #endif
 #ifdef CONFIG_HOSTED_ARM64
 	if (goes_on(goes_to(way_in(hosted_direct_counter)), 9, 0, &old, &open, 0) != ~0UL)
@@ -171,6 +173,7 @@ static const char *wrong_outside(void)
 	static u8 registers[576] __aligned(64);
 	char to[8] = "before", from[8] = "after";
 	u32 word = 3, old = 3;
+	bool begun;
 #ifndef CONFIG_HOSTED_ARM64
 	unsigned long words[HOSTED_DOOR_WORDS] = {};
 #endif
@@ -186,6 +189,8 @@ static const char *wrong_outside(void)
 		return "a word was changed outside";
 	if (hosted_ring(0) || hosted_inside_send(0, HOSTED_IRQ_RESCHEDULE))
 		return "a processor is rung outside";
+	if (hosted_direct_fill(PAGE_SIZE, PAGE_SIZE, PAGE_SIZE, &begun) || begun)
+		return "a page of a program's is filled outside";
 	if (hosted_entry_new(PAGE_SIZE, 0, PAGE_SIZE) || hosted_entry_written(PAGE_SIZE) ||
 	    hosted_entry_unwritten(PAGE_SIZE))
 		return "the compartment's tables are written outside";

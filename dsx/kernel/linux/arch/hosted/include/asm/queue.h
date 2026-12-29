@@ -42,6 +42,16 @@ bool hosted_queue_unmap(struct mm_struct *mm, unsigned long guest, unsigned long
 bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pages);
 /* In the compartment of `mm`: whether its process has changes to apply that were queued so far. */
 bool hosted_queue_waits(struct mm_struct *mm);
+/*
+ * In the compartment of `mm`: copies the page that the program has at `from` to the place in its process's memory of
+ * the new page at `at` of the kernel's, which is of the piece that the process was told of. As hosted_direct_fill().
+ */
+bool hosted_queue_fill(struct mm_struct *mm, unsigned long at, unsigned long from, bool *begun);
+/*
+ * In the compartment of `mm`: has its process do that in its turn among the changes, with its own page at `from` of
+ * the kernel's memory. False when there is no room for that.
+ */
+bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long from);
 #else
 static inline unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest,
 					     unsigned long pages, unsigned long at,

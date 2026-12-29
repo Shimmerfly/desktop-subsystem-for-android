@@ -225,6 +225,7 @@ SYM_FUNC_END(hosted_direct_forget)
 #define PRESENT		0x1
 #define WRITABLE	0x2
 #define WRITABLE_BIT	1
+#define USER		0x4
 /* The process has memory for the whole piece that this page is in. */
 #define ROOM_BIT	9
 /* The top table's place in the compartment, and how much further on than their place the others are shown. */
@@ -375,6 +376,39 @@ SYM_FUNC_START(hosted_direct_unwritten)
 	ret
 SYM_FUNC_END(hosted_direct_unwritten)
 	WAY	.Lunwritten_begin, .Lunwritten_done, hosted_entry_not
+
+/*
+ * unsigned long hosted_direct_show(unsigned long *entry, unsigned long beside, unsigned long offset,
+ *				    unsigned long base, unsigned long at)
+ *
+ * The processor forgets what it remembers of `at` after the entry is written: it may have it from a thread that
+ * was here before. The host keeps a thread on one processor for as long as it runs the kernel's code.
+ */
+SYM_FUNC_START(hosted_direct_show)
+	movq	%r8, %rax
+	movabsq	$0x000ffffffffff000, %r11
+.Lshow_begin:
+	movl	%cs, %r8d
+	testb	$3, %r8b
+	jnz	.Lentry_not
+	xorl	%r9d, %r9d
+	testq	%rsi, %rsi
+	jz	1f
+	ENTRY_OF %rsi, %r8
+	movq	(%r8), %r9
+	testb	$WRITABLE, %r9b
+	jz	.Lentry_not
+	btrq	$ROOM_BIT, %r9
+	jnc	.Lentry_not
+	addq	%rdx, %r9
+	andq	$~USER, %r9
+1:	movq	%r9, (%rdi)
+	invlpg	(%rax)
+.Lshow_end:
+	xorl	%eax, %eax
+	ret
+SYM_FUNC_END(hosted_direct_show)
+	WAY	.Lshow_begin, .Lshow_end, hosted_entry_not
 
 SYM_CODE_START(hosted_entry_not)
 	movl	$1, %eax

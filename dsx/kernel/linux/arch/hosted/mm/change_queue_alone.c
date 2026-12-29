@@ -109,8 +109,8 @@ unsigned long alone_queue(struct hosted_queue *queue)
 	unsigned long done = hosted_queue_new(queue, 1, 0x1000, 2, 0x2000, 3);
 
 	return done + hosted_queue_unwritten(queue, 0x1000, 1) + hosted_queue_no_writes(queue, 0x1000, 1) +
-	       hosted_queue_nothing(queue, 0x1000, 1) +
-	       hosted_queue_gone(queue, 0x2000, 2) + hosted_queue_behind(queue);
+	       hosted_queue_nothing(queue, 0x1000, 1) + hosted_queue_gone(queue, 0x2000, 2) +
+	       hosted_queue_copied(queue, 0x3000, 0x2000) + hosted_queue_behind(queue);
 }
 
 bool alone_leaves(unsigned long at);

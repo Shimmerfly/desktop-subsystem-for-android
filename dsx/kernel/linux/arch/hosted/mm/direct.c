@@ -80,6 +80,46 @@ bool hosted_entry_new(unsigned long guest, unsigned long beside, unsigned long o
 #endif
 }
 
+#ifdef CONFIG_HOSTED_X86_64
+/*
+ * The table of the threads' slots (inside_x86_64.rs) covers 2 MiB, 1 GiB behind the compartment's first page. Its
+ * last entry leads to itself, and from here on there is one for each of this many processors.
+ */
+#define SHOWS		256
+#define SHOWS_MOST	255
+#define SLOTS_ON	(1UL << 30)
+#endif
+
+bool hosted_direct_fill(unsigned long from, unsigned long beside, unsigned long offset, bool *begun)
+{
+	*begun = false;
+#ifdef CONFIG_HOSTED_X86_64
+	{
+		unsigned long base = hosted_inside_window + HOSTED_INSIDE_GAP, user = window(from, PAGE_SIZE);
+		unsigned long table = base + SLOTS_ON, flags, at, left = PAGE_SIZE;
+		unsigned int cpu;
+		unsigned long *entry;
+
+		if (!user || !beside)
+			return false;
+		/* Nobody else uses the entry of this processor meanwhile. */
+		local_irq_save(flags);
+		cpu = raw_smp_processor_id();
+		entry = (unsigned long *)(table + 511 * PAGE_SIZE) + SHOWS + cpu;
+		at = table + (SHOWS + cpu) * PAGE_SIZE;
+		if (cpu < SHOWS_MOST && !hosted_direct_show(entry, beside, offset, base, at)) {
+			*begun = true;
+			left = hosted_direct_from((void *)at, (void *)user, PAGE_SIZE, HOSTED_DIRECT_TOLD);
+			hosted_direct_show(entry, 0, 0, base, at);
+		}
+		local_irq_restore(flags);
+		return !left;
+	}
+#else
+	return false;
+#endif
+}
+
 bool hosted_entry_written(unsigned long guest)
 {
 #ifdef CONFIG_HOSTED_X86_64

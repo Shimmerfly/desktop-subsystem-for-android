@@ -168,6 +168,8 @@ struct thread_struct {
 	unsigned long room_from, room_to;
 	/* The task fills new pages of its process's with others of its (UFFDIO_COPY, mm/own.c). */
 	bool fills_pages;
+	/* The page of its process's piece that it filled last, which the program does not have yet (mm/own.c), or 0. */
+	unsigned long filled;
 	/*
 	 * The task handles a fault of the process's own on an anonymous mapping: a large folio
 	 * of movable pages it allocates meanwhile is that process's memory (mm/own.c).

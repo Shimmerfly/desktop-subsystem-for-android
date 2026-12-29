@@ -651,7 +651,8 @@ static bool fills_at_once(unsigned long address, void *kernel)
 
 	if (offset_in_page(address) || !hold_page(&page, address, false, false))
 		return false;
-	done = page.elsewhere && hosted_page_filled(kernel, page.at);
+	done = page.elsewhere && (hosted_page_filled_here(kernel, address, page.at) ||
+				  hosted_page_filled(kernel, page.at));
 	let_go(&page);
 	return done;
 }
