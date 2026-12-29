@@ -453,6 +453,7 @@ fn nfr4_a_page_that_the_kernels_code_attached_is_the_processs_as_any_other() {
         guest,
         at: at * PAGE,
         own: at * PAGE,
+        filled: false,
     };
     space
         .apply(&code, [own(AT, 1, 1, Access::READ_WRITE), whole(AT, 1)])
@@ -480,6 +481,73 @@ fn nfr4_a_page_that_the_kernels_code_attached_is_the_processs_as_any_other() {
     space.apply(&code, [noted, forked]).unwrap();
     assert_eq!(code.0.borrow()[&there], (place, Access::READ));
     assert_eq!((code.read(AT), code.read(there)), (7, 9));
+
+    // It has the program write there again by itself. The process hears of that later too, so the next fork
+    // finds a page that is written.
+    for _ in 0..2 {
+        code.0
+            .borrow_mut()
+            .insert(there, (place, Access::READ_WRITE));
+        space.apply(&code, [noted, forked]).unwrap();
+        assert_eq!(code.0.borrow()[&there], (place, Access::READ));
+    }
+
+    // It has the program write there no more by itself, and then again. Nobody waits for either, and nothing is
+    // attached for the first.
+    let settled = code.2.get();
+    code.0
+        .borrow_mut()
+        .insert(there, (place, Access::READ_WRITE));
+    let unwritten = Change::Unwritten {
+        guest: there,
+        pages: 1,
+    };
+    space.apply(&code, [noted, unwritten]).unwrap();
+    assert_eq!(code.0.borrow()[&there], (place, Access::READ_WRITE));
+    space.apply(&code, [forked]).unwrap();
+    assert_eq!(
+        code.0.borrow()[&there],
+        (place, Access::READ_WRITE),
+        "the process knew of it"
+    );
+    assert_eq!(code.2.get(), settled + 2, "once for each time");
+
+    // It takes the page away by itself, and gives another of the piece at the same address. The first goes back
+    // to the host, and the second stays.
+    code.0.borrow_mut().remove(&there);
+    let taken = Change::Taken {
+        guest: there,
+        pages: 1,
+    };
+    let dropped = Change::Drop {
+        pages: 1,
+        at: 3 * PAGE,
+        own: 3 * PAGE,
+    };
+    let next = place + PAGE as usize;
+    code.0
+        .borrow_mut()
+        .insert(there, (next, Access::READ_WRITE));
+    let other = Change::Noted {
+        guest: there,
+        pages: 1,
+        at: 4 * PAGE,
+        own: 4 * PAGE,
+        access: Access::READ_WRITE,
+    };
+    space.apply(&code, [taken, dropped, other]).unwrap();
+    assert_eq!(code.0.borrow()[&there], (next, Access::READ_WRITE));
+    code.write(there, 9);
+    // As it was before, for what follows.
+    let back = [
+        Change::Unmap {
+            guest: there,
+            pages: 1,
+        },
+        own(there, 1, 3, Access::READ),
+    ];
+    space.apply(&code, back).unwrap();
+    assert_eq!(code.read(there), 0, "the page went back to the host");
 
     // It goes, and the page comes anew.
     let gone = [
@@ -648,6 +716,7 @@ fn nfr4_the_host_is_asked_once_for_all_the_pages_that_come_together() {
         guest: AT + 30 * PAGE,
         at: 16 * PAGE,
         own: 16 * PAGE,
+        filled: false,
     };
     space.apply(&asks, [maps(30, 16), whole]).unwrap();
     assert_eq!(asks.1.take(), 1, "the page and the rest of its piece");

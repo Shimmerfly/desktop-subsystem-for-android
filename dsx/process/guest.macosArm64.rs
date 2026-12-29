@@ -189,6 +189,11 @@ impl Process {
         self.apply()
     }
 
+    /// Whether pages of the process's own that the program has no more are yet to go back to the host.
+    fn owes_pages(&self) -> bool {
+        !self.held().1.drops_applied()
+    }
+
     /// Whether something that the kernel queued is to be applied by this thread, or it can go on without.
     fn is_behind(&self) -> bool {
         self.held().1.behind()

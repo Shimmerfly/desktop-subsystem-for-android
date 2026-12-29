@@ -100,7 +100,8 @@ struct Made {
     /// The page was copied just before, and the host has given its memory.
     there: bool,
     /// The kernel wants room for the whole piece of the page at `guest` ([`Change::Whole`]).
-    whole: bool,
+    /// With `true` the pages behind it are to be in memory.
+    whole: Option<bool>,
 }
 
 /// What is attached to one compartment, and from where.
@@ -506,8 +507,11 @@ impl AddressSpace {
         let mut making = Making::default();
         // The pages may have gone with everything else since the last pass.
         self.copied = None;
+        // The kernel's code writes no entry while one of these is to be applied.
+        let mut waited_for = false;
         for change in changes {
             let change = *change.borrow();
+            waited_for |= !change.is_note() && !matches!(change, Change::Drop { .. });
             let copied = self.copied.take();
             // The process maps pages of the pool alone, and is given pieces of all that the kernel has.
             change.check(match change {
@@ -588,7 +592,7 @@ impl AddressSpace {
                             access,
                         },
                         there: copied == Some(own) && pages == 1,
-                        whole: false,
+                        whole: None,
                     });
                 }
                 Change::Noted {
@@ -598,14 +602,16 @@ impl AddressSpace {
                     access,
                     ..
                 } => self.note(to, guest, (pages, own), access),
-                Change::Whole { guest, own, .. } => match making.0.last_mut() {
+                Change::Whole {
+                    guest, own, filled, ..
+                } => match making.0.last_mut() {
                     // Nearly always the page that is mapped just before.
                     Some(last) if (last.guest, last.run.at, last.run.pages) == (guest, own, 1) => {
-                        last.whole = true;
+                        last.whole = Some(filled);
                     }
                     _ => {
                         self.make(to, &mut making, &mut gone)?;
-                        self.make_whole(to, guest, own)?;
+                        self.make_whole(to, guest, own, filled)?;
                     }
                 },
                 Change::Bring {
@@ -675,11 +681,24 @@ impl AddressSpace {
                     );
                 }
                 Change::Unmap { guest, pages } => self.take(to, guest, pages)?,
-                Change::ReadOnly { guest, pages } => self.read_only(to, guest, pages)?,
+                Change::ReadOnly { guest, pages } => self.read_only(to, guest, pages, false)?,
+                Change::Unwritten { guest, pages } => self.read_only(to, guest, pages, true)?,
+                Change::Taken { guest, pages } => {
+                    let gone = self.forget(guest, pages);
+                    // Another thread may have come while the kernel's code did it.
+                    self.left |= !gone.is_empty();
+                    for (start, run) in &gone {
+                        to.taken(*start, run.pages * PAGE);
+                    }
+                    self.leave(to, gone)?;
+                }
             }
         }
         self.make(to, &mut making, &mut gone)?;
         self.drop_own(to, &mut gone)?;
+        if waited_for {
+            to.tidy();
+        }
         self.left = false;
         let refused = self.refused;
         to.settle_after(&|| {
@@ -711,7 +730,7 @@ impl AddressSpace {
                 wanted.add(run.at, run.pages * PAGE);
             }
         }
-        for one in making.0.iter().filter(|one| one.whole) {
+        for one in making.0.iter().filter(|one| one.whole.is_some()) {
             let first = one.run.at - one.run.at % WHOLE;
             wanted.add(first, WHOLE.min(len - first));
         }
@@ -732,9 +751,9 @@ impl AddressSpace {
         for one in making.0.drain(..) {
             self.put_there(to, one.guest, one.run, there || one.there)?;
             match one.whole {
-                true if there => to.has_room(one.guest),
-                true => self.make_whole(to, one.guest, one.run.at)?,
-                false => {}
+                Some(fill) if there => to.has_room(one.guest, fill),
+                Some(fill) => self.make_whole(to, one.guest, one.run.at, fill)?,
+                None => {}
             }
         }
         Ok(())
@@ -989,7 +1008,7 @@ impl AddressSpace {
     }
 
     /// Knows from now on of `pages` pages of the process's own, from `at` of its memory, that the kernel's
-    /// code attached at `guest`.
+    /// code attached at `guest`, or whose access it changed there. Either all are new or none is.
     fn note<T: Attach>(
         &mut self,
         to: &T,
@@ -1004,8 +1023,17 @@ impl AddressSpace {
             at,
             access,
         };
+        let before = self.runs.forget(guest, pages);
         self.runs.add(guest, run);
-        to.noted(guest, pages * PAGE);
+        if before.is_empty() {
+            to.noted(guest, pages * PAGE);
+        }
+        debug_assert!(
+            before
+                .iter()
+                .all(|(was_at, was)| was.from == from && was.at == at + (was_at - guest)),
+            "the kernel's code wrote the entry of another page: {before:x?}"
+        );
     }
 
     /// Notes what the kernel's code attached and the process has not heard of yet, of the changes that nobody
@@ -1023,12 +1051,24 @@ impl AddressSpace {
             change.check(self.pool.len());
             self.note(to, guest, (pages, own), access);
         }
+        if let Change::Taken { guest, pages } = *change {
+            change.check(self.pool.len());
+            for (start, run) in self.forget(guest, pages) {
+                to.taken(start, run.pages * PAGE);
+            }
+        }
     }
 
     /// Has the host promise memory for the piece that the process's own page at `at` is in, which is at
     /// `guest`, and says so there. Where that page is not there, or the host has none to promise, the kernel
     /// goes on having each page put there.
-    fn make_whole<T: Attach>(&mut self, to: &T, guest: u64, at: u64) -> Result<(), T::Error> {
+    fn make_whole<T: Attach>(
+        &mut self,
+        to: &T,
+        guest: u64,
+        at: u64,
+        fill: bool,
+    ) -> Result<(), T::Error> {
         let there = |(_, run): &(u64, Run)| run.from == Source::Own && run.at == at;
         if !self.attached(guest, 1).first().is_some_and(there) {
             return Ok(());
@@ -1040,7 +1080,7 @@ impl AddressSpace {
             Err(why) if is_refusal(&why) => {}
             done => {
                 done?;
-                to.has_room(guest);
+                to.has_room(guest, fill);
             }
         }
         Ok(())
@@ -1048,8 +1088,14 @@ impl AddressSpace {
 
     /// Has the process write nothing of what is attached in `pages` pages from `guest`. The pages
     /// stay where they are, so nothing is counted, made or let go of but the views of files that
-    /// could be written.
-    fn read_only<T: Attach>(&mut self, to: &T, guest: u64, pages: u64) -> Result<(), T::Error> {
+    /// could be written. With `done` the page tables say so already.
+    fn read_only<T: Attach>(
+        &mut self,
+        to: &T,
+        guest: u64,
+        pages: u64,
+        done: bool,
+    ) -> Result<(), T::Error> {
         let written = self.attached(guest, pages).into_iter();
         for (start, run) in written.filter(|(_, run)| run.access.write) {
             let run = Run {
@@ -1060,8 +1106,10 @@ impl AddressSpace {
                 self.put(to, start, run)?;
                 continue;
             }
-            self.attach(to, start, run)?;
-            self.left = true;
+            if !done {
+                self.attach(to, start, run)?;
+                self.left = true;
+            }
             self.runs.forget(start, run.pages);
             self.runs.add(start, run);
         }

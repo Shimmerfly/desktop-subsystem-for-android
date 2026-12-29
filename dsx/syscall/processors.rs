@@ -108,6 +108,10 @@ pub struct Processor {
     pub inside: AtomicBool,
     /// The last telling to forget where the page tables led that it followed.
     pub forgot: AtomicU64,
+    /// What the kernel's code in the compartment had taken away by itself ([`Visits::took`]) when it forgot last.
+    ///
+    /// [`Visits::took`]: crate::partition::Visits::took
+    pub forgot_took: AtomicU64,
     /// It remembers a way that the page tables do not have any more.
     pub outdated: AtomicBool,
     /// The [`Hypervisor::clock`] its counter was set for, or [`UNSET`].
@@ -718,6 +722,7 @@ impl Processors {
                 since: AtomicU64::new(0),
                 inside: AtomicBool::new(false),
                 forgot: AtomicU64::new(0),
+                forgot_took: AtomicU64::new(0),
                 outdated: AtomicBool::new(self.forgets_first),
                 clock: AtomicU64::new(UNSET),
                 #[cfg(feature = "counts")]

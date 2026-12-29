@@ -19,6 +19,17 @@ unsigned long hosted_pieces_again(void);
  * False when it does not, or the page is for something else: the caller copies then.
  */
 bool hosted_page_filled(void *to, const void *from);
+/*
+ * In a program's compartment: the next page of the piece that its process has room for (mm/own.c), for
+ * hosted_page_filled_here(). NULL for none.
+ */
+struct page *hosted_page_of_room(void);
+/*
+ * As hosted_page_filled(), with what the program has at its address `from`, which is `page` of the kernel's memory,
+ * and by the kernel's code in the compartment alone. False, with the new page as it was, where that is not to be
+ * had so.
+ */
+bool hosted_page_filled_here(void *to, unsigned long from, const void *page);
 /* Whether the task fills such a page by copying `count` bytes to `to`. */
 bool hosted_page_fills(const void *to, unsigned long count);
 /*

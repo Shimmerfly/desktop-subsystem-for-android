@@ -224,14 +224,16 @@ SYM_FUNC_END(hosted_direct_forget)
 /* What the host and this know of the program's tables (dsx/syscall/x86_64.rs, tables.rs, inside_x86_64.rs). */
 #define PRESENT		0x1
 #define WRITABLE	0x2
+#define WRITABLE_BIT	1
+#define USER		0x4
 /* The process has memory for the whole piece that this page is in. */
 #define ROOM_BIT	9
 /* The top table's place in the compartment, and how much further on than their place the others are shown. */
 #define TOP_TABLE	0x1000
 #define TABLES_ON	0x40000000
 
-/* Where the last table's entry for `guest` is, to `entry`. To .Lentry_not where a table is missing. */
-.macro ENTRY_OF guest:req, entry:req
+/* Where the last table's entry for `guest` is, to `entry`. To `none` where a table is missing. */
+.macro ENTRY_OF guest:req, entry:req, none=.Lentry_not
 	leaq	TOP_TABLE(%rcx), %r10
 	.irp	covers, 39, 30, 21
 	movq	\guest, \entry
@@ -239,7 +241,7 @@ SYM_FUNC_END(hosted_direct_forget)
 	andl	$511, \entry\()d
 	movq	(%r10, \entry, 8), \entry
 	testb	$PRESENT, \entry\()b
-	jz	.Lentry_not
+	jz	\none
 	andq	%r11, \entry
 	leaq	TABLES_ON(%rcx, \entry), %r10
 	.endr
@@ -296,8 +298,31 @@ SYM_FUNC_END(hosted_direct_load)
 	WAY	.Lload_begin, .Lload_end, hosted_direct_not
 
 /*
- * unsigned long hosted_direct_entry(unsigned long guest, unsigned long beside, unsigned long offset,
- *				     unsigned long base)
+ * unsigned long hosted_direct_room(unsigned long beside, unsigned long *entry, unsigned long, unsigned long base)
+ *
+ * The program's tables are at `base` as the kernel's code has them.
+ */
+SYM_FUNC_START(hosted_direct_room)
+	movabsq	$0x000ffffffffff000, %r11
+.Lroom_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lentry_not
+	ENTRY_OF %rdi, %r8
+	movq	(%r8), %r9
+	testb	$WRITABLE, %r9b
+	jz	.Lentry_not
+	btrq	$ROOM_BIT, %r9
+	jnc	.Lentry_not
+.Lroom_end:
+	movq	%r9, (%rsi)
+	xorl	%eax, %eax
+	ret
+SYM_FUNC_END(hosted_direct_room)
+	WAY	.Lroom_begin, .Lroom_end, hosted_entry_not
+
+/*
+ * unsigned long hosted_direct_entry(unsigned long guest, unsigned long entry, unsigned long, unsigned long base)
  *
  * The one write is what the function does, and what the register holds after it says whether it did.
  */
@@ -307,16 +332,9 @@ SYM_FUNC_START(hosted_direct_entry)
 	movl	%cs, %eax
 	testb	$3, %al
 	jnz	.Lentry_not
-	ENTRY_OF %rsi, %r8
-	movq	(%r8), %r9
-	testb	$WRITABLE, %r9b
-	jz	.Lentry_not
-	btrq	$ROOM_BIT, %r9
-	jnc	.Lentry_not
-	addq	%rdx, %r9
 	ENTRY_OF %rdi, %r8
 	xorl	%eax, %eax
-	lock cmpxchgq %r9, (%r8)
+	lock cmpxchgq %rsi, (%r8)
 .Lentry_done:
 	ret
 .Lentry_not:
@@ -324,6 +342,95 @@ SYM_FUNC_START(hosted_direct_entry)
 	ret
 SYM_FUNC_END(hosted_direct_entry)
 	WAY	.Lentry_begin, .Lentry_done, hosted_entry_not
+
+/*
+ * unsigned long hosted_direct_taken(unsigned long guest, unsigned long, unsigned long, unsigned long base)
+ *
+ * Where nothing is there, or no table, it is done.
+ */
+SYM_FUNC_START(hosted_direct_taken)
+	movabsq	$0x000ffffffffff000, %r11
+.Ltaken_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lentry_not
+	ENTRY_OF %rdi, %r8, .Ltaken_done
+	movq	$0, (%r8)
+.Ltaken_done:
+	xorl	%eax, %eax
+	ret
+SYM_FUNC_END(hosted_direct_taken)
+	WAY	.Ltaken_begin, .Ltaken_done, hosted_entry_not
+
+/*
+ * unsigned long hosted_direct_written(unsigned long guest, unsigned long, unsigned long, unsigned long base)
+ *
+ * As above. The entry is read once and written only if it is the same still. One whose page may be run has its
+ * highest bit clear, as one has that is not there.
+ */
+SYM_FUNC_START(hosted_direct_written)
+	movabsq	$0x000ffffffffff000, %r11
+.Lwritten_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lentry_not
+	ENTRY_OF %rdi, %r8
+	movq	(%r8), %rax
+	testb	$PRESENT, %al
+	jz	.Lentry_not
+	testq	%rax, %rax
+	jns	.Lentry_not
+	movq	%rax, %rsi
+	movq	%rax, %r9
+	orq	$WRITABLE, %r9
+	lock cmpxchgq %r9, (%r8)
+.Lwritten_done:
+	xorq	%rsi, %rax
+	ret
+SYM_FUNC_END(hosted_direct_written)
+	WAY	.Lwritten_begin, .Lwritten_done, hosted_entry_not
+
+/*
+ * unsigned long hosted_direct_unwritten(unsigned long guest, unsigned long, unsigned long, unsigned long base)
+ *
+ * As above. Where nothing is there is nothing to write to, so that is done too. The process may put a mark into the
+ * entry meanwhile, which stays.
+ */
+SYM_FUNC_START(hosted_direct_unwritten)
+	movabsq	$0x000ffffffffff000, %r11
+.Lunwritten_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lentry_not
+	ENTRY_OF %rdi, %r8, .Lunwritten_done
+	testb	$PRESENT, (%r8)
+	jz	.Lunwritten_done
+	lock btrq $WRITABLE_BIT, (%r8)
+.Lunwritten_done:
+	xorl	%eax, %eax
+	ret
+SYM_FUNC_END(hosted_direct_unwritten)
+	WAY	.Lunwritten_begin, .Lunwritten_done, hosted_entry_not
+
+/*
+ * unsigned long hosted_direct_show(unsigned long *entry, unsigned long page, unsigned long at)
+ *
+ * The processor forgets what it remembers of `at` after the entry is written: it may have it from a thread that
+ * was here before. The host keeps a thread on one processor for as long as it runs the kernel's code.
+ */
+SYM_FUNC_START(hosted_direct_show)
+	andq	$~USER, %rsi
+.Lshow_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lentry_not
+	movq	%rsi, (%rdi)
+	invlpg	(%rdx)
+.Lshow_end:
+	xorl	%eax, %eax
+	ret
+SYM_FUNC_END(hosted_direct_show)
+	WAY	.Lshow_begin, .Lshow_end, hosted_entry_not
 
 SYM_CODE_START(hosted_entry_not)
 	movl	$1, %eax

@@ -78,6 +78,8 @@ pub struct Tables<F> {
     free: Vec<u32>,
     /// Tables with no entry that a processor may still remember the way to.
     left: Vec<u32>,
+    /// Where tables are that may have no entry since [`Tables::taken`], by an address of each.
+    bare: Vec<u64>,
     window: Option<Window>,
     format: PhantomData<F>,
 }
@@ -120,6 +122,7 @@ impl<F: Format> Tables<F> {
             live: Vec::new(),
             free: Vec::new(),
             left: Vec::new(),
+            bare: Vec::new(),
             window: None,
             format: PhantomData,
         }
@@ -163,8 +166,15 @@ impl<F: Format> Tables<F> {
             .flat_map(|chunk| chunk.bytes().chunks_exact(PAGE as usize))
             .zip((0..).step_by(ENTRIES as usize))
             .zip(&self.live);
+        // Those that count none may have some that are yet to be noted.
+        let bare: Vec<u32> = (self.bare.iter())
+            .filter_map(|&guest| self.way(guest)[3].flatten())
+            .map(|table| table * ENTRIES as u32)
+            .collect();
         // One that has none may never have been touched, and to look would have it take memory.
-        let entries = (tables.filter(|(_, &live)| live != 0)).flat_map(|((table, first), _)| {
+        let there = |first: u32, live: u16| live != 0 || bare.contains(&first);
+        let there = tables.filter(|&((_, first), &live)| there(first, live));
+        let entries = there.flat_map(|((table, first), _)| {
             let words = table.chunks_exact(8);
             (first..)
                 .zip(words.map(|word| u64::from_ne_bytes(word.try_into().expect("eight bytes"))))
@@ -244,8 +254,6 @@ impl<F: Format> Tables<F> {
 
     /// The page that the entry for `guest` leads to, where there is one. An address of the kernel's
     /// has none here: the top table leads it to ring 0's own table.
-    #[cfg(feature = "counts")]
-    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     pub fn leads(&self, guest: u64) -> Option<u64> {
         if guest >= F::USER_END {
             return None;
@@ -338,6 +346,30 @@ impl<F: Format> Tables<F> {
             debug_assert_ne!(entry, 0, "nothing was written for {guest:#x}");
             self.live[last as usize] += 1;
         }
+    }
+
+    /// Counts the entries that the kernel's code took away for `pages` pages from `guest`. It may have written others
+    /// there since that it has yet to say, so a table stays though it counts none ([`Tables::tidy`]).
+    pub fn taken(&mut self, guest: u64, pages: u64) {
+        for guest in (guest..).step_by(PAGE as usize).take(pages as usize) {
+            let last = self.way(guest)[3].flatten().expect("its table is there");
+            let live = &mut self.live[last as usize];
+            *live -= 1;
+            if *live == 0 {
+                self.bare.push(guest);
+            }
+        }
+    }
+
+    /// Takes the tables that [`Tables::taken`] left without an entry out of those above them, once every entry
+    /// that the kernel's code wrote is noted and it writes none. Whether there was one.
+    pub fn tidy(&mut self) -> bool {
+        let left = self.left.len();
+        for guest in std::mem::take(&mut self.bare) {
+            let way = self.way(guest);
+            self.prune(guest, &way);
+        }
+        self.left.len() != left
     }
 
     /// Says to the kernel's code, in the entry for `guest`, that the process has room for the whole piece the
@@ -642,7 +674,6 @@ mod tests {
         assert_eq!(kept.map(|at| word(&tables, at)), [7, 7]);
     }
 
-    #[cfg(feature = "counts")]
     #[test]
     fn x_fr33_an_address_of_the_kernels_leads_to_no_page_of_the_process() {
         let mut tables = Tables::new();
@@ -675,6 +706,34 @@ mod tests {
         assert_eq!(at(&tables, GUEST), 0x4000_0001);
         tables.take(GUEST, GUEST + 2 * PAGE, |_| ());
         assert_eq!(used(&tables), 0);
+    }
+
+    /// The kernel's code takes an entry away and writes another into the same table before the process hears of
+    /// either. The table stays until the process has heard of all, also as it is folded meanwhile.
+    #[test]
+    fn nfr4_a_table_stays_until_all_that_the_kernels_code_wrote_there_is_noted() {
+        let mut tables = Tables::new();
+        put(&mut tables, GUEST, 1, 0x4000_0000);
+        let last = tables.way(GUEST)[3].unwrap();
+        let write = |tables: &Tables, page: u64, entry| {
+            let word = tables.entry(last, GUEST + page * PAGE, 12);
+            word.store(entry, Ordering::SeqCst);
+        };
+        write(&tables, 0, 0);
+        write(&tables, 1, 0x4000_1001);
+        tables.taken(GUEST, 1);
+        tables.fold();
+        tables.unfold(|_, _| ());
+        assert_eq!(at(&tables, GUEST + PAGE), 0x4000_1001);
+        tables.noted(GUEST + PAGE, 1);
+        assert!(!tables.tidy(), "it has an entry");
+        assert_eq!(at(&tables, GUEST + PAGE), 0x4000_1001);
+        write(&tables, 1, 0);
+        tables.taken(GUEST + PAGE, 1);
+        assert_eq!(used(&tables), 3);
+        assert!(tables.tidy());
+        assert_eq!(used(&tables), 0);
+        assert!(!tables.tidy());
     }
 
     #[test]

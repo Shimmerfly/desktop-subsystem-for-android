@@ -710,8 +710,16 @@ impl Attach for Timed<'_> {
         self.to.noted(guest, len);
     }
 
-    fn has_room(&self, guest: u64) {
-        self.to.has_room(guest);
+    fn taken(&self, guest: u64, len: u64) {
+        self.to.taken(guest, len);
+    }
+
+    fn tidy(&self) {
+        self.to.tidy();
+    }
+
+    fn has_room(&self, guest: u64, fill: bool) {
+        self.to.has_room(guest, fill);
     }
 
     fn release(&self, memory: Memory) -> Result<(), Self::Error> {

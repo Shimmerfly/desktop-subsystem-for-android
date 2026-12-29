@@ -133,9 +133,18 @@ struct hosted_queue {
 	unsigned long needed;
 	/*
 	 * How many were queued up to the last one with which the kernel's code gave pages of the process's own
-	 * back (HOSTED_CHANGE_DROP). Until that is applied the host reads and writes none in the process.
+	 * back (HOSTED_CHANGE_DROP) or has one copied (HOSTED_CHANGE_COPY). Until that is applied the host reads and
+	 * writes none in the process.
 	 */
 	unsigned long dropped;
+	/*
+	 * How often a thread of the process began to run in the compartment, and how often one was done with that:
+	 * the host counts both. And how often the kernel's code took something from the process's tables there by
+	 * itself, for a thread that was not in there then: its processor forgets the tables before it runs again. The
+	 * host counts nobody where the kernel's code has no way to the tables. The last word is the kernel's: how many
+	 * pages the process is to give back that no thread leaves the compartment for (hosted_queue_gone()).
+	 */
+	unsigned long entered, left, took, owed;
 	struct hosted_change changes[];
 };
 
@@ -163,11 +172,14 @@ struct hosted_offers {
 #define HOSTED_CHANGE_SLOT	32
 /* The process's own pages at that place are free: their memory is the host's again. They are nowhere by then. */
 #define HOSTED_CHANGE_DROP	(1UL << 12)
+/* The process's own page at `at`, which is new, holds what its own page at `guest` of the kernel's memory does then. */
+#define HOSTED_CHANGE_COPY	(1UL << 17)
 /* What is there is not written any more. */
 #define HOSTED_CHANGE_READ_ONLY	(1UL << 16)
 /*
  * With HOSTED_CHANGE_MAP and HOSTED_CHANGE_OWN: the pages are in the process's tables already, which the
- * kernel's code wrote (hosted_queue_at_once()).
+ * kernel's code wrote (hosted_queue_at_once(), hosted_queue_written()). With HOSTED_CHANGE_READ_ONLY: the tables
+ * say that too, and by itself that nothing is there (hosted_queue_takes()).
  */
 #define HOSTED_CHANGE_NOTED	(1UL << 19)
 /*
@@ -175,18 +187,37 @@ struct hosted_offers {
  * says so in the entry of that page, which is at `guest`. Room takes no memory.
  */
 #define HOSTED_CHANGE_WHOLE	(1UL << 20)
+/* With it: the process is to have memory for the pages of the piece behind that one, which it touches next. */
+#define HOSTED_CHANGE_FILLED	(1UL << 21)
 /* How large such a piece is, the least that a host gives room for at once. */
 #define HOSTED_WHOLE_SHIFT	16
 /* Nothing is there any more. */
 #define HOSTED_CHANGE_NOTHING	0UL
 
 /*
- * In the compartment, and the one part of this that each processor has its own way for: has the program's
- * tables lead from `guest`, where they have nothing, to the page that is `offset` bytes from the one they have
- * at `beside`, to be read and written. False, with nothing done, where they have something, where a table is
- * missing, where the process has not said that there is room, and outside of the compartment.
+ * In the compartment, and the part of this that each processor has its own way for: the entry that the program's
+ * tables have at `beside`, where the process said that it has room for the whole piece of the page there, and that
+ * page is read and written. An entry for any other page of the piece is as many bytes further on. 0 for none.
  */
-bool hosted_entry_new(unsigned long guest, unsigned long beside, unsigned long offset);
+unsigned long hosted_entry_of_room(unsigned long beside);
+/*
+ * The same way: has the program's tables have `entry` for `guest`, where they have nothing. False, with nothing
+ * done, where they have something, where a table is missing, and outside of the compartment.
+ */
+bool hosted_entry_new(unsigned long guest, unsigned long entry);
+/*
+ * As above: has the program write to the page that its tables have at `guest`, which it could only read, or could
+ * write already. False, with nothing done, where they have none or one whose bytes may be run, and outside of the
+ * compartment.
+ */
+bool hosted_entry_written(unsigned long guest);
+/*
+ * As above: has the program write to nothing at `guest`, whatever its tables have there. False, with nothing done,
+ * outside of the compartment. A processor may remember the entry as it was.
+ */
+bool hosted_entry_unwritten(unsigned long guest);
+/* As that: has the program's tables have nothing for `guest`. */
+bool hosted_entry_taken(unsigned long guest);
 
 /*
  * Where the bytes of one page of the kernel's memory are. `space` is 0 when they are there, or
@@ -456,7 +487,7 @@ HOSTED_STATIC void hosted_queue_put(struct hosted_queue *queue, unsigned long wr
 	HOSTED_STORE(change->flags, flags);
 	/* Whoever sees the count finds the change. */
 	__atomic_store_n(&queue->written, written + 1, __ATOMIC_RELEASE);
-	if (flags & HOSTED_CHANGE_DROP)
+	if (flags & (HOSTED_CHANGE_DROP | HOSTED_CHANGE_COPY))
 		__atomic_store_n(&queue->dropped, written + 1, __ATOMIC_RELEASE);
 	/* Behind the count: what has to be applied is there to be taken. */
 	if (!(flags & HOSTED_CHANGE_NOTED))
@@ -547,6 +578,11 @@ HOSTED_INLINE unsigned long hosted_queue_new(struct hosted_queue *queue, unsigne
 struct hosted_beside {
 	/* Where it is in the kernel's memory, and in the process's. */
 	unsigned long at, guest;
+	/*
+	 * What hosted_entry_of_room() said of it once, or 0. The process keeps the room for as long as the kernel gives
+	 * pages of the piece, whatever becomes of that one page.
+	 */
+	unsigned long entry;
 };
 
 /*
@@ -561,7 +597,7 @@ struct hosted_beside {
  */
 HOSTED_STATIC unsigned long hosted_queue_at_once(struct hosted_queue *queue, unsigned long space,
 						 unsigned long guest, unsigned long pages, unsigned long at,
-						 unsigned int access, const struct hosted_beside *beside,
+						 unsigned int access, struct hosted_beside *beside,
 						 bool *lost)
 {
 	unsigned long done = 0;
@@ -580,7 +616,9 @@ HOSTED_STATIC unsigned long hosted_queue_at_once(struct hosted_queue *queue, uns
 		    written - applied >= HOSTED_LOAD(queue->capacity) / 2 ||
 		    !hosted_page_goes(one, space, there))
 			break;
-		if (hosted_entry_new(there, beside->guest, one - beside->at))
+		if (!beside->entry)
+			beside->entry = hosted_entry_of_room(beside->guest);
+		if (beside->entry && hosted_entry_new(there, beside->entry + (one - beside->at)))
 			flags |= HOSTED_CHANGE_NOTED;
 		else
 			*lost = 1;
@@ -591,8 +629,47 @@ HOSTED_STATIC unsigned long hosted_queue_at_once(struct hosted_queue *queue, uns
 	return done;
 }
 
-/* Has the process have room for the piece of the page at `at`, which was queued to be at `guest`. */
-HOSTED_STATIC bool hosted_queue_whole(struct hosted_queue *queue, unsigned long guest, unsigned long at)
+/*
+ * As hosted_queue_new(), for pages that the process has at `guest` already and is to write to as well as read: the
+ * kernel's code changes their entries itself, and the process notes that later. Nobody is to forget anything for
+ * it: a processor that remembers the entry as it was comes with a fault, and has forgotten it by that.
+ *
+ * As in hosted_queue_at_once() the process has nothing left to apply then: so what is at `guest` is what it was
+ * told of last, which is this page. It is noted also where the entry says so already. The thread may have ended
+ * between the two before, and the process has to know of each page that can be written.
+ */
+HOSTED_STATIC unsigned long hosted_queue_written(struct hosted_queue *queue, unsigned long space,
+						 unsigned long guest, unsigned long pages, unsigned long at,
+						 unsigned int access)
+{
+	unsigned long written, applied, done = 0;
+
+	hosted_lock_take(&queue->turn, hosted_lock_me);
+	written = HOSTED_LOAD(queue->written);
+	applied = __atomic_load_n(&queue->applied, __ATOMIC_ACQUIRE);
+	if (HOSTED_LOAD(queue->open) && HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS &&
+	    (long)(applied - HOSTED_LOAD(queue->needed)) >= 0 &&
+	    written - applied < HOSTED_LOAD(queue->capacity) / 2) {
+		while (done < pages && hosted_page_stays(at + (done << PAGE_SHIFT), space,
+							 guest + (done << PAGE_SHIFT)) &&
+		       hosted_entry_written(guest + (done << PAGE_SHIFT)))
+			done++;
+		if (done)
+			hosted_queue_put(queue, written, guest, done, at,
+					 access | HOSTED_CHANGE_MAP | HOSTED_CHANGE_OWN |
+						 HOSTED_CHANGE_NOTED |
+						 (at >> PAGE_SHIFT) << HOSTED_CHANGE_SLOT);
+	}
+	hosted_lock_let_go(&queue->turn, hosted_lock_me);
+	return done;
+}
+
+/*
+ * Has the process have room for the piece of the page at `at`, which was queued to be at `guest`, and with `fill`
+ * memory for the pages behind it.
+ */
+HOSTED_STATIC bool hosted_queue_whole(struct hosted_queue *queue, unsigned long guest, unsigned long at,
+				      bool fill)
 {
 	unsigned long written;
 	bool done;
@@ -602,7 +679,8 @@ HOSTED_STATIC bool hosted_queue_whole(struct hosted_queue *queue, unsigned long 
 	done = HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS && hosted_queue_has_room(queue, written);
 	if (done)
 		hosted_queue_put(queue, written, guest, 1, at,
-				 HOSTED_CHANGE_WHOLE | (at >> PAGE_SHIFT) << HOSTED_CHANGE_SLOT);
+				 HOSTED_CHANGE_WHOLE | (fill ? HOSTED_CHANGE_FILLED : 0) |
+					 (at >> PAGE_SHIFT) << HOSTED_CHANGE_SLOT);
 	hosted_lock_let_go(&queue->turn, hosted_lock_me);
 	return done;
 }
@@ -626,6 +704,58 @@ HOSTED_INLINE bool hosted_queue_range(struct hosted_queue *queue, unsigned long 
 	return done;
 }
 
+/* The most pages whose entries the kernel's code changes at once, with the lock of the queue held. */
+#define HOSTED_QUEUE_ENTRIES	512
+
+/*
+ * Whether no thread is in the compartment but this one. One that begins to run after this looked finds what was
+ * counted in `took` before, and its processor forgets the tables first.
+ */
+HOSTED_STATIC bool hosted_queue_alone(const struct hosted_queue *queue)
+{
+	unsigned long left = __atomic_load_n(&queue->left, __ATOMIC_ACQUIRE);
+
+	return __atomic_load_n(&queue->entered, __ATOMIC_ACQUIRE) - left == 1;
+}
+
+/*
+ * As hosted_queue_no_writes() and, with `all`, as hosted_queue_nothing(), where this thread is the only one in the
+ * compartment: the kernel's code changes the entries itself, and the process notes that later. The caller has this
+ * processor forget them before anybody uses the program's memory. False when the process has to do it. Where some
+ * entries were changed all the same, it finds in `took` that its processors have to forget them, and it hears of
+ * those that are gone: it counts what is in its tables.
+ */
+HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long guest,
+				      unsigned long pages, bool all)
+{
+	unsigned long written, applied, at = 0;
+	bool done = 0;
+
+	if (pages > HOSTED_QUEUE_ENTRIES)
+		return 0;
+	hosted_lock_take(&queue->turn, hosted_lock_me);
+	written = HOSTED_LOAD(queue->written);
+	applied = __atomic_load_n(&queue->applied, __ATOMIC_ACQUIRE);
+	/* As in hosted_queue_at_once(). */
+	if (HOSTED_LOAD(queue->open) && HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS &&
+	    (long)(applied - HOSTED_LOAD(queue->needed)) >= 0 &&
+	    written - applied < HOSTED_LOAD(queue->capacity) / 2 && hosted_queue_alone(queue)) {
+		while (at < pages && (all ? hosted_entry_taken(guest + (at << PAGE_SHIFT)) :
+					    hosted_entry_unwritten(guest + (at << PAGE_SHIFT))))
+			at++;
+		/* Written as a value, by whoever has the lock alone. */
+		HOSTED_STORE(queue->took, HOSTED_LOAD(queue->took) + 1);
+		hosted_lock_barrier();
+		done = at == pages && hosted_queue_alone(queue);
+		if (done || (all && at))
+			hosted_queue_put(queue, written, guest, at, 0,
+					 (all ? HOSTED_CHANGE_NOTHING : HOSTED_CHANGE_READ_ONLY) |
+						 HOSTED_CHANGE_NOTED);
+	}
+	hosted_lock_let_go(&queue->turn, hosted_lock_me);
+	return done;
+}
+
 /* Has the process write nothing in the `pages` pages from `guest` any more, as hosted_queue_range(). */
 HOSTED_INLINE bool hosted_queue_no_writes(struct hosted_queue *queue, unsigned long guest,
 					  unsigned long pages)
@@ -641,6 +771,14 @@ HOSTED_INLINE bool hosted_queue_nothing(struct hosted_queue *queue, unsigned lon
 }
 
 /*
+ * The most pages, 64 KiB, that a process has for the host and that its thread goes on with in its program. They go
+ * back with the next thing that a thread leaves the compartment for, as each does that is to wait. No page of them
+ * comes to the program meanwhile but behind that: only one of a piece that it had none of gets there without
+ * (hosted_queue_at_once()).
+ */
+#define HOSTED_QUEUE_OWED	16
+
+/*
  * Has the process give the host back its own `pages` pages from `at`, which nothing leads to once what was
  * queued before is applied. For pages whose place goes by their number alone. The caller has them to itself
  * until their entries say that they are the kernel's again. False when there is no room for that.
@@ -653,9 +791,37 @@ HOSTED_STATIC bool hosted_queue_gone(struct hosted_queue *queue, unsigned long a
 	hosted_lock_take(&queue->turn, hosted_lock_me);
 	written = HOSTED_LOAD(queue->written);
 	done = HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS && hosted_queue_has_room(queue, written);
-	if (done)
+	if (done) {
+		unsigned long applied = __atomic_load_n(&queue->applied, __ATOMIC_ACQUIRE), owed = pages, noted = 0;
+
+		if ((long)(HOSTED_LOAD(queue->dropped) - applied) > 0)
+			owed += HOSTED_LOAD(queue->owed);
+		/* Where the thread has to leave for something else, it goes with that. */
+		if (owed <= HOSTED_QUEUE_OWED && (long)(HOSTED_LOAD(queue->needed) - applied) <= 0 &&
+		    written - applied < HOSTED_LOAD(queue->capacity) / 2)
+			noted = HOSTED_CHANGE_NOTED;
+		HOSTED_STORE(queue->owed, owed);
 		hosted_queue_put(queue, written, 0, pages, at,
-				 HOSTED_CHANGE_DROP | (at >> PAGE_SHIFT) << HOSTED_CHANGE_SLOT);
+				 HOSTED_CHANGE_DROP | noted | (at >> PAGE_SHIFT) << HOSTED_CHANGE_SLOT);
+	}
+	hosted_lock_let_go(&queue->turn, hosted_lock_me);
+	return done;
+}
+
+/*
+ * Has the process fill its own page at `at`, which is new and nowhere yet, with its own page at `from`: both as
+ * bytes of the kernel's memory. False when there is no room for that.
+ */
+HOSTED_STATIC bool hosted_queue_copied(struct hosted_queue *queue, unsigned long at, unsigned long from)
+{
+	unsigned long written;
+	bool done;
+
+	hosted_lock_take(&queue->turn, hosted_lock_me);
+	written = HOSTED_LOAD(queue->written);
+	done = HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS && hosted_queue_has_room(queue, written);
+	if (done)
+		hosted_queue_put(queue, written, from, 1, at, HOSTED_CHANGE_COPY);
 	hosted_lock_let_go(&queue->turn, hosted_lock_me);
 	return done;
 }
