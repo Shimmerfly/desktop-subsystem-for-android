@@ -223,6 +223,11 @@ impl AddressSpace {
             }
         }
         for piece in idle {
+            // It is there for the kernel's code whether a page of it is attached or not.
+            #[cfg(windows)]
+            if self.stay.contains(&piece) {
+                continue;
+            }
             to.release(Memory {
                 base: self.pool.address(piece),
                 len: self.pool.piece_len(piece),
