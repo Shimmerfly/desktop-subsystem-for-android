@@ -3648,7 +3648,17 @@ mod tests {
         let way = crate::door::Doorway::get();
         let registers = super::super::left_registers();
         let mut values: Vec<u64> = (0..registers.len() as u64).map(|n| 0x100 + n).collect();
-        for (at, expected) in [(way.out, true), (way.gone - 1, true), (way.begin, false)] {
+        let [resumes, apart, resumed] = way.resumes;
+        for (at, expected, stack) in [
+            (way.out, true, 0x104),
+            (way.gone - 1, true, 0x104),
+            // It waited and goes on, and its stack pointer is in rdi while the way uses the stack.
+            (resumes, true, 0x104),
+            (apart - 1, true, 0x104),
+            (apart, true, 0x107),
+            (resumed - 1, true, 0x107),
+            (way.begin, false, 0),
+        ] {
             values[crate::x86_64::FRAME_RIP] = at;
             let words = super::super::words_of(&values, 0, 0);
             assert_eq!(words.is_some(), expected, "{at:#x}");
@@ -3656,7 +3666,7 @@ mod tests {
                 // Behind the way out, with the stack and the registers that a function keeps.
                 assert_eq!(
                     [16, 4, 3, 5, 12].map(|n| words[n]),
-                    [0x106, 0x104, 0x103, 0x105, 0x10C]
+                    [0x106, stack, 0x103, 0x105, 0x10C]
                 );
             }
         }

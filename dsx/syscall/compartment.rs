@@ -48,10 +48,20 @@ fn left_registers() -> Vec<Reg> {
 
 /// What [`Thread::left_words`] says of a thread with these registers.
 fn words_of(registers: &[u64], address: u64, code: u64) -> Option<[u64; LEFT_WORDS]> {
-    let mut at = registers[x86_64::FRAME_RIP];
-    if Doorway::get().is_going_out(at) {
-        const RSI: usize = 6;
-        const _: () = assert!(matches!(x86_64::FRAME[RSI], Reg::Rsi));
+    const RSP: usize = 4;
+    const RSI: usize = 6;
+    const RDI: usize = 7;
+    const _: () = assert!(
+        matches!(x86_64::FRAME[RSP], Reg::Rsp)
+            && matches!(x86_64::FRAME[RSI], Reg::Rsi)
+            && matches!(x86_64::FRAME[RDI], Reg::Rdi)
+    );
+    let (mut at, mut stack) = (registers[x86_64::FRAME_RIP], registers[RSP]);
+    let way = Doorway::get();
+    if way.is_going_out(at) {
+        if way.has_stack_apart(at) {
+            stack = registers[RDI];
+        }
         at = registers[RSI];
     }
     if at >= x86_64::RING0_BASE {
@@ -60,6 +70,7 @@ fn words_of(registers: &[u64], address: u64, code: u64) -> Option<[u64; LEFT_WOR
     let mut words = [0; LEFT_WORDS];
     words[..LEFT_OWN].copy_from_slice(&registers[..LEFT_OWN]);
     words[x86_64::FRAME_RIP] = at;
+    words[RSP] = stack;
     (words[LEFT_OWN], words[LEFT_OWN + 1]) = (address, code);
     // The bases that the thread's own code has, while it is in the kernel's.
     words[LEFT_OWN + 2..].copy_from_slice(&registers[LEFT_OWN..]);

@@ -203,7 +203,7 @@ SYM_CODE_END(hosted_direct_pushed)
  * bool hosted_direct_waits(unsigned long *words)
  *
  * As hosted_direct_out(). Where the thread goes on in the compartment is on the stack as it leaves: the host's
- * code returns there. The kernel's process goes on at %rsi, with that still on the stack.
+ * code goes there. The kernel's process goes on at %rsi, with that still on the stack.
  */
 SYM_FUNC_START(hosted_direct_waits)
 .Lwaits_begin:
@@ -214,30 +214,33 @@ SYM_FUNC_START(hosted_direct_waits)
 	pushq	%rax
 .Lwaits_ready:
 	leaq	.Lwaits_out(%rip), %rsi
+	movl	%cs, %eax
+	movq	%rsp, %rdx
+.Lwaits_pushes:
+	pushq	%rax
 	movabsq	$HOSTED_DOOR_OUT, %rax
 	pushq	%rax
-.Lwaits_pushed:
-	ret
+	lretq
 .Lwaits_out:
 	addq	$8, %rsp
 .Lwaits_not:
 	xorl	%eax, %eax
-	ret
+	RET
 .Lwaits_in:
 	movl	$1, %eax
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_waits)
 	WAY	.Lwaits_begin, .Lwaits_ready, hosted_direct_waits_not
-	WAY	.Lwaits_ready, .Lwaits_pushed, hosted_direct_waits_one
-	WAY	.Lwaits_pushed, .Lwaits_out, hosted_direct_waits_two
+	WAY	.Lwaits_ready, .Lwaits_pushes, hosted_direct_waits_one
+	WAY	.Lwaits_pushes, .Lwaits_out, hosted_direct_waits_two
 
 SYM_CODE_START(hosted_direct_waits_two)
-	addq	$8, %rsp
+	movq	%rdx, %rsp
 SYM_INNER_LABEL(hosted_direct_waits_one, SYM_L_LOCAL)
 	addq	$8, %rsp
 SYM_INNER_LABEL(hosted_direct_waits_not, SYM_L_LOCAL)
 	xorl	%eax, %eax
-	ret
+	RET
 SYM_CODE_END(hosted_direct_waits_two)
 
 /*
@@ -360,7 +363,7 @@ SYM_FUNC_START(hosted_direct_room)
 .Lroom_end:
 	movq	%r9, (%rsi)
 	xorl	%eax, %eax
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_room)
 	WAY	.Lroom_begin, .Lroom_end, hosted_entry_not
 
@@ -401,7 +404,7 @@ SYM_FUNC_START(hosted_direct_taken)
 	movq	$0, (%r8)
 .Ltaken_done:
 	xorl	%eax, %eax
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_taken)
 	WAY	.Ltaken_begin, .Ltaken_done, hosted_entry_not
 
@@ -429,7 +432,7 @@ SYM_FUNC_START(hosted_direct_written)
 	lock cmpxchgq %r9, (%r8)
 .Lwritten_done:
 	xorq	%rsi, %rax
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_written)
 	WAY	.Lwritten_begin, .Lwritten_done, hosted_entry_not
 
@@ -451,7 +454,7 @@ SYM_FUNC_START(hosted_direct_unwritten)
 	lock btrq $WRITABLE_BIT, (%r8)
 .Lunwritten_done:
 	xorl	%eax, %eax
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_unwritten)
 	WAY	.Lunwritten_begin, .Lunwritten_done, hosted_entry_not
 
@@ -471,7 +474,7 @@ SYM_FUNC_START(hosted_direct_show)
 	invlpg	(%rdx)
 .Lshow_end:
 	xorl	%eax, %eax
-	ret
+	RET
 SYM_FUNC_END(hosted_direct_show)
 	WAY	.Lshow_begin, .Lshow_end, hosted_entry_not
 
