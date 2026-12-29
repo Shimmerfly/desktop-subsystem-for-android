@@ -875,7 +875,8 @@ namespace Dsx.Setup
                     this.command.Display == Display.Full,
                     this.PlannedAction == LaunchAction.Install,
                     this.replaces,
-                    this.restartRequired);
+                    this.restartRequired,
+                    SettingsOpener.IsPerson());
                 if (this.settingsOpening == SettingsOpening.AfterRestart)
                 {
                     this.OpenSettingsAtSignIn();

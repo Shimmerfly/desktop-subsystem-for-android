@@ -1,5 +1,6 @@
 namespace Dsx.Setup
 {
+    using System;
     using System.Diagnostics;
     using System.Security.Principal;
     using Microsoft.Win32;
@@ -8,6 +9,16 @@ namespace Dsx.Setup
     /// with a window of its own compiles in these two files and does it in the same way.</summary>
     internal static class SettingsOpener
     {
+        /// <summary>Whether setup runs for somebody at a desktop, and not as the system account, as the
+        /// tools that administrators deploy programs with run it.</summary>
+        internal static bool IsPerson()
+        {
+            using (var identity = WindowsIdentity.GetCurrent())
+            {
+                return Environment.UserInteractive && !identity.IsSystem;
+            }
+        }
+
         /// <summary>Opens <paramref name="program"/> now, as the user.</summary>
         internal static void Open(string program)
         {
