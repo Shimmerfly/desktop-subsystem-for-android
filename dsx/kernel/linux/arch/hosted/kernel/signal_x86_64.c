@@ -288,9 +288,11 @@ static bool extended_back(unsigned long from)
 	struct _fpx_sw_bytes *said;
 	bool taken = false;
 
-	area = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_EXTENDED_ORDER);
+	area = __get_free_pages(GFP_KERNEL, HOSTED_EXTENDED_ORDER);
 	if (!area)
 		return false;
+	/* A longer area is copied whole. */
+	memset((void *)area, 0, length);
 	if (extended) {
 		if (copy_from_user((void *)area, extended, EXTENDED_LEGACY))
 			goto out;

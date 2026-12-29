@@ -290,7 +290,8 @@ static bool all_handled(void)
 	spin_lock_irq(&task->sighand->siglock);
 	waits = (task->pending.signal.sig[0] | shared->shared_pending.signal.sig[0]) &
 		~task->blocked.sig[0];
-	all = waits && !shared->flags && !shared->group_exec_task && !task->jobctl;
+	/* The first program is kept from signals that it has no handler for, and only from those. */
+	all = waits && !(shared->flags & ~SIGNAL_UNKILLABLE) && !shared->group_exec_task && !task->jobctl;
 	for_each_set_bit(number, &waits, _NSIG) {
 		__sighandler_t handler = task->sighand->action[number].sa.sa_handler;
 
