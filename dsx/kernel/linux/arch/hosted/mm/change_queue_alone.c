@@ -98,7 +98,7 @@ unsigned long alone_at_once(struct hosted_queue *queue)
 	const struct hosted_beside beside = { 0x2000, 0x1000 };
 	bool lost = 0;
 
-	return hosted_queue_whole(queue, 0x1000, 0x2000) +
+	return hosted_queue_whole(queue, 0x1000, 0x2000, 1) +
 	       hosted_queue_written(queue, 1, 0x1000, 1, 0x2000, 3) +
 	       hosted_queue_at_once(queue, 1, 0x2000, 1, 0x3000, 3, &beside, &lost);
 }

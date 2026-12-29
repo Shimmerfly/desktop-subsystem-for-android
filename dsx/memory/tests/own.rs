@@ -453,6 +453,7 @@ fn nfr4_a_page_that_the_kernels_code_attached_is_the_processs_as_any_other() {
         guest,
         at: at * PAGE,
         own: at * PAGE,
+        filled: false,
     };
     space
         .apply(&code, [own(AT, 1, 1, Access::READ_WRITE), whole(AT, 1)])
@@ -678,6 +679,7 @@ fn nfr4_the_host_is_asked_once_for_all_the_pages_that_come_together() {
         guest: AT + 30 * PAGE,
         at: 16 * PAGE,
         own: 16 * PAGE,
+        filled: false,
     };
     space.apply(&asks, [maps(30, 16), whole]).unwrap();
     assert_eq!(asks.1.take(), 1, "the page and the rest of its piece");

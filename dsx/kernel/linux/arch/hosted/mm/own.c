@@ -672,7 +672,10 @@ static struct page *page_of_run(struct hosted_run *run, const struct vm_area_str
  * New pages of a process come from a piece of the kernel's memory that is its alone, as large as the least that
  * its host gives memory for at once. Once the process has the first of them it has room for them all, and the
  * kernel's code in its compartment has it get the others by itself: nobody leaves the compartment for them
- * (hosted_queue_at_once()). Room is no memory: a page takes that when it is touched.
+ * (hosted_queue_at_once()). Room is no memory: a page takes that when it is touched. Only for a process that used
+ * up a whole piece before, the host has memory for what is left of the next one at once: to have it for 15 pages
+ * together takes less than for one as it is touched, and the next pages that the process touches are these,
+ * wherever they are. That is 60 KiB at most, of one process, until it gives the piece back.
  *
  * Each page of the piece is given once. One that comes free goes back to the allocator, as any page does, and is
  * a page like others when it comes here again. A process has one piece at a time, and what is left of that is all
@@ -724,6 +727,8 @@ static struct page *room_page(void)
 	if (left) {
 		page = pfn_to_page(mm->context.room + ROOM_PAGES - left);
 		WRITE_ONCE(mm->context.room_left, left - 1);
+		if (left == 1)
+			WRITE_ONCE(mm->context.room_used, true);
 	}
 	spin_unlock(&mm->context.room_lock);
 	/* Another thread of the process had one first. */
@@ -752,6 +757,7 @@ void hosted_room_ends(struct mm_struct *mm, bool ending)
 	left = mm->context.room_left;
 	pfn = mm->context.room + ROOM_PAGES - left;
 	WRITE_ONCE(mm->context.room_left, 0);
+	WRITE_ONCE(mm->context.room_used, false);
 	spin_unlock(&mm->context.room_lock);
 	told = !ending && READ_ONCE(mm->context.room_at) >> HOSTED_WHOLE_SHIFT == pfn >> ROOM_ORDER;
 	for (one = pfn; told && one < pfn + left; one++) {

@@ -125,6 +125,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	spin_lock_init(&mm->context.room_lock);
 	mm->context.room = 0;
 	mm->context.room_left = 0;
+	mm->context.room_used = false;
 	mm->context.room_at = 0;
 	mm->context.room_guest = 0;
 	mm->context.held = NULL;

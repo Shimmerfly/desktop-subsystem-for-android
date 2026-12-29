@@ -72,7 +72,8 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
 		beside.at = at + ((done - 1) << PAGE_SHIFT);
 		beside.guest = guest + ((done - 1) << PAGE_SHIFT);
 		if (~beside.at & ((1UL << HOSTED_WHOLE_SHIFT) - PAGE_SIZE) &&
-		    hosted_queue_whole(queue, beside.guest, beside.at)) {
+		    hosted_queue_whole(queue, beside.guest, beside.at,
+				       READ_ONCE(mm->context.room_used))) {
 			mm->context.room_guest = beside.guest;
 			mm->context.room_at = beside.at;
 		}

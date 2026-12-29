@@ -67,6 +67,8 @@ typedef struct {
 	 */
 	spinlock_t room_lock;
 	unsigned long room, room_left;
+	/* Whether it used up a whole piece since it last gave one back: it is one that goes on to touch new memory. */
+	bool room_used;
 	/* Under the first lock: a page of such a piece, of which the process was told. Both 0 for none. */
 	unsigned long room_at, room_guest;
 	/* Its pages that a plain get_user_pages() took and that are held (mm/own.c), or NULL. */

@@ -1012,8 +1012,8 @@ impl dsx_memory::Attach for Compartment {
         self.host.noted(guest, len);
     }
 
-    fn has_room(&self, guest: u64) {
-        self.host.has_room(guest);
+    fn has_room(&self, guest: u64, fill: bool) {
+        self.host.has_room(guest, fill);
     }
 
     fn release(&self, memory: Memory) -> Result<(), Error> {

@@ -100,7 +100,8 @@ struct Made {
     /// The page was copied just before, and the host has given its memory.
     there: bool,
     /// The kernel wants room for the whole piece of the page at `guest` ([`Change::Whole`]).
-    whole: bool,
+    /// With `true` the pages behind it are to be in memory.
+    whole: Option<bool>,
 }
 
 /// What is attached to one compartment, and from where.
@@ -588,7 +589,7 @@ impl AddressSpace {
                             access,
                         },
                         there: copied == Some(own) && pages == 1,
-                        whole: false,
+                        whole: None,
                     });
                 }
                 Change::Noted {
@@ -598,14 +599,16 @@ impl AddressSpace {
                     access,
                     ..
                 } => self.note(to, guest, (pages, own), access),
-                Change::Whole { guest, own, .. } => match making.0.last_mut() {
+                Change::Whole {
+                    guest, own, filled, ..
+                } => match making.0.last_mut() {
                     // Nearly always the page that is mapped just before.
                     Some(last) if (last.guest, last.run.at, last.run.pages) == (guest, own, 1) => {
-                        last.whole = true;
+                        last.whole = Some(filled);
                     }
                     _ => {
                         self.make(to, &mut making, &mut gone)?;
-                        self.make_whole(to, guest, own)?;
+                        self.make_whole(to, guest, own, filled)?;
                     }
                 },
                 Change::Bring {
@@ -712,7 +715,7 @@ impl AddressSpace {
                 wanted.add(run.at, run.pages * PAGE);
             }
         }
-        for one in making.0.iter().filter(|one| one.whole) {
+        for one in making.0.iter().filter(|one| one.whole.is_some()) {
             let first = one.run.at - one.run.at % WHOLE;
             wanted.add(first, WHOLE.min(len - first));
         }
@@ -733,9 +736,9 @@ impl AddressSpace {
         for one in making.0.drain(..) {
             self.put_there(to, one.guest, one.run, there || one.there)?;
             match one.whole {
-                true if there => to.has_room(one.guest),
-                true => self.make_whole(to, one.guest, one.run.at)?,
-                false => {}
+                Some(fill) if there => to.has_room(one.guest, fill),
+                Some(fill) => self.make_whole(to, one.guest, one.run.at, fill)?,
+                None => {}
             }
         }
         Ok(())
@@ -1038,7 +1041,13 @@ impl AddressSpace {
     /// Has the host promise memory for the piece that the process's own page at `at` is in, which is at
     /// `guest`, and says so there. Where that page is not there, or the host has none to promise, the kernel
     /// goes on having each page put there.
-    fn make_whole<T: Attach>(&mut self, to: &T, guest: u64, at: u64) -> Result<(), T::Error> {
+    fn make_whole<T: Attach>(
+        &mut self,
+        to: &T,
+        guest: u64,
+        at: u64,
+        fill: bool,
+    ) -> Result<(), T::Error> {
         let there = |(_, run): &(u64, Run)| run.from == Source::Own && run.at == at;
         if !self.attached(guest, 1).first().is_some_and(there) {
             return Ok(());
@@ -1050,7 +1059,7 @@ impl AddressSpace {
             Err(why) if is_refusal(&why) => {}
             done => {
                 done?;
-                to.has_room(guest);
+                to.has_room(guest, fill);
             }
         }
         Ok(())

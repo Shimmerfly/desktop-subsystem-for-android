@@ -85,7 +85,15 @@ pub enum Change {
     /// The process is to have room for the whole piece (64 KiB) of its own memory that the page at `own` is
     /// in, and to say so where that page is attached, at `guest` ([`crate::Attach::has_room`]). The kernel gives
     /// the others of the piece to nobody else. Room is what the host promises, and no memory.
-    Whole { guest: u64, at: u64, own: u64 },
+    ///
+    /// With `filled` the pages behind that one in the piece are to be in memory: the process touches them next, and
+    /// the kernel takes the piece back with what is left of it.
+    Whole {
+        guest: u64,
+        at: u64,
+        own: u64,
+        filled: bool,
+    },
     /// Nothing is at `guest` for `pages` pages any more.
     Unmap { guest: u64, pages: u64 },
     /// What the process has in `pages` pages from `guest` it may not write any more. Every page
@@ -205,7 +213,7 @@ impl Change {
             } => {
                 guest % PAGE == 0 && in_pool(at, pages) && in_pool(own, pages) && fits(guest, pages)
             }
-            Change::Whole { guest, at, own } => {
+            Change::Whole { guest, at, own, .. } => {
                 guest % PAGE == 0 && in_pool(at, 1) && in_pool(own, 1)
             }
             Change::Drop { pages, at, own } => in_pool(at, pages) && in_pool(own, pages),

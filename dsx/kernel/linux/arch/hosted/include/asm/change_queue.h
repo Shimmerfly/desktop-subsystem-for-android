@@ -183,6 +183,8 @@ struct hosted_offers {
  * says so in the entry of that page, which is at `guest`. Room takes no memory.
  */
 #define HOSTED_CHANGE_WHOLE	(1UL << 20)
+/* With it: the process is to have memory for the pages of the piece behind that one, which it touches next. */
+#define HOSTED_CHANGE_FILLED	(1UL << 21)
 /* How large such a piece is, the least that a host gives room for at once. */
 #define HOSTED_WHOLE_SHIFT	16
 /* Nothing is there any more. */
@@ -645,8 +647,12 @@ HOSTED_STATIC unsigned long hosted_queue_written(struct hosted_queue *queue, uns
 	return done;
 }
 
-/* Has the process have room for the piece of the page at `at`, which was queued to be at `guest`. */
-HOSTED_STATIC bool hosted_queue_whole(struct hosted_queue *queue, unsigned long guest, unsigned long at)
+/*
+ * Has the process have room for the piece of the page at `at`, which was queued to be at `guest`, and with `fill`
+ * memory for the pages behind it.
+ */
+HOSTED_STATIC bool hosted_queue_whole(struct hosted_queue *queue, unsigned long guest, unsigned long at,
+				      bool fill)
 {
 	unsigned long written;
 	bool done;
@@ -656,7 +662,8 @@ HOSTED_STATIC bool hosted_queue_whole(struct hosted_queue *queue, unsigned long 
 	done = HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS && hosted_queue_has_room(queue, written);
 	if (done)
 		hosted_queue_put(queue, written, guest, 1, at,
-				 HOSTED_CHANGE_WHOLE | (at >> PAGE_SHIFT) << HOSTED_CHANGE_SLOT);
+				 HOSTED_CHANGE_WHOLE | (fill ? HOSTED_CHANGE_FILLED : 0) |
+					 (at >> PAGE_SHIFT) << HOSTED_CHANGE_SLOT);
 	hosted_lock_let_go(&queue->turn, hosted_lock_me);
 	return done;
 }

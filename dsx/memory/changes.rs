@@ -82,6 +82,8 @@ const NOTED: u64 = 1 << 19;
 const UNWRITTEN: u64 = READ_ONLY | NOTED;
 /// There is room for the whole piece of a page ([`Change::Whole`]).
 const WHOLE: u64 = 1 << 20;
+/// With [`WHOLE`]: and memory for the pages behind that one.
+const FILLED: u64 = 1 << 21;
 
 /// Where in the process's own memory pages are, in the upper half of the flags, in pages.
 fn slot(own: u64) -> u64 {
@@ -342,7 +344,15 @@ impl Changes {
                 at,
                 MAP | OWN | NOTED | bits(access) | slot(own),
             ),
-            Change::Whole { guest, at, own } => (guest, 1, at, WHOLE | slot(own)),
+            Change::Whole {
+                guest,
+                at,
+                own,
+                filled,
+            } => {
+                let filled = if filled { FILLED } else { 0 };
+                (guest, 1, at, WHOLE | filled | slot(own))
+            }
             Change::Unmap { guest, pages } => (guest, pages, 0, 0),
             Change::ReadOnly { guest, pages } => (guest, pages, 0, READ_ONLY),
             Change::Unwritten { guest, pages } => (guest, pages, 0, UNWRITTEN),
@@ -624,7 +634,12 @@ impl Changes {
                 access,
             }
         } else if flags & WHOLE != 0 {
-            Change::Whole { guest, at, own }
+            Change::Whole {
+                guest,
+                at,
+                own,
+                filled: flags & FILLED != 0,
+            }
         } else if flags & MAP != 0 && flags & OWN != 0 {
             Change::MapOwn {
                 guest,

@@ -244,8 +244,6 @@ impl<F: Format> Tables<F> {
 
     /// The page that the entry for `guest` leads to, where there is one. An address of the kernel's
     /// has none here: the top table leads it to ring 0's own table.
-    #[cfg(feature = "counts")]
-    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     pub fn leads(&self, guest: u64) -> Option<u64> {
         if guest >= F::USER_END {
             return None;
@@ -642,7 +640,6 @@ mod tests {
         assert_eq!(kept.map(|at| word(&tables, at)), [7, 7]);
     }
 
-    #[cfg(feature = "counts")]
     #[test]
     fn x_fr33_an_address_of_the_kernels_leads_to_no_page_of_the_process() {
         let mut tables = Tables::new();

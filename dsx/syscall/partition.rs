@@ -1060,11 +1060,25 @@ impl<H: Hypervisor> Compartment<H> {
     }
 
     /// The kernel's code may attach others of the piece that the page at `guest` is in, as that one is
-    /// ([`Tables::has_room`]).
-    pub fn has_room(&self, guest: u64) {
+    /// ([`Tables::has_room`]). With `fill` those behind it in the piece are taken up with what was attached
+    /// since the last settling: they come to be by that, and the code finds them there.
+    pub fn has_room(&self, guest: u64, fill: bool) {
         let mut ways = self.ways();
         self.show(&mut ways);
         ways.tables.has_room(guest);
+        let Some(at) = ways.tables.leads(guest).filter(|_| fill) else {
+            return;
+        };
+        let (from, end) = (at + PAGE, at - at % dsx_memory::VIEW + dsx_memory::VIEW);
+        if from < end {
+            // The program has them nowhere yet, so nothing that goes from an address of its takes them back.
+            ways.given.push(Given {
+                guest: H::Format::USER_END,
+                at: from,
+                len: end - from,
+                write: true,
+            });
+        }
     }
 
     /// Returns once no thread reaches what was detached or replaced before. One that runs its
@@ -1767,6 +1781,46 @@ mod tests {
         made.release(memory).unwrap();
         made.settle().unwrap();
         assert!(TAKEN_UP.take().is_empty(), "nothing new, and nothing gone");
+    }
+
+    /// A process that goes on to touch new memory has the rest of its piece taken up with the page that it is told
+    /// of, in the same call, and none of those before that page.
+    #[test]
+    fn nfr4_the_rest_of_a_piece_is_taken_up_with_the_page_that_has_room() {
+        const VIEW: u64 = dsx_memory::VIEW;
+        let made =
+            Compartment::<Fake<false>>::new(SyscallTrap::Target, Ways::new(1 << 40)).unwrap();
+        let mut pages = Pages::new(48);
+        let start = pages.bytes_mut().as_mut_ptr();
+        let memory = Memory {
+            base: start.wrapping_add(start.align_offset(VIEW as usize)),
+            len: 2 * VIEW,
+            write: true,
+        };
+        let guest = 1 << 30;
+        for (fill, page, calls) in [(false, 3, vec![1]), (true, 4, vec![1, 11])] {
+            // SAFETY: the pages are kept beside the compartment.
+            unsafe {
+                made.attach_part(guest, memory, VIEW + page * PAGE, PAGE, Access::READ_WRITE)
+            }
+            .unwrap();
+            made.has_room(guest, fill);
+            made.settle().unwrap();
+            let taken = TAKEN_UP.take();
+            assert_eq!(taken.len(), 1);
+            let lens: Vec<u64> = taken[0].0.iter().map(|&(_, len)| len / PAGE).collect();
+            assert_eq!(lens, calls);
+            let first = taken[0].0[0].0;
+            assert_eq!(first % VIEW, page * PAGE);
+            assert!(taken[0].0[1..].iter().all(|&(at, _)| at == first + PAGE));
+        }
+        // Nothing is behind the last one, and nowhere is no room.
+        made.has_room(guest + PAGE, true);
+        // SAFETY: as above.
+        unsafe { made.attach_part(guest, memory, VIEW - PAGE, PAGE, Access::READ_WRITE) }.unwrap();
+        made.has_room(guest, true);
+        made.settle().unwrap();
+        assert_eq!(TAKEN_UP.take()[0].0.len(), 1);
     }
 
     /// What was attached while the compartment rested, or before, is the partition's before the hypervisor

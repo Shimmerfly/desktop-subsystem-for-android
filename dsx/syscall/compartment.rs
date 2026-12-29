@@ -467,7 +467,6 @@ impl Compartment {
         unsafe { self.host.attach_part(guest, memory, at, len, access) }
     }
 
-
     /// Detaches what is attached in `len` bytes from `guest`.
     pub fn detach(&self, guest: u64, len: usize) -> Result<(), Error> {
         self.host.detach_part(guest, len as u64);
@@ -1934,8 +1933,8 @@ impl dsx_memory::Attach for Compartment {
         self.host.noted(guest, len);
     }
 
-    fn has_room(&self, guest: u64) {
-        self.host.has_room(guest);
+    fn has_room(&self, guest: u64, fill: bool) {
+        self.host.has_room(guest, fill);
     }
 
     fn release(&self, memory: Memory) -> Result<(), Error> {
