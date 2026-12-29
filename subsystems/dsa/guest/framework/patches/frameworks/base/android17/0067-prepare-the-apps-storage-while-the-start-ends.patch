@@ -1,0 +1,99 @@
+Subject: UserController: prepare the apps' storage while the start ends
+
+The user's storage opens only after every service has heard that Android has booted. What takes its time
+then is not the opening itself: installd makes and checks the folder of each app in the user's storage. In a
+restart of Android 17 on a Linux host that took 854 ms, 40 of them on a processor, and began after the
+890 ms the services took. No app but those that run on locked storage can start before both are over.
+
+The folders need the storage's key, the storage daemon, installd and the package manager. None of these
+waits for the end of the start. So they are now prepared as soon as the key is there: when the agent has
+opened Android's lock, or right as the start begins to end where there is no lock. The opening finds them
+prepared, or waits for the rest of it, as both run on the same thread.
+
+What does not move: the user's state changes, and services and apps hear of the open storage, when they
+did, after every service has heard that Android has booted. The reasons the source gives for that wait
+(shared storage is reset then, and a Weaver chip may come late) are about those steps and about the key, and
+a key that is not there yet is waited for as before.
+
+It is done once: the opening skips what was prepared, and does it itself where nothing was.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/services/core/java/com/android/server/am/ActivityManagerService.java b/services/core/java/com/android/server/am/ActivityManagerService.java
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -7864,6 +7864,7 @@ public class ActivityManagerService extends IActivityManager.Stub
+      * window nobody sees, so nothing waits for its first picture.
+      */
+     public void finishBootingWithoutHome() {
++        mUserController.prepareStorageAhead(UserHandle.USER_SYSTEM);
+         mActivityTaskManager.finishBootingWithoutHome();
+     }
+ 
+diff --git a/services/core/java/com/android/server/am/UserController.java b/services/core/java/com/android/server/am/UserController.java
+--- a/services/core/java/com/android/server/am/UserController.java
++++ b/services/core/java/com/android/server/am/UserController.java
+@@ -448,6 +448,12 @@ class UserController implements Handler.Callback {
+      */
+     private volatile boolean mAllowUserUnlocking;
+ 
++    /**
++     * DSA: the users whose storage was prepared before they may be unlocked. Only the foreground
++     * thread touches it.
++     */
++    private final ArraySet<Integer> mStoragePreparedAhead = new ArraySet<>();
++
+     /**
+      * Keep track of last active users for delayUserDataLocking.
+      * The most recently stopped user with delayed locking is placed in front, while the least
+@@ -923,7 +929,10 @@ class UserController implements Handler.Callback {
+ 
+             final TimingsTraceAndSlog t = new TimingsTraceAndSlog();
+             t.traceBegin("UM.onBeforeUnlockUser-" + userId);
+-            mInjector.getUserManager().onBeforeUnlockUser(userId);
++            // DSA: prepared while the start ended, unless the key came later.
++            if (!mStoragePreparedAhead.remove(userId)) {
++                mInjector.getUserManager().onBeforeUnlockUser(userId);
++            }
+             t.traceEnd();
+             synchronized (mLock) {
+                 // Do not proceed if unexpected state
+@@ -2445,6 +2454,27 @@ class UserController implements Handler.Callback {
+         return maybeUnlockUser(userId, null);
+     }
+ 
++    /**
++     * DSA: prepares the apps' folders in the user's storage while the start of Android ends, where the
++     * storage's key is there or needs no credential. The user stays locked: {@link
++     * #finishUserUnlocking} goes on from here on the same thread.
++     */
++    void prepareStorageAhead(@UserIdInt int userId) {
++        FgThread.getHandler().post(() -> {
++            // Unlocking may have begun meanwhile, or this was done for another caller.
++            if (mAllowUserUnlocking || mStoragePreparedAhead.contains(userId)) return;
++            if (!mInjector.isCeStorageUnlocked(userId)) {
++                mLockPatternUtils.unlockUserKeyIfUnsecured(userId);
++                if (!mInjector.isCeStorageUnlocked(userId)) return;
++            }
++            final TimingsTraceAndSlog t = new TimingsTraceAndSlog();
++            t.traceBegin("prepareStorageAhead-" + userId);
++            mInjector.getUserManager().onBeforeUnlockUser(userId);
++            mStoragePreparedAhead.add(userId);
++            t.traceEnd();
++        });
++    }
++
+     /**
+      * Tries to unlock the given user.
+      * <p>
+@@ -2463,6 +2493,8 @@ class UserController implements Handler.Callback {
+         // Any unlocks that get delayed by this will be done by onBootComplete() instead.
+         if (!mAllowUserUnlocking) {
+             Slogf.i(TAG, "Not unlocking user %d yet because boot hasn't completed", userId);
++            // DSA: the credential was given, so what needs only the key begins.
++            prepareStorageAhead(userId);
+             notifyFinished(userId, listener);
+             return false;
+         }
