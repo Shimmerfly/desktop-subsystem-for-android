@@ -527,6 +527,15 @@ impl<H: Hypervisor> Compartment<H> {
             .unwrap_or_else(|held| held.into_inner())
     }
 
+    /// Has the hypervisor's partition do `work`, unless the compartment rests: the one that is made next has
+    /// nothing of the threads before it.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn where_it_stands(&self, work: impl FnOnce(&H)) {
+        if let Some(partition) = &*self.partition() {
+            work(&partition.hypervisor);
+        }
+    }
+
     /// The partition, made again if the compartment rested.
     fn standing(&self) -> Result<RwLockReadGuard<'_, Option<Partition<H>>>, Error> {
         loop {

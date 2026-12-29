@@ -126,6 +126,67 @@ fn has_numbers() -> bool {
     })
 }
 
+/// The controls of a processor that a partition has only when it asks for them by name: what keeps ring 3
+/// from choosing where ring 0 branches to, with its other thread's (IBRS, STIBP), what makes the processor
+/// forget all of that (IBPB), what has loads wait for the stores before them (SSBD), and whether the first
+/// may stay on. In the platform's `WHV_X64_PROCESSOR_FEATURES`.
+const IBRS: u64 = 1 << 44;
+const STIBP: u64 = 1 << 45;
+const IBPB: u64 = 1 << 46;
+const SSBD: u64 = 1 << 48;
+const IBRS_ALL: u64 = 1 << 52;
+const CONTROLS: u64 = IBRS | STIBP | IBPB | SSBD | IBRS_ALL;
+
+/// The processor's features as the platform takes them, in two words.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Features {
+    words: u32,
+    reserved: u32,
+    features: [u64; 2],
+}
+
+/// Which of [`CONTROLS`] this computer's hypervisor has for a partition.
+fn controls() -> u64 {
+    static HAS: OnceLock<u64> = OnceLock::new();
+    *HAS.get_or_init(|| {
+        let mut has = Features::default();
+        let mut written = 0u32;
+        // SAFETY: the buffer is as long as the call is told.
+        let code = unsafe {
+            WHvGetCapability(
+                WHvCapabilityCodeProcessorFeaturesBanks,
+                (&raw mut has).cast(),
+                size_of::<Features>() as u32,
+                &mut written,
+            )
+        };
+        if code < 0 {
+            0
+        } else {
+            has.features[0] & CONTROLS
+        }
+    })
+}
+
+/// What SPEC_CTRL has on each processor of a partition for as long as there is one: the control that may
+/// stay on while a program runs, and the one that keeps the core's other thread out. Where the first may not
+/// stay on, the way into the kernel turns it on ([`crate::defences::Way::KeepsApart`]).
+fn stays_on(controls: u64) -> u64 {
+    u64::from(controls & (IBRS | IBRS_ALL) == IBRS | IBRS_ALL)
+        | u64::from(controls & STIBP != 0) << 1
+}
+
+/// What this computer's processors need of the kernel's code in a compartment.
+pub fn defences() -> crate::defences::Defences {
+    static NEEDED: OnceLock<crate::defences::Defences> = OnceLock::new();
+    *NEEDED.get_or_init(|| {
+        let has = controls();
+        let keeps_apart = stays_on(has) & 1 != 0;
+        crate::defences::Defences::here([keeps_apart, has & IBRS != 0])
+    })
+}
+
 /// What CR3 holds for the page tables at `table` with the numbers of `pair`.
 fn numbered(table: u64, pair: u16) -> u64 {
     let kernels = table & TABLES == crate::inside::TOP;
@@ -155,6 +216,10 @@ pub struct Partition {
     inside: bool,
     /// Which of the [`PAIRS`] each processor has now. None where a processor has no numbers.
     pairs: Box<[AtomicU16]>,
+    /// How many programs the partition had before, and at which of them each processor forgot what the one
+    /// before had taught it of where code branches to. None where the hypervisor has no way to have it forget.
+    programs: AtomicU32,
+    forgot_at: Box<[AtomicU32]>,
     /// What making it took, in a build that says where the time goes.
     steps: Steps,
 }
@@ -250,6 +315,27 @@ impl Partition {
         let [activity, _] = read(WHvRegisterInternalActivityState);
         let [state, _] = read(WHvRegisterInterruptState);
         [interruption, event[0], event[1], activity, state]
+    }
+
+    /// The next code is that of another program than before: each processor forgets where the last one's
+    /// branched to before it runs again. Nothing runs in the partition now.
+    pub(crate) fn others_code_comes(&self) {
+        self.programs.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Has processor `index` do that, where it has not yet.
+    fn forgets_branches(&self, index: u32) -> Result<(), Error> {
+        let Some(forgot) = self.forgot_at.get(index as usize) else {
+            return Ok(());
+        };
+        // Only the thread that has the processor comes here.
+        let programs = self.programs.load(Ordering::Relaxed);
+        if forgot.load(Ordering::Relaxed) == programs {
+            return Ok(());
+        }
+        self.set_word(index, WHvX64RegisterPredCmd, 1)?;
+        forgot.store(programs, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Sets one register that is a word.
@@ -667,11 +753,36 @@ unsafe impl partition::Hypervisor for Partition {
                 first: Mutex::new(None),
                 inside,
                 pairs: (0..numbers).map(|_| AtomicU16::new(0)).collect(),
+                programs: AtomicU32::new(0),
+                forgot_at: (0..if controls() & IBPB != 0 { MOST } else { 0 })
+                    .map(|_| AtomicU32::new(0))
+                    .collect(),
                 steps,
             };
             made.steps.time("processor count", || {
                 made.property(WHvPartitionPropertyCodeProcessorCount, &MOST)
             })?;
+            if controls() != 0 {
+                // What a partition has by itself, and those controls. Nothing a program sees changes: its
+                // `cpuid` is answered here.
+                let mut features = Features::default();
+                let mut written = 0u32;
+                check(
+                    "WHvGetPartitionProperty",
+                    WHvGetPartitionProperty(
+                        handle,
+                        WHvPartitionPropertyCodeProcessorFeaturesBanks,
+                        (&raw mut features).cast(),
+                        size_of::<Features>() as u32,
+                        &mut written,
+                    ),
+                )?;
+                features.words = 2;
+                features.features[0] |= controls();
+                made.steps.time("features", || {
+                    made.property(WHvPartitionPropertyCodeProcessorFeaturesBanks, &features)
+                })?;
+            }
             // Every exception leaves the compartment: there is no handler inside it, but for a page
             // fault where the guest's kernel has a place (`crate::door`). Bit 2 of
             // the extended exits asks for that, for the exceptions the bitmap names. The
@@ -812,6 +923,10 @@ unsafe impl partition::Hypervisor for Partition {
                 }),
             )
         })?;
+        let on = stays_on(controls());
+        if on != 0 {
+            self.set_word(index, WHvX64RegisterSpecCtrl, on)?;
+        }
         if index == 0 {
             (self.steps).time("time stamp", || self.set_time_stamp())?;
         }
@@ -879,6 +994,7 @@ unsafe impl partition::Hypervisor for Partition {
     }
 
     fn run(&self, index: u32) -> Result<Ran<Left>, Error> {
+        self.forgets_branches(index)?;
         let mut context = WHV_RUN_VP_EXIT_CONTEXT::default();
         // SAFETY: the buffer is the exit context the call fills, of the size given.
         self.steps.time("the first run, until the code left", || {
@@ -3506,6 +3622,67 @@ mod tests {
             assert_eq!(xmm3(&thread), [0; 16]);
             assert_eq!(thread.get(&[Reg::R14, Reg::Rcx]).unwrap(), [0, 0]);
         }
+    }
+
+    /// Each processor has the controls that the kernel's code beside a program needs, from its first run on
+    /// and after it left. What the program is told of the processor is what the host's programs are told.
+    #[test]
+    fn x_nfr5_each_processor_of_a_partition_keeps_the_controls_on() {
+        const RETURNS: &[u8] = &[0xC3];
+        assert_eq!(stays_on(0), 0);
+        assert_eq!(stays_on(IBRS | STIBP), 2);
+        assert_eq!(stays_on(CONTROLS), 3);
+        with_door(RETURNS, CALLS, |_, thread, _, _| {
+            let on = |thread: &crate::Thread| {
+                let held = thread.host().sit().unwrap();
+                let mut value = Aligned(WHV_REGISTER_VALUE::default());
+                let (handle, name) = (held.partition().hypervisor.handle, WHvX64RegisterSpecCtrl);
+                // SAFETY: one name and room for one value.
+                let code = unsafe {
+                    WHvGetVirtualProcessorRegisters(handle, held.index, &name, 1, &mut value.0)
+                };
+                // SAFETY: the register is a word.
+                (code >= 0).then_some(unsafe { value.0.Reg64 })
+            };
+            let wanted = stays_on(controls());
+            if controls() & (IBRS | STIBP) == 0 {
+                eprintln!("this computer's hypervisor has none of the controls for a partition");
+            } else {
+                assert_eq!(on(thread), Some(wanted));
+            }
+            let before = on(thread);
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            assert_eq!(on(thread), before);
+        });
+    }
+
+    /// The next program's code runs on no processor that remembers where the last one's branched to.
+    #[test]
+    fn x_nfr5_a_processor_forgets_the_branches_of_the_program_before() {
+        const RETURNS: &[u8] = &[0xC3];
+        with_door(RETURNS, CALLS, |compartment, thread, _, _| {
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            let told = |thread: &crate::Thread| {
+                let held = thread.host().sit().unwrap();
+                let partition = &held.partition().hypervisor;
+                let forgot = partition.forgot_at.get(held.index as usize)?;
+                Some([forgot, &partition.programs].map(|it| it.load(Ordering::Relaxed)))
+            };
+            let Some([forgot, programs]) = told(thread) else {
+                eprintln!("this computer's hypervisor cannot have a processor forget them");
+                return;
+            };
+            assert_eq!(forgot, programs);
+            (compartment.host).where_it_stands(Partition::others_code_comes);
+            assert_eq!(told(thread), Some([programs, programs + 1]));
+            let start = [
+                (Reg::Rip, Value::Word(0x40_0000)),
+                (Reg::Rax, Value::Word(0)),
+            ];
+            thread.set(&start).unwrap();
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            assert_eq!(told(thread), Some([programs + 1; 2]));
+        });
     }
 
     /// The number is where the kernel's code put it, whatever its registers have, and nothing of the thread

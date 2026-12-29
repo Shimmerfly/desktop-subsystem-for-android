@@ -59,6 +59,10 @@ pub mod compartment;
 #[path = "compartment.linuxX64.rs"]
 pub mod compartment;
 pub mod counter;
+#[path = "defences_x86_64.rs"]
+pub mod defences;
+#[path = "defences_aarch64.rs"]
+pub mod defences_arm64;
 // The instructions of the ARM64 way are built and tested on every ARM64 host.
 #[cfg(any(all(windows, target_arch = "x86_64"), target_arch = "aarch64"))]
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]

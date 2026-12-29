@@ -9,12 +9,18 @@
  * inside is in hosted_direct_ways, with the place to go on at from there. The registers say at each of
  * them what is done, and nothing is on the stack.
  *
- * ldtr and sttr have the program's rights in EL1, so nothing is opened and nothing is to be closed.
+ * ldtr and sttr have the program's rights in EL1, so nothing is opened and nothing is to be closed. The word
+ * that is changed in one step has instructions of EL1's own rights, and what keeps those off is turned off
+ * for them. Code that leaves the compartment there needs nothing turned on again: it does not come back
+ * before the call is over, and the next exception does so itself.
  */
 
 #include <linux/linkage.h>
 
 #include <asm/door.h>
+
+/* SCTLR_EL1's bit without which an exception to EL1 turns on what keeps it off a program's memory (PAN). */
+#define SPAN	23
 
 .macro WAY begin:req, end:req, fixup:req
 	.pushsection .rodata.hosted_direct, "a", %progbits
@@ -161,13 +167,19 @@ SYM_FUNC_START(hosted_direct_word)
 	mov	w7, #0
 .Lword_begin:
 	INSIDE	x3, w4, .Lword_not
+	/* Where an exception turned PAN on, it is off for these alone. */
+	mrs	x8, sctlr_el1
+	tbnz	x8, #SPAN, 1f
+	.inst	0xd500409f				/* msr pan, #0 */
 1:	ldaxr	w6, [x0]
 	cmp	w6, w5
 	b.ne	2f
 	stlxr	w7, w2, [x0]
 .Lword_tried:
 	cbnz	w7, 1b
-2:	dmb	ish
+2:	tbnz	x8, #SPAN, 3f
+	.inst	0xd500419f				/* msr pan, #1 */
+3:	dmb	ish
 .Lword_end:
 	str	w6, [x1]
 	mov	w0, #1
