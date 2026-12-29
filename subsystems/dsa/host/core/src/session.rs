@@ -8813,6 +8813,7 @@ impl Worker {
 
     fn start(&mut self, reason: &str) {
         eprintln!("session: starting Android, asked by: {reason}");
+        let asked = Instant::now();
         self.lifecycle.starting();
         self.apply_acts();
         // The processes of the guest before are gone.
@@ -8918,6 +8919,10 @@ impl Worker {
         self.shared.publish_power(GuestPower::Boots(true));
         let started = Instant::now();
         self.lifecycle.launched(started);
+        eprintln!(
+            "session: Android's kernel was started {} ms after that",
+            (started - asked).as_millis()
+        );
         // A new boot of Android: the root policy is read again and no app keeps a grace.
         if let Some((approval, _)) = &*self
             .shared
