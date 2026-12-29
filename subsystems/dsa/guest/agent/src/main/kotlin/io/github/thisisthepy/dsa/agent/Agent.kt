@@ -1271,6 +1271,8 @@ class Agent(
      */
     private fun handleRequest(frame: ByteArray, queuedMillis: Double? = null): Boolean {
         noteClosing(frame)
+        // Read before the launch: a storage that opens in between has the launch tried again.
+        val storageWasOpen = userStorage.open
         val result = try {
             requests.handle(frame)
         } catch (e: Exception) {
@@ -1283,6 +1285,7 @@ class Agent(
             is RequestResult.LaunchFailed -> {
                 log.warn("could not launch ${result.packageName}: ${result.reason}")
                 hostLock.appDidNotStart()
+                if (!storageWasOpen) launchOnceOpen(result.packageName, frame)
             }
             is RequestResult.ShortcutLaunched -> log.info(
                 if (result.appInstead) {
@@ -1655,6 +1658,34 @@ class Agent(
      */
     fun share(drag: GuestDrag, title: String, packageName: String, appLabel: String) {
         dragOut.share(drag, title, packageName, appLabel) { channel.connected }
+    }
+
+    /**
+     * The launches Android refused while the user's storage was locked, by app: nearly every app is
+     * missing then. The agent's thread alone touches it.
+     */
+    private val heldLaunches = LinkedHashMap<String, ByteArray>()
+
+    /**
+     * Has the launch that [frame] asks for tried again when the storage opens. The host sends it as
+     * soon as Android has booted, which is before that, and an app the user opened is not lost for it.
+     * An app asked for again keeps its last launch only.
+     */
+    private fun launchOnceOpen(packageName: String, frame: ByteArray) {
+        if (packageName.isEmpty()) return
+        val waiting = heldLaunches.isNotEmpty()
+        heldLaunches.remove(packageName)
+        heldLaunches[packageName] = frame
+        log.info("$packageName opens as soon as the user's storage is open")
+        if (waiting) return
+        // Posted even when it is open by now, so that this launch is done with first.
+        userStorage.whenOpen {
+            scheduler.post {
+                val launches = heldLaunches.values.toList()
+                heldLaunches.clear()
+                launches.forEach { if (handleRequest(it)) requestRefresh() }
+            }
+        }
     }
 
     /** Runs [work] on the agent's thread once the user's storage is open, at once when it is. */
