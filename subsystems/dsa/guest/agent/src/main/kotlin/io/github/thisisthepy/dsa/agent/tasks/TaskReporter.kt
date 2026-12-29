@@ -11,10 +11,12 @@ import io.github.thisisthepy.dsa.agent.windowing.Size
  * display's size, the largest a task can be; when it changes, every task is sent again. A frame that could not be sent is not
  * recorded as told, so the next update tries again.
  *
- * Before the first TaskUpdated of an app, the host is told the app's name and icon (AppInfo),
- * because the host's window for the app is a program carrying them. An app is told once while
- * it has tasks, and again once it has had none, so an updated app's new name and icon reach
- * the host with its next task.
+ * With the first TaskUpdated of an app, the host is told the app's name and icon (AppInfo),
+ * because the host's window for the app is a program carrying them: before it when they are at
+ * hand, and otherwise as soon as they are read. Drawing the icons took up to 2.5 s, and the
+ * task, and all else the agent does, would wait for that. The host opens the window by itself
+ * when they take long. An app is told once while it has tasks, and again once it has had none,
+ * so an updated app's new name and icon reach the host with its next task.
  *
  * Only app tasks are reported. The agent's own tasks, tasks of no package, and home, recents
  * and the like are left out: the host shows one window per app task and nothing else.
@@ -24,12 +26,21 @@ import io.github.thisisthepy.dsa.agent.windowing.Size
 class TaskReporter(
     private val ownPackage: String,
     private val apps: AppInfoSource = AppInfoSource.NONE,
+    /**
+     * Reads what an app is called and looks like with the first, where nobody waits behind it,
+     * and gives it to the second on the reporter's thread; null when it could not be read. The
+     * default does both at once.
+     */
+    private val aside: (read: () -> AppDetails?, then: (AppDetails?) -> Unit) -> Unit = { read, then -> then(read()) },
     /** Sends one control frame; false when it could not be sent. */
     private val send: (ByteArray) -> Boolean,
 ) {
     private val told = LinkedHashMap<Int, TaskSnapshot>()
     private val inherited = LinkedHashSet<Int>()
     private val toldApps = HashSet<String>()
+
+    /** The apps whose name and icon are being read, which the host is told of once they are. */
+    private val readingApps = HashSet<String>()
     private var stale = false
     private var display: Size? = null
 
@@ -87,7 +98,7 @@ class TaskReporter(
         inherited.removeAll { it in current || send(Messages.taskRemoved(it)) }
         var allSent = true
         for ((taskId, task) in current) {
-            if (stale || told[taskId] != task) {
+            if (stale || told[taskId] != task || !isAnnounced(task.packageName!!)) {
                 if (announce(task.packageName!!) && send(Messages.taskUpdated(task, display))) {
                     told[taskId] = task
                 } else {
@@ -101,14 +112,40 @@ class TaskReporter(
         if (allSent && told.keys.all { it in current }) stale = false
     }
 
-    /** Tells the host the app's name and icon unless it was told already. */
+    /** Whether the host knows the app's name and icon, or is told of them as they are read. */
+    private fun isAnnounced(packageName: String): Boolean = packageName in toldApps || packageName in readingApps
+
+    /**
+     * Tells the host the app's name and icon unless it was told already, at once when they are at
+     * hand. False when they could not be sent.
+     */
     private fun announce(packageName: String): Boolean {
-        if (packageName in toldApps) return true
-        val details = try {
-            apps.appInfo(packageName)
+        if (isAnnounced(packageName)) return true
+        val known = try {
+            apps.atHand(packageName)
         } catch (e: Exception) {
             null
         }
+        if (known != null) return described(packageName, known)
+        readingApps += packageName
+        aside(
+            {
+                try {
+                    apps.appInfo(packageName)
+                } catch (e: Exception) {
+                    null
+                }
+            },
+            { details ->
+                readingApps -= packageName
+                described(packageName, details)
+            },
+        )
+        return isAnnounced(packageName)
+    }
+
+    /** Sends the host an app's name and icon. An update later tries again what was not sent. */
+    private fun described(packageName: String, details: AppDetails?): Boolean {
         // An app the agent cannot describe still gets its windows, under the task's label.
         if (details != null && !send(Messages.appInfo(packageName, details))) return false
         toldApps += packageName
