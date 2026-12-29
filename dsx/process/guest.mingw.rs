@@ -808,6 +808,9 @@ fn run(
         // The piece that holds the queue is the first one the process has; the queue gives it
         // the others.
         pool.give(start.changes_at - start.changes_at % VIEW, start.pool)?;
+        // The pool has all addresses of the kernel's memory for as long as the process lives, and a piece
+        // that goes leaves its own reserved.
+        compartment.shares_kernel(pool.address(0));
         Arc::new(pool)
     };
     let pool_took = step.elapsed();

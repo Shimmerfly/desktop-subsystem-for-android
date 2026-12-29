@@ -461,6 +461,36 @@ fn fr14_nfr3_an_image_another_program_installs_is_heard() {
     }
 }
 
+/// microG is looked for in the turns of these checks, so they go on with a check and not with one
+/// that the settings turned off.
+#[test]
+fn fr43_what_android_gets_beside_its_image_has_the_same_turns_and_the_same_switch() {
+    let mut rig = rig(true);
+    rig.updates.store.follow_supported(&[16]).unwrap();
+    let fetch = Counting::nothing();
+    let turn = |rig: &Rig| rig.updates.turns.now();
+    assert_eq!(turn(&rig), 0);
+    assert!(!rig.checker.tick(rig.base, &fetch), "the first is not due");
+    assert_eq!(turn(&rig), 0);
+    let first = rig.base + FIRST_CHECK_DELAY;
+    assert!(rig.checker.tick(first, &fetch));
+    assert_eq!(turn(&rig), 1, "also when the image list could not be read");
+    let mut machine = rig.settings.machine();
+    machine.image_updates = false;
+    rig.settings.set_machine(machine.clone()).unwrap();
+    let second = rig.checker.next_check();
+    assert!(rig.checker.tick(second, &fetch));
+    assert_eq!(turn(&rig), 1, "turned off");
+    machine.image_updates = true;
+    rig.settings.set_machine(machine).unwrap();
+    assert!(rig.checker.tick(second, &fetch));
+    assert_eq!(
+        turn(&rig),
+        2,
+        "the one that was due comes once it is turned on"
+    );
+}
+
 #[test]
 fn fr14_download_progress_is_announced_once_per_percent() {
     let notices = UpdateNotices::default();

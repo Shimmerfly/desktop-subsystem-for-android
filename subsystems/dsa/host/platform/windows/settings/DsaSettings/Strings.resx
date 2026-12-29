@@ -2862,6 +2862,9 @@ DSA does not ship or pass on Widevine.</value>
   <data name="AltStore_UserApp" xml:space="preserve">
     <value>Installed as an app, version {0}. Install it again to make it part of Android. Its data stays.</value>
   </data>
+  <data name="AltStore_Updated" xml:space="preserve">
+    <value>Last updated: {0}</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>Downloading and installing…</value>
   </data>

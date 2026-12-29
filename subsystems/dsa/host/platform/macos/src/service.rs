@@ -859,6 +859,10 @@ pub fn serve(
         Arc::new(web(crate::VERSION)),
         config.settings_dir(&user).with_file_name("gapps"),
     ));
+    // microG updates itself in the turns of the update checks.
+    if let Some(updates) = &updates {
+        service = service.with_update_turns(Arc::clone(&updates.turns));
+    }
     // The user's add-ons, on the add-on disk in their folder. This agent serves its own user
     // alone.
     service = service.with_addon_disks({

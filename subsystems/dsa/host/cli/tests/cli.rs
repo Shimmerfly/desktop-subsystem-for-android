@@ -6206,6 +6206,7 @@ fn fr43_dsa_stores_says_where_microg_stands_as_a_part_of_the_system() {
         chosen: chosen.then(|| "0.3.19".to_string()),
         active,
         restart_needed,
+        updated_unix_ms: if chosen { 1_798_600_000_000 } else { 0 },
     };
     // Installed, waiting for a restart, and an app of the user's: what the settings apps read.
     for (play, microg, installed, waits, user_app, says) in [
@@ -6248,8 +6249,11 @@ fn fr43_dsa_stores_says_where_microg_stands_as_a_part_of_the_system() {
         assert_eq!(store["installed"], installed, "{store}");
         assert_eq!(store["restart_needed"], waits, "{store}");
         assert_eq!(store["user_app"], user_app, "{store}");
+        assert_eq!(store["updated_unix_ms"], microg.updated_unix_ms, "{store}");
         let text = dsa_cli::describe_stores(&rows);
         assert!(text.contains(says), "{text}");
+        let dated = microg.updated_unix_ms > 0;
+        assert_eq!(text.contains("last updated: "), dated, "{text}");
     }
 }
 
@@ -6421,6 +6425,7 @@ fn fr32_dsa_gapps_remove_works_while_android_is_stopped_and_starts_nothing() {
         image_format: 0,
         services: None,
         permissions: String::new(),
+        updated_unix_ms: 0,
     };
     store.set_gapps(&user, Some(&old)).unwrap();
     let androids = Arc::new(FakeAndroids::default());
