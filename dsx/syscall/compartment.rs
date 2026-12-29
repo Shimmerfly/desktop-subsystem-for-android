@@ -743,6 +743,13 @@ impl Parked {
     }
 }
 
+/// Takes away what `cell` has, and what it had: `None` alone leaves the last value where it was.
+fn wipes<T>(cell: &std::cell::Cell<Option<T>>, nothing: T) {
+    cell.set(Some(nothing));
+    std::hint::black_box(cell);
+    cell.set(None);
+}
+
 /// What a `rep stos` or a `rep movs` does each time.
 #[cfg(feature = "counts")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -863,7 +870,21 @@ impl Thread<'_> {
     /// compartment again too ([`Thread::open`]), and nothing that only the kernel sees is left either.
     pub fn begin_anew(&mut self, entry: u64, stack: u64) -> Result<(), Error> {
         self.enters = false;
-        self.parked.set(None);
+        // The way back is taken out of the slot first, which knows of these.
+        self.stays();
+        wipes(&self.returns, [0; x86_64::FRAME.len()]);
+        wipes(&self.bases, [0; 2]);
+        wipes(&self.stands, (0, 0));
+        let nowhere = Parked {
+            ring0: false,
+            leaving: false,
+            ip: 0,
+            flags: 0,
+            sp: 0,
+        };
+        wipes(&self.parked, nowhere);
+        self.taken_at.set((0, 0));
+        self.missed.set(0);
         #[cfg(feature = "counts")]
         self.repeats.set(None);
         self.begin(entry, stack)?;

@@ -1088,9 +1088,7 @@ fn one(
     let step = Instant::now();
     let seat = compartment.seat()?;
     let seated = step.elapsed();
-    let mut request = Request::Start {
-        place: seat.place() as u32,
-    };
+    let mut first = First::Start(seat.place() as u32);
     let mut life = Life {
         process,
         channel,
@@ -1103,25 +1101,40 @@ fn one(
         waits,
     };
     loop {
-        match program(&mut life, request)? {
+        match program(&mut life, first)? {
             Over::Program => {
                 let Some(thread) = life.running.as_mut() else {
                     return Err("the kernel asked a thread to empty itself that ran nothing".into());
                 };
                 process.empty(thread, channel)?;
                 // Last: what ran until here is in no call that is still to return.
+                stack::clear_ahead();
                 process.wipe()?;
-                request = Request::Emptied;
+                first = First::Emptied;
             }
             over => return Ok(over),
         }
     }
 }
 
-/// Has the thread say `request` and then do what the kernel says, until its program is over. Nothing of
-/// the program is on the stack of whoever calls this.
+/// What a thread says before its program runs.
+#[derive(Clone, Copy)]
+enum First {
+    /// [`Request::Start`], with its place.
+    Start(u32),
+    /// [`Request::Emptied`].
+    Emptied,
+}
+
+/// Has the thread say `first` and then do what the kernel says, until its program is over. Nothing of
+/// the program is on the stack of whoever calls this: a request, which has the program's registers, would be
+/// in the caller's place if it were given as one.
 #[inline(never)]
-fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
+fn program(life: &mut Life<'_>, first: First) -> Result<Over, Failure> {
+    let mut request = match first {
+        First::Start(place) => Request::Start { place },
+        First::Emptied => Request::Emptied,
+    };
     let Life {
         process,
         channel,
