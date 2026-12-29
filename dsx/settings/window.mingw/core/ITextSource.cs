@@ -9,6 +9,9 @@ namespace Dsx.Settings.Core;
 public interface ITextSource
 {
     string Get(string key);
+
+    /// <summary>The tag of the language the texts are in, such as <c>pt-BR</c>.</summary>
+    string Language { get; }
 }
 
 /// <summary>The words a screen reader says where the words on screen are not enough: a switch that
