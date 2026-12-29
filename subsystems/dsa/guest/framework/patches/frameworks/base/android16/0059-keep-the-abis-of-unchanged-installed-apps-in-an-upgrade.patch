@@ -1,0 +1,204 @@
+Subject: PackageManagerService: keep the ABIs of unchanged installed apps in an upgrade
+
+Every image has a fingerprint of its own, so Android takes the first start of each for an upgrade, and
+derives the ABIs of every installed app again on its main thread. For that it opens all APK files of the
+app, and for an app whose libraries are extracted it reads each library whole, in pieces of 16 KiB, to
+compare its CRC with the APK's. An app has tens to hundreds of megabytes of them. If the time zone is
+another one than at the install, the libraries' times do not match either and all are extracted again.
+
+The answer depends on the app's files, on the code that derives it and on the ABIs the device runs.
+packages.xml now says with which code and ABIs the ones in it were derived last (dsaAbis). When the new
+image has the same, an installed app at the same path with the same time of its files keeps the ABIs it has,
+as in every start without an upgrade. A changed app, a new list of ABIs (ARM translation turned on or
+off since), another build of Android and a packages.xml without the word all derive them as before.
+
+The word is written with a start that derived them, or could keep them, and in the same file as the ABIs, so
+neither is ever newer than the other. Signatures are not touched: what decides whether an app's files
+are verified again stays Android's own.
+
+A change of DSA's to derivePackageAbi, or to what it calls, has to raise the number in currentAbis.
+
+Both versions make the same change. Applies to frameworks/base at
+45034f0663f960d9ee5fb0a101a4732b71f6e2f4 (Android 16).
+
+---
+diff --git a/services/core/java/com/android/server/pm/InitAppsHelper.java b/services/core/java/com/android/server/pm/InitAppsHelper.java
+--- a/services/core/java/com/android/server/pm/InitAppsHelper.java
++++ b/services/core/java/com/android/server/pm/InitAppsHelper.java
+@@ -25,6 +25,7 @@ import static com.android.server.pm.PackageManagerService.SCAN_AS_APK_IN_APEX;
+ import static com.android.server.pm.PackageManagerService.SCAN_AS_PRIVILEGED;
+ import static com.android.server.pm.PackageManagerService.SCAN_AS_SYSTEM;
+ import static com.android.server.pm.PackageManagerService.SCAN_BOOTING;
++import static com.android.server.pm.PackageManagerService.SCAN_DSA_KEEP_ABIS;
+ import static com.android.server.pm.PackageManagerService.SCAN_FIRST_BOOT_OR_UPGRADE;
+ import static com.android.server.pm.PackageManagerService.SCAN_INITIAL;
+ import static com.android.server.pm.PackageManagerService.SCAN_NO_DEX;
+@@ -117,6 +118,18 @@ final class InitAppsHelper {
+         mExecutorService = ParallelPackageParser.makeExecutorService();
+     }
+ 
++    // DSA: what the scan of the installed apps does beside, see keepAbisOfInstalledApps.
++    private int mInstalledAppsScanFlags = 0;
++
++    /**
++     * DSA: has the scan of the installed apps take the ABIs of an app whose files did not change
++     * from the settings, as every start without an upgrade does, for an image that would derive
++     * the same ones.
++     */
++    void keepAbisOfInstalledApps() {
++        mInstalledAppsScanFlags = SCAN_DSA_KEEP_ABIS;
++    }
++
+     private List<ScanPartition> getSystemScanPartitions() {
+         final List<ScanPartition> scanPartitions = new ArrayList<>();
+         scanPartitions.addAll(mSystemPartitions);
+@@ -260,7 +273,8 @@ final class InitAppsHelper {
+         }
+ 
+         scanDirTracedLI(mPm.getAppInstallDir(), 0,
+-                mScanFlags | SCAN_REQUIRE_KNOWN, packageParser, mExecutorService, null);
++                mScanFlags | SCAN_REQUIRE_KNOWN | mInstalledAppsScanFlags, packageParser,
++                mExecutorService, null);
+ 
+         List<Runnable> unfinishedTasks = mExecutorService.shutdownNow();
+         if (!unfinishedTasks.isEmpty()) {
+diff --git a/services/core/java/com/android/server/pm/PackageManagerService.java b/services/core/java/com/android/server/pm/PackageManagerService.java
+--- a/services/core/java/com/android/server/pm/PackageManagerService.java
++++ b/services/core/java/com/android/server/pm/PackageManagerService.java
+@@ -398,6 +398,8 @@ public class PackageManagerService implements PackageSender, TestUtilityService
+     static final int SCAN_AS_FACTORY = 1 << 25;
+     static final int SCAN_AS_APEX = 1 << 26;
+     static final int SCAN_AS_STOPPED_SYSTEM_APP = 1 << 27;
++    // DSA: an app whose files are as they were keeps the ABIs it has, also in an upgrade.
++    static final int SCAN_DSA_KEEP_ABIS = 1 << 28;
+ 
+     @IntDef(flag = true, prefix = { "SCAN_" }, value = {
+             SCAN_NO_DEX,
+@@ -415,6 +417,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService
+             SCAN_AS_FULL_APP,
+             SCAN_AS_VIRTUAL_PRELOAD,
+             SCAN_AS_STOPPED_SYSTEM_APP,
++            SCAN_DSA_KEEP_ABIS,
+     })
+     @Retention(RetentionPolicy.SOURCE)
+     public @interface ScanFlags {}
+@@ -2249,6 +2252,11 @@ public class PackageManagerService implements PackageSender, TestUtilityService
+             mPriorSdkVersionFull = mIsUpgrade ? ver.sdkVersionFull : -1;
+             mInitAppsHelper = new InitAppsHelper(this, mApexManager, mInstallPackageHelper,
+                     mInjector.getSystemPartitions());
++            // DSA: every image has a fingerprint of its own, but seldom another way to an ABI.
++            if (mIsUpgrade && VersionInfo.currentAbis().equals(ver.dsaAbis)) {
++                Slog.i(TAG, "Installed apps keep their ABIs in this upgrade");
++                mInitAppsHelper.keepAbisOfInstalledApps();
++            }
+ 
+             // when upgrading from pre-M, promote system app permissions from install to runtime
+             mPromoteSystemApps =
+@@ -2404,6 +2412,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService
+                 }
+                 ver.buildFingerprint = Build.FINGERPRINT;
+                 ver.fingerprint = PackagePartitions.FINGERPRINT;
++                ver.dsaAbis = VersionInfo.currentAbis();
+             }
+ 
+             // Defer the app data fixup until we are done with app data clearing above.
+diff --git a/services/core/java/com/android/server/pm/ScanPackageUtils.java b/services/core/java/com/android/server/pm/ScanPackageUtils.java
+--- a/services/core/java/com/android/server/pm/ScanPackageUtils.java
++++ b/services/core/java/com/android/server/pm/ScanPackageUtils.java
+@@ -37,6 +37,7 @@ import static com.android.server.pm.PackageManagerService.SCAN_AS_SYSTEM_EXT;
+ import static com.android.server.pm.PackageManagerService.SCAN_AS_VENDOR;
+ import static com.android.server.pm.PackageManagerService.SCAN_AS_VIRTUAL_PRELOAD;
+ import static com.android.server.pm.PackageManagerService.SCAN_DONT_KILL_APP;
++import static com.android.server.pm.PackageManagerService.SCAN_DSA_KEEP_ABIS;
+ import static com.android.server.pm.PackageManagerService.SCAN_FIRST_BOOT_OR_UPGRADE;
+ import static com.android.server.pm.PackageManagerService.SCAN_MOVE;
+ import static com.android.server.pm.PackageManagerService.SCAN_NEW_INSTALL;
+@@ -153,7 +154,8 @@ final class ScanPackageUtils {
+         // them in the case where we're not upgrading or booting for the first time.
+         String primaryCpuAbiFromSettings = null;
+         String secondaryCpuAbiFromSettings = null;
+-        boolean needToDeriveAbi = (scanFlags & SCAN_FIRST_BOOT_OR_UPGRADE) != 0;
++        boolean needToDeriveAbi = (scanFlags & SCAN_FIRST_BOOT_OR_UPGRADE) != 0
++                && !keepsAbis(pkgSetting, parsedPackage, scanFlags);
+         boolean isApex = (scanFlags & SCAN_AS_APEX) != 0;
+ 
+         if (!needToDeriveAbi) {
+@@ -1023,6 +1025,19 @@ final class ScanPackageUtils {
+         return changedAbiCodePath;
+     }
+ 
++    /**
++     * DSA: whether an app keeps the ABIs it has although this is the first start of an upgrade. The
++     * place and the time of its files are what {@link #collectCertificatesLI} tells an unchanged
++     * app by.
++     */
++    private static boolean keepsAbis(@Nullable PackageSetting ps, ParsedPackage parsedPackage,
++            @PackageManagerService.ScanFlags int scanFlags) {
++        return (scanFlags & SCAN_DSA_KEEP_ABIS) != 0
++                && ps != null
++                && ps.getPathString().equals(parsedPackage.getPath())
++                && ps.getLastModifiedTime() == getLastModifiedTime(parsedPackage);
++    }
++
+     public static void collectCertificatesLI(PackageSetting ps, ParsedPackage parsedPackage,
+             Settings.VersionInfo settingsVersionForPackage, boolean forceCollect,
+             boolean skipVerify, boolean isPreNMR1Upgrade)
+diff --git a/services/core/java/com/android/server/pm/Settings.java b/services/core/java/com/android/server/pm/Settings.java
+--- a/services/core/java/com/android/server/pm/Settings.java
++++ b/services/core/java/com/android/server/pm/Settings.java
+@@ -375,6 +375,8 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
+     private static final String ATTR_BUILD_FINGERPRINT = "buildFingerprint";
+     private static final String ATTR_FINGERPRINT = "fingerprint";
+     private static final String ATTR_VOLUME_UUID = "volumeUuid";
++    // DSA: see VersionInfo.dsaAbis.
++    private static final String ATTR_DSA_ABIS = "dsaAbis";
+     private static final String ATTR_SDK_VERSION = "sdkVersion";
+     private static final String ATTR_SDK_VERSION_FULL = "sdkVersionFull";
+     private static final String ATTR_DATABASE_VERSION = "databaseVersion";
+@@ -499,6 +501,22 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
+          */
+         String fingerprint;
+ 
++        /**
++         * DSA: {@link #currentAbis} as it was when the ABIs of all installed apps were last derived
++         * from their files, or null when that was before DSA kept it. It is in this file because
++         * the ABIs are: neither can be written without the other.
++         */
++        @Nullable String dsaAbis;
++
++        /**
++         * DSA: all that the ABI of an app depends on beside its own files: the version of
++         * derivePackageAbi and what it calls (the number goes up with a change of DSA's to them,
++         * Android's own build with one of Android's), and the ABIs this device runs.
++         */
++        static String currentAbis() {
++            return "1 " + Build.ID + " " + String.join(",", Build.SUPPORTED_ABIS);
++        }
++
+         /**
+          * Force all version information to match current system values,
+          * typically after resolving any required upgrade steps.
+@@ -516,6 +534,7 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
+             databaseVersion = CURRENT_DATABASE_VERSION;
+             buildFingerprint = Build.FINGERPRINT;
+             fingerprint = PackagePartitions.FINGERPRINT;
++            dsaAbis = currentAbis();
+         }
+     }
+ 
+@@ -2873,6 +2892,7 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
+                     XmlUtils.writeStringAttribute(serializer, ATTR_BUILD_FINGERPRINT,
+                             ver.buildFingerprint);
+                     XmlUtils.writeStringAttribute(serializer, ATTR_FINGERPRINT, ver.fingerprint);
++                    XmlUtils.writeStringAttribute(serializer, ATTR_DSA_ABIS, ver.dsaAbis);
+                     serializer.endTag(null, TAG_VERSION);
+                 }
+ 
+@@ -3551,6 +3571,7 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
+                         ver.buildFingerprint = XmlUtils.readStringAttribute(parser,
+                                 ATTR_BUILD_FINGERPRINT);
+                         ver.fingerprint = XmlUtils.readStringAttribute(parser, ATTR_FINGERPRINT);
++                        ver.dsaAbis = XmlUtils.readStringAttribute(parser, ATTR_DSA_ABIS);
+                     } else if (tagName.equals(
+                             DomainVerificationPersistence.TAG_DOMAIN_VERIFICATIONS)) {
+                         mDomainVerificationManager.readSettings(computer, parser);

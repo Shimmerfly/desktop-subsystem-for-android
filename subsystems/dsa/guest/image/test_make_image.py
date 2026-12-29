@@ -12968,6 +12968,84 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
         self.assertEqual(len(problems), len(expected), problems)
 
 
+class OldVendorTests(unittest.TestCase):
+    """The libraries for a /vendor of an older Android, which the image leaves out."""
+
+    def test_nfr4_the_libraries_for_an_older_vendor_are_left_out(self):
+        for version in (31, 34):
+            for end in ("apex", "capex"):
+                self.assertTrue(make_image.removed(f"SYSTEM_EXT/apex/com.android.vndk.v{version}.{end}"))
+        for kept in ("SYSTEM/apex/com.android.runtime.apex", "SYSTEM_EXT/apex/com.android.compos.apex",
+                     "SYSTEM_EXT/apex/com.android.vndk.current.apex", "SYSTEM_EXT/lib64/libvndksupport.so"):
+            self.assertFalse(make_image.removed(kept), kept)
+        key = 'name="com.android.vndk.v31.apex" public_key="PRESIGNED" private_key="PRESIGNED"'
+        self.assertTrue(make_image.OLD_VENDOR_APEX_KEY.search(key))
+        self.assertIsNone(make_image.OLD_VENDOR_APEX_KEY.search(key.replace("vndk.v31", "runtime")))
+
+    def test_nfr4_check_image_refuses_a_partition_that_needs_them(self):
+        def problems(**files):
+            files = {name: data.encode() for name, data in files.items()}
+            return make_image.old_vendor_problems(list(files), files.__getitem__)
+
+        self.assertEqual(problems(**{"VENDOR/build.prop": "ro.vendor.api_level=202504\n",
+                                     "PRODUCT/etc/build.prop": "ro.product.vndk.version=current\n"}), [])
+        self.assertIn("still in the image", problems(**{"SYSTEM_EXT/apex/com.android.vndk.v33.apex": ""})[0])
+        for prop in ("ro.vndk.version", "ro.product.vndk.version"):
+            self.assertIn("VNDK 34", problems(**{"VENDOR/build.prop": f"a=b\n{prop}=34\n"})[0])
+
+
+class PackageParserTests(unittest.TestCase):
+    """The hash by which Android keeps what it parsed of the installed apps over an update."""
+
+    FILES = {
+        **{name: name.encode() for name in make_image.PACKAGE_PARSER_FILES},
+        "VENDOR/etc/permissions/a.xml": b"a feature",
+        "PRODUCT/etc/sysconfig/b.xml": b"b",
+        "SYSTEM/etc/aconfig_flags.pb": b"flags",
+        "SYSTEM/app/A/A.apk": b"an app",
+        "SYSTEM/build.prop": b"ro.build.version.incremental=1\n",
+        make_image.SYSTEM_FS_CONFIG: b"system/etc/dsa/package-parser 0 0 644 capabilities=0x0\n",
+    }
+
+    def _image(self, **changed):
+        files = {**self.FILES, **changed}
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as z:
+            for name, content in files.items():
+                z.writestr(name, content)
+        return zipfile.ZipFile(data)
+
+    def _hash(self, **changed):
+        z = self._image(**changed)
+        return make_image.package_parser_hash(z.infolist(), z.read)
+
+    def test_nfr4_the_hash_is_the_same_until_something_the_parser_depends_on_changes(self):
+        first = self._hash()
+        self.assertRegex(first, "^[0-9a-f]{64}$")
+        # Another app, another build tag: what every update has.
+        self.assertEqual(self._hash(**{"SYSTEM/app/A/A.apk": b"another", "SYSTEM/build.prop": b"x"}), first)
+        for name in [*make_image.PACKAGE_PARSER_FILES, "VENDOR/etc/permissions/a.xml",
+                     "PRODUCT/etc/sysconfig/b.xml", "SYSTEM/etc/aconfig_flags.pb"]:
+            self.assertNotEqual(self._hash(**{name: b"changed"}), first, name)
+        self.assertNotEqual(self._hash(**{"ODM/etc/permissions/new.xml": b"new"}), first)
+
+    def test_nfr4_check_image_refuses_another_parser_s_hash(self):
+        good = (self._hash() + "\n").encode()
+        name = make_image.PACKAGE_PARSER
+        self.assertEqual(make_image.package_parser_problems(self._image(**{name: good})), [])
+        self.assertIn("missing", make_image.package_parser_problems(self._image())[0])
+        changed = {name: good, "SYSTEM/framework/services.jar": b"another"}
+        self.assertIn("not of this image's parser", make_image.package_parser_problems(self._image(**changed))[0])
+        unowned = {name: good, make_image.SYSTEM_FS_CONFIG: b""}
+        self.assertIn("owner and mode", make_image.package_parser_problems(self._image(**unowned))[0])
+
+    def test_nfr4_the_framework_reads_the_hash_where_the_image_has_it(self):
+        base = Path(make_image.__file__).parents[1] / "framework/patches/frameworks/base"
+        for android in ("android16", "android17"):
+            patch, = (base / android).glob("0062-*.patch")
+            self.assertIn(f'new File("{make_image.device_path(make_image.PACKAGE_PARSER)}")', patch.read_text())
+
+
 class AppHashesImageTests(KeyMintKeyImageTests):
     """The guest image's side of the hashes of its own apps, which Android's network watchlist
     service takes from its cache instead of reading every app: the table made of the image's own

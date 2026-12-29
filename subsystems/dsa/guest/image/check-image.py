@@ -365,6 +365,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
 
     # The example programs the image leaves out, and what took over from them.
     problems += make_image.example_service_problems(names, z.read)
+    # The libraries for a /vendor of an older Android, which the image has not.
+    problems += make_image.old_vendor_problems(names, z.read)
 
     # One declaration of each HAL instance across the vendor manifest, its fragments and the
     # active vendor APEXes, and one for every instance a DSA service registers.
@@ -423,6 +425,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         problems += make_image.cacerts_problems(names, z.read)
         # The hashes of the image's own apps, for the network watchlist service.
         problems += make_image.watchlist_problems(z)
+        # What Android parsed of the installed apps is kept over an update only by the same parser.
+        problems += make_image.package_parser_problems(z)
         # The mouse's two halves, the daemon's device and the framework's input reader, of one source.
         problems += make_image.pointer_place_problems(names, z.read)
         # A trigger of the daemon's script that init drops.

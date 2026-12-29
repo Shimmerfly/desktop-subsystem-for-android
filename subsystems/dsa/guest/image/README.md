@@ -78,6 +78,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The oemlock, UWB, Bluetooth and Thread HAL APEXes are removed. Their devices
   (Cuttlefish's virtio consoles, radios) do not exist in DSA, they abort in a loop, and
   system_server waits for the oemlock HAL forever. Bluetooth comes back as a host HAL.
+- The VNDK APEXes (`com.android.vndk.v31` to `v34`) are removed. They hold the libraries of older
+  Androids for a `/vendor` made for one of them, and the image's own `/vendor` names none.
+  `check-image.py` refuses an image with a partition that does.
 - `unavailable-features.xml` withdraws the Bluetooth features, so system_server does not
   start a Bluetooth stack that has no controller to talk to, and the UWB feature, so nothing
   waits for its removed HAL. It withdraws AiSeal too (`android.software.aiseal`): AiSeal runs
@@ -545,6 +548,13 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   and the agent then has the running apps forget the trust anchors they looked up.
   `cacerts.cil` labels the folder `dsa_cacerts_file`, which only the daemon writes and every
   domain reads; `check-image.py` refuses an image that lets any other domain write it.
+- Every image has a fingerprint of its own, so Android takes the first start of each for an upgrade: it
+  threw away what it had parsed of the installed apps and parsed them all again. `make-image.py` writes
+  one hash of all its parser depends on beside the apps' own files (`/system/etc/dsa/package-parser`:
+  the framework, its resources, the features, permissions and flags), and the patched framework keeps
+  the results of the installed apps in `/data/system/package_cache/dsa-apps-<hash>` until that hash
+  changes. The image's own apps are parsed again in every image, as before. `check-image.py` refuses
+  an image whose hash is not of its own files.
 - Android's network watchlist service reports the SHA-256 of every app's APK once a day, and at once
   on a new `/data`, and reads each app whole for it: some 500 MiB of the system's disk. The image
   turns on the service's own cache (`config_watchlistUseFileHashesCache`) and fills it. Android 16

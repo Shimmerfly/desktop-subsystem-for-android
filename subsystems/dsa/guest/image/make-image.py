@@ -1331,6 +1331,28 @@ OTHER_SLOT_FOLDER = "SYSTEM_OTHER/"
 OTHER_SLOT_IMAGE = "IMAGES/system_other.img"
 
 
+# The libraries of older Androids (VNDK) for a /vendor made for one of them, which a system image for every
+# device carries. The image's own /vendor names none (no ro.vndk.version), and no app sees them. apexd read each
+# twice in a start and mounted it twice, and linkerconfig looked at it both times.
+OLD_VENDOR_APEX = re.compile(r"SYSTEM_EXT/apex/(com\.android\.vndk\.v\d+)\.c?apex")
+OLD_VENDOR_APEX_KEY = re.compile(r'name="com\.android\.vndk\.v\d+\.c?apex"')
+VNDK_VERSION = re.compile(r"^ro\.(?:product\.)?vndk\.version=\s*(\S+)", re.M)
+
+
+def old_vendor_problems(names, read):
+    """What is wrong with an image that is to have no libraries for a /vendor of an older Android: some that
+    are still there, or a partition that says it is of an older Android and needs them."""
+    problems = [f"{name} is still in the image, which has no /vendor of an older Android"
+                for name in sorted(names) if OLD_VENDOR_APEX.fullmatch(name)]
+    for name in sorted(names):
+        if name.endswith("build.prop") and name.split("/", 1)[0] in PARTITION_DIRS:
+            for version in VNDK_VERSION.findall(read(name).decode(errors="replace")):
+                if version.isdigit():
+                    problems.append(f"{name} asks for the libraries of Android's VNDK {version}, which the image "
+                                    "leaves out")
+    return problems
+
+
 def removed_apexes(hwcomposer=False, power=False, gnss=False, sensors=False,
                    camera=False, host_wifi=False):
     """The vendor APEXes the guest must not have; Cuttlefish's composers too when DSA's
@@ -1353,6 +1375,7 @@ def removed(name, hwcomposer=False, power=False, gnss=False, sensors=False, came
         or name in REMOVED_SYSTEM_FILES
         or name in REMOVED_VENDOR_FILES
         or name in REMOVED_EXAMPLE_FILES
+        or OLD_VENDOR_APEX.fullmatch(name) is not None
         or (host_wifi and name in WIFICOND_FILES)
         or any(f"/{app}/" in name for app in REMOVED_APPS)
         or any(
@@ -9287,6 +9310,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                                    for a in removed_apexes(has_hwcomposer, has_power, has_gnss, has_sensors,
                                                            has_camera, host_wifi)
                                    + sorted(removed_variant_stems))
+                        and not OLD_VENDOR_APEX_KEY.search(line.decode())
                     )
                 elif name == "META/apkcerts.txt":
                     data = b"".join(
@@ -9919,6 +9943,51 @@ def device_path(name):
     """/system_ext/priv-app/... for SYSTEM_EXT/priv-app/..."""
     partition, rest = name.split("/", 1)
     return f"/{PARTITION_DIRS[partition]}/{rest}"
+
+
+# One hash of all that Android's way from an installed app's files to a parsed package depends on beside those
+# files. Every image has a fingerprint of its own (tag_build_version), so Android threw away what it had parsed
+# at each update, and parsed every installed app again in its first start. The framework's patch keeps the
+# installed apps' results for as long as this hash is the same.
+PACKAGE_PARSER = "SYSTEM/etc/dsa/package-parser"
+# The parser itself, the package manager that keeps its results, the platform's resources, by whose numbers a
+# manifest is read, and the native reader of manifests and resources.
+PACKAGE_PARSER_FILES = ["SYSTEM/framework/framework.jar", "SYSTEM/framework/services.jar",
+                        "SYSTEM/framework/framework-res.apk", "SYSTEM/lib64/libandroidfw.so"]
+# The features and permissions a manifest is read against, and the flags the parser asks.
+PACKAGE_PARSER_FOLDERS = re.compile(rf"^(?:{'|'.join(PARTITION_DIRS)})/etc/(?:permissions|sysconfig|aconfig)/"
+                                    r"|^SYSTEM/etc/aconfig[^/]*$")
+
+
+def package_parser_hash(infos, read):
+    """What PACKAGE_PARSER holds for the target_files with `infos`."""
+    missing = [name for name in PACKAGE_PARSER_FILES if name not in {i.filename for i in infos}]
+    if missing:
+        raise ValueError(f"the image has no {', '.join(missing)}, so nothing can say how it parses apps")
+    digest = hashlib.sha256()
+    for name in sorted(i.filename for i in infos if not i.filename.endswith("/")
+                       and (i.filename in PACKAGE_PARSER_FILES or PACKAGE_PARSER_FOLDERS.match(i.filename))):
+        digest.update(f"{hashlib.sha256(read(name)).hexdigest()} {name}\n".encode())
+    return digest.hexdigest()
+
+
+def package_parser_problems(z):
+    """What is wrong with the PACKAGE_PARSER of the signed target_files `z`."""
+    names = z.namelist()
+    if PACKAGE_PARSER not in names:
+        return [f"{PACKAGE_PARSER} is missing, so Android parses every installed app again after each update"]
+    problems = []
+    config = z.read(SYSTEM_FS_CONFIG).decode().splitlines() if SYSTEM_FS_CONFIG in names else []
+    if f"{device_path(PACKAGE_PARSER)[1:]} 0 0 644 capabilities=0x0" not in config:
+        problems.append(f"{SYSTEM_FS_CONFIG} does not give {PACKAGE_PARSER} its owner and mode")
+    try:
+        expected = package_parser_hash(z.infolist(), z.read)
+    except ValueError as e:
+        return problems + [str(e)]
+    if z.read(PACKAGE_PARSER).decode() != expected + "\n":
+        problems.append(f"{PACKAGE_PARSER} is not of this image's parser, so Android could take what another "
+                        "one made of an app for its own")
+    return problems
 
 
 def oat_files(apk):
@@ -11908,6 +11977,10 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
         compiled[APK_HASHES] = table.encode()
         rules.setdefault(SYSTEM_FS_CONFIG, []).append(
             f"{device_path(APK_HASHES)[1:]} 0 0 644 capabilities=0x0")
+        compiled[PACKAGE_PARSER] = (package_parser_hash(
+            [i for i in z.infolist() if i.filename not in removed],
+            lambda name: compiled[name] if name in compiled else z.read(name)) + "\n").encode()
+        rules[SYSTEM_FS_CONFIG].append(f"{device_path(PACKAGE_PARSER)[1:]} 0 0 644 capabilities=0x0")
         compiled[APEX_RECORD] = json.dumps({
             "modules": modules,
             "hashed": hashed,
