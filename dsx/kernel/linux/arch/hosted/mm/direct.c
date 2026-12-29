@@ -24,12 +24,15 @@ bool hosted_inside_smap __ro_after_init;
 /* As many bytes as are done before the interrupts are looked at, as code outside does at each page. */
 #define RUN	(64UL << 10)
 
-/* The address in the window, or 0 when the way outside is to be taken. */
+/*
+ * The address in the window, or 0 when the way outside is to be taken. While the processor only guesses that
+ * the program has the address, it is the program's first one, or in the gap the program's last before it.
+ */
 static unsigned long window(unsigned long address, unsigned long count)
 {
 	if (!hosted_is_inside() || !current->mm || !hosted_direct_has(address, count, TASK_SIZE_MAX))
 		return 0;
-	return hosted_inside_window + address;
+	return hosted_inside_window + hosted_direct_masked(address, TASK_SIZE_MAX);
 }
 
 unsigned long hosted_direct_bytes(unsigned long address, void *kernel, unsigned long count, int what)
