@@ -9890,6 +9890,52 @@ on post-fs-data
         "    start system_aconfigd_socket_service\n",
         "    exec_start system_aconfigd_mainline_init\n    start system_aconfigd_socket_service\n")
 
+    def test_nfr4_the_initrd_holds_no_recovery(self):
+        vendor = {
+            "system/bin/recovery": b"recovery", "system/lib64/libc.so": b"libc", "sepolicy": b"policy",
+            "res/images/font.png": b"png", "prop.default": b"ro.a=b\n",
+            "lib/modules/modules.load": b"", "avb/q-gsi.avbpubkey": b"key",
+            make_image.FIRST_STAGE_FSTAB: b"/dev/block/by-name/super",
+        }
+        generic = {"init": b"init", "system/bin/snapuserd_ramdisk": b"snapuserd",
+                   "system/etc/ramdisk/build.prop": b"ro.c=d\n"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with zipfile.ZipFile(root / "signed.zip", "w") as archive:
+                for folder, files in {"VENDOR_BOOT": vendor, "INIT_BOOT": generic}.items():
+                    # Folders are entries of their own, which first stage init mounts onto.
+                    archive.writestr(make_image.directory_entry(f"{folder}/RAMDISK/second_stage_resources/"), b"")
+                    for name, data in files.items():
+                        archive.writestr(f"{folder}/RAMDISK/{name}", data)
+                    archive.writestr(f"META/{folder.lower()}_filesystem_config.txt", "init 0 0 750 capabilities=0x0\n")
+            packed = []
+
+            def mkbootfs(command, **_):
+                tree = Path(command[-1])
+                packed.append({path.relative_to(tree).as_posix() for path in tree.rglob("*")})
+                return mock.Mock(stdout=b"cpio%d" % len(packed))
+
+            with mock.patch.object(make_image.subprocess, "run", side_effect=mkbootfs):
+                make_image.ramdisk(root / "signed.zip", root, root / "work", root / "initrd.img")
+            self.assertEqual(gzip.decompress((root / "initrd.img").read_bytes()), b"cpio1cpio2")
+
+        def files_of(names, all_files):
+            return names & set(all_files)
+
+        self.assertEqual(files_of(packed[0], vendor),
+                         {"lib/modules/modules.load", "avb/q-gsi.avbpubkey", make_image.FIRST_STAGE_FSTAB})
+        self.assertEqual(files_of(packed[1], generic), set(generic))
+        for names in packed:
+            self.assertIn("second_stage_resources", names)
+
+        entries = packed[0] | packed[1]
+        cmdline = f"console=hvc0 {make_image.NORMAL_BOOT} loop.max_part=7"
+        self.assertEqual(make_image.ramdisk_problems(entries, cmdline), [])
+        self.assertIn("none runs", make_image.ramdisk_problems(entries | {"system/bin/recovery"}, cmdline)[0])
+        self.assertIn("no recovery to start instead", make_image.ramdisk_problems(entries, "console=hvc0")[0])
+        for needed in ("init", make_image.FIRST_STAGE_FSTAB):
+            self.assertIn(f"has no {needed}", make_image.ramdisk_problems(entries - {needed}, cmdline)[0])
+
     def test_nfr4_init_waits_for_a_program_only_where_its_work_is_needed(self):
         for android, rc in {"17": self.WAITED_17, "16": self.WAITED_16}.items():
             with self.subTest(android=android):

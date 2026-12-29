@@ -9542,8 +9542,9 @@ def key_arguments(target_files, keys):
     return args
 
 
-def extract_tree(z, prefix, dest):
-    """Writes the entries under prefix to dest as the tree they describe.
+def extract_tree(z, prefix, dest, wanted=lambda name: True):
+    """Writes the entries under prefix to dest as the tree they describe, of its regular files only
+    those `wanted` says yes to, by their names under prefix.
 
     zipfile.extract would turn symbolic links into files holding their target, and the
     ramdisk would lose its empty directories (proc, sys, dev...), which first stage init
@@ -9561,7 +9562,7 @@ def extract_tree(z, prefix, dest):
         elif stat.S_ISLNK(mode):
             path.parent.mkdir(parents=True, exist_ok=True)
             os.symlink(z.read(info).decode(), path)
-        else:
+        elif wanted(info.filename[len(prefix):]):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(z.read(info))
 
@@ -11847,15 +11848,49 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
     return sizes
 
 
+# What a normal start reads of the vendor ramdisk: the kernel modules and the keys of test systems,
+# which first stage init looks for before it makes first_stage_ramdisk its root, and that folder.
+FIRST_STAGE_FILES = ("first_stage_ramdisk/", "lib/modules/", "avb/")
+# The first of these is what init knows a recovery ramdisk by.
+RECOVERY = "system/bin/recovery"
+FIRST_STAGE_FSTAB = "first_stage_ramdisk/system/etc/" + HOSTED_FSTAB
+NORMAL_BOOT = "androidboot.force_normal_boot=1"
+
+
+def first_stage_reads(name):
+    """Whether a normal start can read the file `name` of the vendor ramdisk. The rest is Android's
+    recovery, a whole small system of its own. The host always asks for a normal start (NORMAL_BOOT), so
+    init throws recovery away unread, after the kernel unpacked 31 MB of it."""
+    return name.startswith(FIRST_STAGE_FILES)
+
+
+def ramdisk_problems(entries, cmdline):
+    """What is wrong with the files of an initrd (`entries`, by name) that is started with the kernel
+    command line `cmdline`."""
+    problems = []
+    if RECOVERY in entries:
+        problems.append(f"initrd.img holds recovery ({RECOVERY}), which every start unpacks and none runs")
+    elif NORMAL_BOOT not in cmdline.split():
+        problems.append(f"the kernel command line does not contain {NORMAL_BOOT}, and initrd.img has no recovery "
+                        "to start instead")
+    for name in ("init", FIRST_STAGE_FSTAB):
+        if name not in entries:
+            problems.append(f"initrd.img has no {name}, so first stage init mounts nothing")
+    return problems
+
+
 def ramdisk(signed, otatools, work, out):
-    """The vendor ramdisk followed by the generic one, as one gzip'd initrd."""
+    """The vendor ramdisk without its recovery followed by the generic one, as one gzip'd initrd."""
     parts = []
     with zipfile.ZipFile(signed) as z:
-        for prefix, config in [("VENDOR_BOOT/RAMDISK/", "META/vendor_boot_filesystem_config.txt"), ("INIT_BOOT/RAMDISK/", "META/init_boot_filesystem_config.txt")]:
+        for prefix, config, wanted in [
+            ("VENDOR_BOOT/RAMDISK/", "META/vendor_boot_filesystem_config.txt", first_stage_reads),
+            ("INIT_BOOT/RAMDISK/", "META/init_boot_filesystem_config.txt", lambda name: True),
+        ]:
             root = work / prefix.split("/")[0].lower()
             shutil.rmtree(root, ignore_errors=True)
             src = work / "extract" / prefix
-            extract_tree(z, prefix, src)
+            extract_tree(z, prefix, src, wanted)
             src.mkdir(parents=True, exist_ok=True)
             cfg = work / f"{root.name}.fs_config"
             cfg.write_bytes(z.read(config))
@@ -12053,7 +12088,7 @@ def kernel_cmdline(partition_cmdline, hwcomposer=False, camera=False, keymint=Fa
         # their syscall records, and overflowed its queue for auditd before logd started.
         "printk.devkmsg=on", "panic=-1",
         "firmware_class.path=/vendor/etc/", "loop.max_part=7", "init=/init", partition_cmdline,
-        "androidboot.slot_suffix=_a", "androidboot.force_normal_boot=1",
+        "androidboot.slot_suffix=_a", NORMAL_BOOT,
         "androidboot.hardware=cutf_cvm",
         "androidboot.hardware.gltransport=hvsocket",
         "androidboot.hardware.egl=angle",

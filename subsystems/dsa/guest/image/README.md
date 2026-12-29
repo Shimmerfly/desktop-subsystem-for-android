@@ -688,7 +688,8 @@ In `subsystems/dsa/target/image/<version>/`:
 
 - `system.vhdx`: the read-only system disk (dynamic). It holds `super` with Android and
   its verified boot data, shared by every user.
-- `initrd.img`: the vendor ramdisk followed by the generic one.
+- `initrd.img`: the vendor ramdisk followed by the generic one. Of the vendor ramdisk only what a
+  normal start reads is there: its recovery, 15 of the 18 MB, is never started.
 - `apps.zip`: the image's apps, each with its name in every language and its icon as a PNG of
   256 pixels (`app_list.py`). Android says what its apps are only once it runs, and the first
   of them have started by then, so the host makes their programs from this list. The icons are

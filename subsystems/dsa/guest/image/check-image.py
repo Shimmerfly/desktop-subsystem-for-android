@@ -980,6 +980,7 @@ mount_points = ["dev", "proc", "sys", "mnt", "debug_ramdisk", "second_stage_reso
 missing = [d for d in mount_points if not stat.S_ISDIR(entries.get(d, 0))]
 if missing:
     problems.append(f"the ramdisk has no {', '.join(missing)} directories, which first stage init mounts onto")
+problems += make_image.ramdisk_problems(entries, manifest["kernel_cmdline"])
 links = sum(1 for mode in entries.values() if stat.S_ISLNK(mode))
 print(f"initrd.img: {len(entries)} entries, {links} symbolic links")
 if links == 0:
