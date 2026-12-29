@@ -1929,10 +1929,14 @@ impl AndroidApi {
         };
         match gapps::upkeep(installed.as_ref(), &guest, on_disk, can_rebuild) {
             gapps::Upkeep::Nothing => {
-                // microG has no Play Store that keeps it up to date, so each start of Android
-                // asks its release for a newer one.
+                // microG has no Play Store that keeps it up to date. Where the source says so, each
+                // start of Android asks its release for a newer one.
                 if let (Some(package), Ok(target), true) = (&installed, &target, guest.active) {
-                    if package.kind() == Kind::Microg && self.gapps.is_some() {
+                    let looks = self
+                        .gapps
+                        .as_ref()
+                        .is_some_and(|source| source.microg_updates_at_start());
+                    if package.kind() == Kind::Microg && looks {
                         self.start_gapps_work(service, user, package.clone(), *target, true);
                     }
                 }
@@ -2976,12 +2980,13 @@ impl Drop for CloseOnDrop {
 }
 
 /// Runs each boot's upkeep of the add-ons ([`AndroidApi::addon_upkeep`]) once that boot
-/// reaches its desktop, until `stop` is set or the service is gone. A user's boot counts as new
-/// again once their Android leaves the running states. It sleeps until a user's Android is made,
-/// changes its state or says late where its add-ons stand, or a change to an add-on ends.
+/// reaches its desktop, until `stop` is set or the service is gone. Boots are told apart by their
+/// number, so one that follows another before this looks again gets its own upkeep. It sleeps until
+/// a user's Android is made, changes its state or says late where its add-ons stand, or a change to
+/// an add-on ends.
 fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
-    let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut tries: HashMap<String, u32> = HashMap::new();
+    // Each user's boot this has looked after, how many times, and whether that is done.
+    let mut boots: HashMap<String, (Option<u64>, u32, bool)> = HashMap::new();
     let changed = crate::queue::Bell::new();
     let _stopping = stop.close_on_stop(changed.closer());
     match service.upgrade() {
@@ -3011,20 +3016,29 @@ fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
                     )
             })
         };
-        done.retain(|user| up(user));
-        tries.retain(|user, _| up(user));
+        boots.retain(|user, _| up(user));
         for (user, state) in &users {
-            if *state != SessionState::Active || done.contains(user) {
+            if *state != SessionState::Active {
+                continue;
+            }
+            // Read before the upkeep: when Android starts again meanwhile, that boot is another.
+            let boot = android.running_boot(&running, user);
+            let (_, tried, done) = boots
+                .entry(user.clone())
+                .and_modify(|seen| {
+                    if seen.0 != boot {
+                        *seen = (boot, 0, false);
+                    }
+                })
+                .or_insert((boot, 0, false));
+            if *done {
                 continue;
             }
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 android.addon_upkeep(&running, user)
             }));
-            let tried = tries.entry(user.clone()).or_insert(0);
             *tried += 1;
-            if caught.unwrap_or(true) || *tried >= ADDON_UPKEEP_TRIES {
-                done.insert(user.clone());
-            }
+            *done = caught.unwrap_or(true) || *tried >= ADDON_UPKEEP_TRIES;
         }
         drop(running);
         if !changed.wait(&mut seen) {

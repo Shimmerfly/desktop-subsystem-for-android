@@ -524,6 +524,8 @@ pub struct Source {
     old_package_dir: PathBuf,
     /// microG, with its release and the certificate it is signed with.
     microg: Store,
+    /// See [`MICROG_UPDATES_AT_START`].
+    microg_updates_at_start: bool,
     /// Held while an install runs and while an image is made, so two do not share the folder.
     turn: Mutex<()>,
 }
@@ -656,6 +658,11 @@ const REBUILD: Names = Names {
     microg: "microg-rebuild-download",
 };
 
+/// Whether each start of Android that has microG in its system looks for a newer microG and installs
+/// it. Off: a newer one comes when the user installs microG again. This is the one place that
+/// decides it.
+const MICROG_UPDATES_AT_START: bool = false;
+
 impl Source {
     /// Downloads through `fetch` from LiteGapps' project, and makes builds ready in `work_dir`.
     pub fn new(fetch: Arc<dyn Fetch + Send + Sync>, work_dir: impl Into<PathBuf>) -> Source {
@@ -666,6 +673,7 @@ impl Source {
             old_package_dir: work_dir.clone(),
             work_dir,
             microg: StoreId::MicroG.store(),
+            microg_updates_at_start: MICROG_UPDATES_AT_START,
             turn: Mutex::new(()),
         }
     }
@@ -681,6 +689,18 @@ impl Source {
     pub fn with_microg(mut self, store: Store) -> Source {
         self.microg = store;
         self
+    }
+
+    /// Looks for a newer microG at each start of Android, whatever DSA does by itself.
+    #[cfg(any(test, feature = "conformance"))]
+    pub fn with_microg_updates_at_start(mut self) -> Source {
+        self.microg_updates_at_start = true;
+        self
+    }
+
+    /// Whether each start of Android looks for a newer microG.
+    pub fn microg_updates_at_start(&self) -> bool {
+        self.microg_updates_at_start
     }
 
     /// Whether microG's newest release holds something newer than what Android has (`play`).
