@@ -1,5 +1,5 @@
-//! Alternative app stores a user may install: ONE store, Aurora Store and F-Droid, and microG,
-//! the open source stand-in for Google Play services.
+//! Alternative app stores a user may install (ONE store, Aurora Store, F-Droid and the others of
+//! [`ALL`]), and microG, the open source stand-in for Google Play services.
 //!
 //! DSA ships no app store and no Play services. On the user's request the command line (and the
 //! settings apps, through it) downloads the store's APKs from the project's own official
@@ -45,6 +45,13 @@ pub const MICROG_RELEASES: &str = "https://api.github.com/repos/microg/GmsCore/r
 /// Where the files of microG's releases are served from; an asset elsewhere is refused.
 pub const MICROG_DOWNLOADS: &str = "https://github.com/microg/GmsCore/releases/download/";
 
+/// Where GitHub's API describes the newest release of a project, as `<owner>/<repository>` goes
+/// between these two.
+pub const GITHUB_API: &str = "https://api.github.com/repos/";
+pub const GITHUB_NEWEST: &str = "/releases/latest";
+/// Where GitHub serves the files of a project's releases, before `<owner>/<repository>`.
+pub const GITHUB_SITE: &str = "https://github.com/";
+
 /// The SHA-256 of the certificate microG signs its official releases with ("NOGAPPS Project"),
 /// lower-case hex. It is the fingerprint microG publishes for its F-Droid repository
 /// (`https://microg.org/fdroid/repo?fingerprint=9BD06727...`), whose key signs its releases.
@@ -72,16 +79,34 @@ pub enum StoreId {
     OneStore,
     Aurora,
     FDroid,
+    Epic,
+    AppGallery,
+    TapTap,
+    QooApp,
+    ApkPure,
+    DroidIfy,
+    NeoStore,
+    Obtainium,
+    Accrescent,
     MicroG,
 }
 
 /// Every one of them, in the order the settings apps show them: what apps are built on first,
 /// then the stores.
-pub const ALL: [StoreId; 4] = [
+pub const ALL: [StoreId; 13] = [
     StoreId::MicroG,
     StoreId::OneStore,
     StoreId::Aurora,
     StoreId::FDroid,
+    StoreId::Epic,
+    StoreId::AppGallery,
+    StoreId::TapTap,
+    StoreId::QooApp,
+    StoreId::ApkPure,
+    StoreId::DroidIfy,
+    StoreId::NeoStore,
+    StoreId::Obtainium,
+    StoreId::Accrescent,
 ];
 
 /// What one of them is to the user.
@@ -118,6 +143,50 @@ pub enum Source {
     /// microG's newest release on GitHub ([`MICROG_RELEASES`]) names its files; each package's
     /// plain APK is downloaded.
     MicrogRelease,
+    /// The newest release of the project's own repository on GitHub names its files; the one
+    /// `file` describes is downloaded.
+    GithubRelease {
+        /// `<owner>/<repository>`.
+        repository: &'static str,
+        file: ReleaseFile,
+    },
+}
+
+/// The name of the one file of a release that is a store's APK for this computer's Android.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseFile {
+    /// It is called the same in every release.
+    Named(&'static str),
+    /// The release's version stands between these two.
+    Versioned {
+        before: &'static str,
+        after: &'static str,
+    },
+    /// One file for each ABI, whose name stands between these two.
+    ForAbi {
+        before: &'static str,
+        after: &'static str,
+    },
+}
+
+impl ReleaseFile {
+    /// Whether `name` is the file for an Android of `abi`.
+    pub fn is(self, name: &str, abi: &str) -> bool {
+        let between = |before: &str, after: &str| {
+            name.strip_prefix(before)
+                .and_then(|rest| rest.strip_suffix(after))
+                .map(str::to_string)
+        };
+        match self {
+            ReleaseFile::Named(only) => name == only,
+            ReleaseFile::Versioned { before, after } => {
+                between(before, after).is_some_and(|version| version_of(&version).is_some())
+            }
+            ReleaseFile::ForAbi { before, after } => {
+                between(before, after).is_some_and(|its| its == abi)
+            }
+        }
+    }
 }
 
 /// What DSA knows of a store.
@@ -136,16 +205,28 @@ pub struct Store {
     pub certificate_sha256: &'static str,
     /// The project's own page.
     pub homepage: &'static str,
+    /// Whether its own code is for ARM processors only, so on an x86_64 computer it needs the
+    /// ARM translator like any other such app.
+    pub arm_only: bool,
     pub source: Source,
 }
 
 impl StoreId {
-    /// The name the command line takes: `onestore`, `aurora`, `fdroid` or `microg`.
+    /// The name the command line takes, such as `onestore`, `aurora` or `microg`.
     pub fn code(self) -> &'static str {
         match self {
             StoreId::OneStore => "onestore",
             StoreId::Aurora => "aurora",
             StoreId::FDroid => "fdroid",
+            StoreId::Epic => "epic",
+            StoreId::AppGallery => "appgallery",
+            StoreId::TapTap => "taptap",
+            StoreId::QooApp => "qooapp",
+            StoreId::ApkPure => "apkpure",
+            StoreId::DroidIfy => "droidify",
+            StoreId::NeoStore => "neostore",
+            StoreId::Obtainium => "obtainium",
+            StoreId::Accrescent => "accrescent",
             StoreId::MicroG => "microg",
         }
     }
@@ -157,10 +238,15 @@ impl StoreId {
             .find(|id| id.code() == lower)
             .ok_or_else(|| {
                 format!(
-                    "{name:?} is not a store DSA installs; it installs onestore, aurora, \
-                     fdroid or microg"
+                    "{name:?} is not a store DSA installs; it installs {}",
+                    StoreId::codes(", ")
                 )
             })
+    }
+
+    /// Every store's name on the command line, with `between` between them.
+    pub fn codes(between: &str) -> String {
+        ALL.map(StoreId::code).join(between)
     }
 
     /// What DSA knows of the store.
@@ -176,6 +262,7 @@ impl StoreId {
                 certificate_sha256:
                     "77e88a40cb954b2b409bd54199106918b599c116cd51d31a2c7eb7743f56e33a",
                 homepage: "https://m.onestore.co.kr/",
+                arm_only: false,
                 source: Source::Direct {
                     url: "https://m.onestore.co.kr/ko-kr/binary/download.omp?type=V01",
                     user_agent: Some(MOBILE_USER_AGENT),
@@ -191,6 +278,7 @@ impl StoreId {
                 certificate_sha256:
                     "4c626157ad02bda3401a7263555f68a79663fc3e13a4d4369a12570941aa280f",
                 homepage: "https://auroraoss.com/",
+                arm_only: false,
                 source: Source::AuroraListing,
             },
             StoreId::FDroid => Store {
@@ -203,9 +291,164 @@ impl StoreId {
                 certificate_sha256:
                     "43238d512c1e5eb2d6569f4a3afbf5523418b82e0a3ed1552770abb9a9c9ccab",
                 homepage: "https://f-droid.org/",
+                arm_only: false,
                 source: Source::Direct {
                     url: "https://f-droid.org/F-Droid.apk",
                     user_agent: None,
+                },
+            },
+            // The address Epic's own launcher service gives the newest Android store at.
+            StoreId::Epic => Store {
+                id: self,
+                kind: Kind::Store,
+                name: "Epic Games Store",
+                package: "com.epicgames.portal",
+                companions: &[],
+                certificate_sha256:
+                    "67699a6b3d315dee51536a67b4f1c6e7e2175f984b096bc2976e512d22940871",
+                homepage: "https://store.epicgames.com/mobile/android",
+                arm_only: false,
+                source: Source::Direct {
+                    url: "https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/installer/download/EpicGamesStore.apk",
+                    user_agent: None,
+                },
+            },
+            // The address Huawei's own page of AppGallery installs it from.
+            StoreId::AppGallery => Store {
+                id: self,
+                kind: Kind::Store,
+                name: "AppGallery",
+                package: "com.huawei.appmarket",
+                companions: &[],
+                certificate_sha256:
+                    "a9436644e0bd71ff512c63839f8ac27114399f36956958688555dfcc63257ede",
+                homepage: "https://consumer.huawei.com/en/mobileservices/appgallery/",
+                arm_only: true,
+                source: Source::Direct {
+                    url: "https://appgallery.cloud.huawei.com/appdl/C27162",
+                    user_agent: None,
+                },
+            },
+            // TapTap's edition for everywhere but mainland China, from its download page.
+            StoreId::TapTap => Store {
+                id: self,
+                kind: Kind::Store,
+                name: "TapTap",
+                package: "com.taptap.global",
+                companions: &[],
+                certificate_sha256:
+                    "4fd67062300d3d9d6c384f7e4e512df4a9a32d165fcb3526428c8e9e3d4e44b7",
+                homepage: "https://www.taptap.io/",
+                arm_only: true,
+                source: Source::Direct {
+                    url: "https://d.tap.io/latest",
+                    user_agent: None,
+                },
+            },
+            StoreId::QooApp => Store {
+                id: self,
+                kind: Kind::Store,
+                name: "QooApp",
+                package: "com.qooapp.qoohelper",
+                companions: &[],
+                certificate_sha256:
+                    "6104b4aaaa4f76107af2ea7581cd3254c8efd17499b56192d2db04132befc06a",
+                homepage: "https://www.qoo-app.com/",
+                arm_only: true,
+                source: Source::Direct {
+                    url: "https://d.qoo-apk.com/QooApp.apk",
+                    user_agent: None,
+                },
+            },
+            // Its site refuses curl's own name, but serves DSA under its name.
+            StoreId::ApkPure => Store {
+                id: self,
+                kind: Kind::Store,
+                name: "APKPure",
+                package: "com.apkpure.aegon",
+                companions: &[],
+                certificate_sha256:
+                    "22311a95d67057b82318e23b3efd7cc878e190b8dcd55ac2e7bb745343957474",
+                homepage: "https://apkpure.com/apkpure-app.html",
+                arm_only: true,
+                source: Source::Direct {
+                    url: "https://d.apkpure.com/b/APK/com.apkpure.aegon?version=latest",
+                    user_agent: None,
+                },
+            },
+            StoreId::DroidIfy => Store {
+                id: self,
+                kind: Kind::Store,
+                name: "Droid-ify",
+                package: "com.looker.droidify",
+                companions: &[],
+                // The developer's own certificate, whose fingerprint the project publishes. F-Droid
+                // signs the build in its repository with another one.
+                certificate_sha256:
+                    "ed8859c55af311162658b94af982b9f091dcd27628d4de3486d1217ebf3c9935",
+                homepage: "https://github.com/Droid-ify/client",
+                arm_only: false,
+                source: Source::GithubRelease {
+                    repository: "Droid-ify/client",
+                    file: ReleaseFile::Named("app-release.apk"),
+                },
+            },
+            StoreId::NeoStore => Store {
+                id: self,
+                kind: Kind::Store,
+                name: "Neo Store",
+                package: "com.machiav3lli.fdroid",
+                companions: &[],
+                // The developer's own certificate, read from the releases on GitHub. F-Droid
+                // signs the build in its repository with another one.
+                certificate_sha256:
+                    "c5860146138b7799bb9d0617c398c1e5241550f558252a3f97b2a51f15263ef7",
+                homepage: "https://github.com/NeoApplications/Neo-Store",
+                arm_only: false,
+                source: Source::GithubRelease {
+                    repository: "NeoApplications/Neo-Store",
+                    file: ReleaseFile::Versioned {
+                        before: "Neo_Store_",
+                        after: "_release.apk",
+                    },
+                },
+            },
+            StoreId::Obtainium => Store {
+                id: self,
+                kind: Kind::Store,
+                name: "Obtainium",
+                package: "dev.imranr.obtainium",
+                companions: &[],
+                // The fingerprint the project publishes.
+                certificate_sha256:
+                    "b353601f6a1d5fd6603ae2f50be80cf301367b86b6ab8b1f66243da96cd57362",
+                homepage: "https://obtainium.imranr.dev/",
+                arm_only: false,
+                source: Source::GithubRelease {
+                    repository: "ImranR98/Obtainium",
+                    file: ReleaseFile::ForAbi {
+                        before: "app-",
+                        after: "-release.apk",
+                    },
+                },
+            },
+            StoreId::Accrescent => Store {
+                id: self,
+                kind: Kind::Store,
+                name: "Accrescent",
+                package: "app.accrescent.client",
+                companions: &[],
+                // The fingerprint the project publishes.
+                certificate_sha256:
+                    "067a40c4193aad51ac87f9ddfdebb15e24a1850babfa4821c28c5c25c3fdc071",
+                homepage: "https://accrescent.app/",
+                arm_only: false,
+                source: Source::GithubRelease {
+                    repository: "accrescent/accrescent",
+                    file: ReleaseFile::Versioned {
+                        before: "accrescent-",
+                        after: ".apk",
+                    },
                 },
             },
             StoreId::MicroG => Store {
@@ -218,6 +461,7 @@ impl StoreId {
                 companions: &[PLAY_STORE_PACKAGE],
                 certificate_sha256: MICROG_CERTIFICATE_SHA256,
                 homepage: "https://microg.org/",
+                arm_only: false,
                 source: Source::MicrogRelease,
             },
         }
@@ -298,6 +542,42 @@ pub fn microg_release_asset(release: &[u8], package: &str) -> Result<String, Str
                 ))
             }
         })
+}
+
+/// The address of `store`'s APK in the newest release of `repository` (GitHub's JSON of a
+/// release): the one file `file` describes for an Android of `abi`. A file served from anywhere
+/// but the project's own releases is refused.
+pub fn github_release_asset(
+    store: &Store,
+    repository: &str,
+    file: ReleaseFile,
+    abi: &str,
+    release: &[u8],
+) -> Result<String, String> {
+    let name = store.name;
+    let json: serde_json::Value = serde_json::from_slice(release)
+        .map_err(|e| format!("{name}'s release description is not readable: {e}"))?;
+    let assets = json
+        .get("assets")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("{name}'s release description lists no files"))?;
+    let url = assets
+        .iter()
+        .find(|asset| {
+            asset
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|its| file.is(its, abi))
+        })
+        .and_then(|asset| asset.get("browser_download_url")?.as_str())
+        .ok_or_else(|| format!("{name}'s newest release has no APK for {abi}"))?;
+    if !url.starts_with(&format!("{GITHUB_SITE}{repository}/releases/download/")) {
+        return Err(format!(
+            "{name}'s release names {url}, which is not one of the project's own release files, \
+             so it was not downloaded"
+        ));
+    }
+    Ok(url.to_string())
 }
 
 fn collect_paths(value: &serde_json::Value, out: &mut Vec<String>) {
@@ -386,6 +666,23 @@ pub fn apk_urls(store: &Store, fetch: &dyn Fetch) -> Result<Vec<ApkSource>, Stri
             Ok(vec![ApkSource {
                 package: store.package,
                 url: format!("{AURORA_SITE}{path}"),
+                user_agent: None,
+            }])
+        }
+        Source::GithubRelease { repository, file } => {
+            let mut release = Vec::new();
+            fetch
+                .fetch(
+                    &format!("{GITHUB_API}{repository}{GITHUB_NEWEST}"),
+                    &mut release,
+                )
+                .map_err(|e| {
+                    format!("{}'s release description did not download: {e}", store.name)
+                })?;
+            let abi = crate::widevine::guest_abi();
+            Ok(vec![ApkSource {
+                package: store.package,
+                url: github_release_asset(store, repository, file, abi, &release)?,
                 user_agent: None,
             }])
         }
@@ -557,7 +854,7 @@ pub fn blocked(
 ) -> Option<Exclusion> {
     match store {
         StoreId::MicroG => microg_blocked(google_play_installed, play),
-        StoreId::OneStore | StoreId::Aurora | StoreId::FDroid => None,
+        _ => None,
     }
 }
 
@@ -773,6 +1070,205 @@ mod tests {
             assert_eq!(id.store().kind, Kind::Store, "{}", id.code());
         }
         assert_eq!(Kind::Store.code(), "store");
+    }
+
+    /// Every store with where it comes from, its package and its certificate, each written a
+    /// second time here, so a slip in the table above does not pass.
+    #[test]
+    fn fr43_every_added_store_has_its_publisher_package_and_certificate() {
+        let direct = |url| Source::Direct {
+            url,
+            user_agent: None,
+        };
+        let expected = [
+            (
+                "epic",
+                "com.epicgames.portal",
+                false,
+                "67699a6b3d315dee51536a67b4f1c6e7e2175f984b096bc2976e512d22940871",
+            ),
+            (
+                "appgallery",
+                "com.huawei.appmarket",
+                true,
+                "a9436644e0bd71ff512c63839f8ac27114399f36956958688555dfcc63257ede",
+            ),
+            (
+                "taptap",
+                "com.taptap.global",
+                true,
+                "4fd67062300d3d9d6c384f7e4e512df4a9a32d165fcb3526428c8e9e3d4e44b7",
+            ),
+            (
+                "qooapp",
+                "com.qooapp.qoohelper",
+                true,
+                "6104b4aaaa4f76107af2ea7581cd3254c8efd17499b56192d2db04132befc06a",
+            ),
+            (
+                "apkpure",
+                "com.apkpure.aegon",
+                true,
+                "22311a95d67057b82318e23b3efd7cc878e190b8dcd55ac2e7bb745343957474",
+            ),
+            (
+                "droidify",
+                "com.looker.droidify",
+                false,
+                "ed8859c55af311162658b94af982b9f091dcd27628d4de3486d1217ebf3c9935",
+            ),
+            (
+                "neostore",
+                "com.machiav3lli.fdroid",
+                false,
+                "c5860146138b7799bb9d0617c398c1e5241550f558252a3f97b2a51f15263ef7",
+            ),
+            (
+                "obtainium",
+                "dev.imranr.obtainium",
+                false,
+                "b353601f6a1d5fd6603ae2f50be80cf301367b86b6ab8b1f66243da96cd57362",
+            ),
+            (
+                "accrescent",
+                "app.accrescent.client",
+                false,
+                "067a40c4193aad51ac87f9ddfdebb15e24a1850babfa4821c28c5c25c3fdc071",
+            ),
+        ];
+        for (code, package, arm_only, certificate) in expected {
+            let store = StoreId::parse(code).unwrap().store();
+            assert_eq!(store.package, package);
+            assert_eq!(store.arm_only, arm_only, "{code}");
+            assert_eq!(store.certificate_sha256, certificate, "{code}");
+            assert!(store.homepage.starts_with("https://"), "{code}");
+        }
+        assert_eq!(
+            StoreId::AppGallery.store().source,
+            direct("https://appgallery.cloud.huawei.com/appdl/C27162")
+        );
+        assert_eq!(
+            StoreId::TapTap.store().source,
+            direct("https://d.tap.io/latest")
+        );
+        assert_eq!(
+            StoreId::QooApp.store().source,
+            direct("https://d.qoo-apk.com/QooApp.apk")
+        );
+        assert_eq!(
+            StoreId::ApkPure.store().source,
+            direct("https://d.apkpure.com/b/APK/com.apkpure.aegon?version=latest")
+        );
+        // No two stores share a package, and none is found by a fixed version.
+        let mut packages: Vec<_> = ALL.iter().map(|id| id.store().package).collect();
+        packages.sort_unstable();
+        packages.dedup();
+        assert_eq!(packages.len(), ALL.len());
+        for id in ALL {
+            match id.store().source {
+                Source::Direct { url, .. } => assert!(url.starts_with("https://"), "{url}"),
+                Source::GithubRelease { repository, .. } => {
+                    assert_eq!(repository.split('/').count(), 2, "{repository}")
+                }
+                Source::AuroraListing | Source::MicrogRelease => {}
+            }
+        }
+    }
+
+    #[test]
+    fn fr43_a_store_on_github_is_taken_from_its_newest_release() {
+        let release = |repository: &str, names: &[&str]| {
+            let assets: Vec<_> = names
+                .iter()
+                .map(|name| {
+                    serde_json::json!({
+                        "name": name,
+                        "browser_download_url":
+                            format!("https://github.com/{repository}/releases/download/v1/{name}"),
+                    })
+                })
+                .collect();
+            serde_json::to_vec(&serde_json::json!({ "assets": assets })).unwrap()
+        };
+        let chosen = |id: StoreId, names: &[&str], abi: &str| {
+            let store = id.store();
+            let Source::GithubRelease { repository, file } = store.source else {
+                panic!("{} is not on GitHub", store.name)
+            };
+            github_release_asset(&store, repository, file, abi, &release(repository, names))
+                .map(|url| url.rsplit('/').next().unwrap().to_string())
+        };
+        let obtainium = [
+            "app-arm64-v8a-fdroid-release.apk",
+            "app-arm64-v8a-release.apk",
+            "app-release.apk",
+            "app-x86_64-fdroid-release.apk",
+            "app-x86_64-release.apk.sha256",
+            "app-x86_64-release.apk",
+        ];
+        assert_eq!(
+            chosen(StoreId::Obtainium, &obtainium, "x86_64").unwrap(),
+            "app-x86_64-release.apk"
+        );
+        assert_eq!(
+            chosen(StoreId::Obtainium, &obtainium, "arm64-v8a").unwrap(),
+            "app-arm64-v8a-release.apk"
+        );
+        for abi in ["x86_64", "arm64-v8a"] {
+            assert_eq!(
+                chosen(StoreId::DroidIfy, &["app-release.apk"], abi).unwrap(),
+                "app-release.apk"
+            );
+            assert_eq!(
+                chosen(
+                    StoreId::NeoStore,
+                    &["notes.apk", "Neo_Store_1.3.3_release.apk"],
+                    abi
+                )
+                .unwrap(),
+                "Neo_Store_1.3.3_release.apk"
+            );
+            assert_eq!(
+                chosen(
+                    StoreId::Accrescent,
+                    &["accrescent-debug.apk", "accrescent-0.30.0.apk"],
+                    abi
+                )
+                .unwrap(),
+                "accrescent-0.30.0.apk"
+            );
+            assert!(chosen(StoreId::Accrescent, &["accrescent-debug.apk"], abi).is_err());
+        }
+
+        // A file from anywhere but the project's own releases is refused.
+        let store = StoreId::DroidIfy.store();
+        let Source::GithubRelease { repository, file } = store.source else {
+            unreachable!()
+        };
+        let elsewhere = release("someone/else", &["app-release.apk"]);
+        let error =
+            github_release_asset(&store, repository, file, "x86_64", &elsewhere).unwrap_err();
+        assert!(error.contains("not one of the project's own"), "{error}");
+        assert!(github_release_asset(&store, repository, file, "x86_64", b"no json").is_err());
+
+        // The release is read from the project's own address.
+        struct Served(RefCell<Vec<String>>, Vec<u8>);
+        impl Fetch for Served {
+            fn fetch(&self, url: &str, out: &mut dyn Write) -> Result<u64, String> {
+                self.0.borrow_mut().push(url.to_string());
+                out.write_all(&self.1).map_err(|e| e.to_string())?;
+                Ok(self.1.len() as u64)
+            }
+        }
+        let served = Served(
+            RefCell::new(Vec::new()),
+            release(repository, &["app-release.apk"]),
+        );
+        apk_urls(&store, &served).unwrap();
+        assert_eq!(
+            served.0.borrow().as_slice(),
+            ["https://api.github.com/repos/Droid-ify/client/releases/latest"]
+        );
     }
 
     #[test]
@@ -1137,7 +1633,7 @@ mod tests {
         }
 
         // The other stores have no rival.
-        for id in [StoreId::OneStore, StoreId::Aurora, StoreId::FDroid] {
+        for id in ALL.into_iter().filter(|id| *id != StoreId::MicroG) {
             assert_eq!(blocked(id, true, &play), None);
         }
 
