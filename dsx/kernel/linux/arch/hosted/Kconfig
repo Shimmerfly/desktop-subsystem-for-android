@@ -46,6 +46,8 @@ config HOSTED
 	select GENERIC_IRQ_SHOW
 	select GENERIC_TIME_VSYSCALL
 	select GENERIC_VDSO_OVERFLOW_PROTECT
+	# The records of two words that change together are at multiples of their size (asm/cmpxchg_x86_64.h).
+	select HAVE_ALIGNED_STRUCT_PAGE if HOSTED_X86_64
 	select HAVE_ARCH_MMAP_RND_BITS
 	select HAVE_ARCH_SECCOMP_FILTER
 	select HAVE_ARCH_TRACEHOOK
