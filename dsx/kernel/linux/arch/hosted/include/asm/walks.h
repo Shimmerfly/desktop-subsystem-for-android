@@ -97,8 +97,10 @@ void hosted_walks_gone(struct mm_struct *mm, unsigned long start, unsigned long 
 
 /* The process is not in front any more: what it did not use of its walks goes, a moment later. */
 void hosted_walks_rest(struct mm_struct *mm);
-/* The same for every process, as the host's memory is short or nobody looks at the guest. */
+/* The same for every process, as nobody looks at the guest. */
 void hosted_walks_let_go(void);
+/* As that, as the host's memory is short, if they have as much of it as is worth taking (mm/shortage.c). */
+void hosted_walks_shortage(void);
 /* What the walks brought, and what of it nobody used, in the log. */
 void hosted_walks_say(void);
 /* The address space is over. */
@@ -124,6 +126,7 @@ static inline void hosted_walk_read(struct mm_struct *mm, unsigned long to, unsi
 static inline void hosted_walks_gone(struct mm_struct *mm, unsigned long start, unsigned long end) { }
 static inline void hosted_walks_rest(struct mm_struct *mm) { }
 static inline void hosted_walks_let_go(void) { }
+static inline void hosted_walks_shortage(void) { }
 static inline void hosted_walks_say(void) { }
 static inline void hosted_walks_end(struct mm_struct *mm) { }
 #endif
