@@ -927,6 +927,20 @@ pub struct SharedFolderState {
     #[prost(string, tag = "2")]
     pub state: ::prost::alloc::string::String,
 }
+/// Asks whether the settings app is to show the first setup, the recommended first choices, by
+/// itself now: this installation was a new one, not an update, and the caller has neither finished
+/// the first setup nor put it off. The service answers FirstSetup.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetFirstSetup {}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FirstSetup {
+    #[prost(bool, tag = "1")]
+    pub due: bool,
+}
+/// Says that the caller finished the first setup or put it off, so it is not due any more. The
+/// service answers Done.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FinishFirstSetup {}
 /// Turns the connection into a watch of what the service has the user told: it runs in no session
 /// of the user's, so a program that does shows it. After the answer (Done), the service sends a
 /// HostNotice for each there is and for each that comes, and a HostNoticeGone once one is not so
@@ -5163,7 +5177,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 75, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892, 893, 894, 895, 896, 897"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 75, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892, 893, 894, 895, 896, 897, 898, 899"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -5455,6 +5469,10 @@ pub mod request {
         AnswerCaptureFrame(super::AnswerCaptureFrame),
         #[prost(message, tag = "897")]
         WatchNotices(super::WatchNotices),
+        #[prost(message, tag = "898")]
+        GetFirstSetup(super::GetFirstSetup),
+        #[prost(message, tag = "899")]
+        FinishFirstSetup(super::FinishFirstSetup),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -5463,7 +5481,7 @@ pub struct Response {
     pub id: u64,
     #[prost(
         oneof = "response::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841, 890, 891, 894, 895, 75"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841, 890, 891, 894, 895, 898, 75"
     )]
     pub body: ::core::option::Option<response::Body>,
 }
@@ -5559,6 +5577,8 @@ pub mod response {
         KernelProcess(super::KernelProcess),
         #[prost(message, tag = "895")]
         Screenshot(super::Screenshot),
+        #[prost(message, tag = "898")]
+        FirstSetup(super::FirstSetup),
         #[prost(message, tag = "75")]
         LogReaderGiven(super::LogReaderGiven),
     }
