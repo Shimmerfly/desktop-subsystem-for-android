@@ -720,9 +720,10 @@ HOSTED_STATIC bool hosted_queue_alone(const struct hosted_queue *queue)
 
 /*
  * As hosted_queue_no_writes() and, with `all`, as hosted_queue_nothing(), where this thread is the only one in the
- * compartment: the kernel's code changes the entries itself, and the process notes that later. The caller has this processor forget them before anybody uses
- * the program's memory. False when the process has to do it. Where some entries were changed all the same, it finds
- * in `took` that its processors have to forget them.
+ * compartment: the kernel's code changes the entries itself, and the process notes that later. The caller has this
+ * processor forget them before anybody uses the program's memory. False when the process has to do it. Where some
+ * entries were changed all the same, it finds in `took` that its processors have to forget them, and it hears of
+ * those that are gone: it counts what is in its tables.
  */
 HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long guest,
 				      unsigned long pages, bool all)
@@ -746,8 +747,8 @@ HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long 
 		HOSTED_STORE(queue->took, HOSTED_LOAD(queue->took) + 1);
 		hosted_lock_barrier();
 		done = at == pages && hosted_queue_alone(queue);
-		if (done)
-			hosted_queue_put(queue, written, guest, pages, 0,
+		if (done || (all && at))
+			hosted_queue_put(queue, written, guest, at, 0,
 					 (all ? HOSTED_CHANGE_NOTHING : HOSTED_CHANGE_READ_ONLY) |
 						 HOSTED_CHANGE_NOTED);
 	}

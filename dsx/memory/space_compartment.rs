@@ -685,6 +685,8 @@ impl AddressSpace {
                 Change::Unwritten { guest, pages } => self.read_only(to, guest, pages, true)?,
                 Change::Taken { guest, pages } => {
                     let gone = self.forget(guest, pages);
+                    // Another thread may have come while the kernel's code did it.
+                    self.left |= !gone.is_empty();
                     for (start, run) in &gone {
                         to.taken(*start, run.pages * PAGE);
                     }
