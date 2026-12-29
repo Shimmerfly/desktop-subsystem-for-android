@@ -7793,6 +7793,7 @@ mod tests {
         guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
         let states = [
             State::Front,
+            State::Noticed,
             State::Unseen,
             State::Background,
             State::Cached,
@@ -7814,9 +7815,9 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         guests.put_away(1);
-        assert_eq!(left(), [20; 4], "the user opened an app meanwhile");
+        assert_eq!(left(), [20; 5], "the user opened an app meanwhile");
         guests.put_away(0);
-        assert_eq!(left(), [20, 0, 0, 0]);
+        assert_eq!(left(), [20, 20, 0, 0, 0]);
     }
 
     /// Android's screen goes off some seconds before it dozes, and it works for that in between.

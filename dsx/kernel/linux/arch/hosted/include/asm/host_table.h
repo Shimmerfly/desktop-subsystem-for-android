@@ -934,7 +934,7 @@ struct hosted_host {
 	void (*census_done)(const unsigned long *figures, unsigned long count);
 	/*
 	 * Address space `space` is of a process that is now `state` to the user: HOSTED_STATE_FRONT, as each
-	 * begins, HOSTED_STATE_BACKGROUND or HOSTED_STATE_CACHED. The host gives its process the priority
+	 * begins, or another HOSTED_STATE_*. The host gives its process the priority
 	 * that goes with it. The kernel calls it once for each change, also before the process has a
 	 * thread, and holds locks meanwhile: the host only sets it.
 	 */

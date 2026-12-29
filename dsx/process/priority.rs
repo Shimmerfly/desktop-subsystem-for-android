@@ -70,13 +70,15 @@ pub enum Level {
 }
 
 impl Level {
-    /// What a process that is `state` to the user has while the guest works at `speed`. One the
-    /// user does not notice is never faster for what they wait for.
+    /// What a process that is `state` to the user has while the guest works at `speed`. While they wait
+    /// for something, as for an app that opens, only the process they work with and the guest's own parts
+    /// go before other programs. What they notice beside it is not slowed, and does not take the
+    /// processors that the first waits for.
     pub fn of(state: State, speed: Speed) -> Level {
         match (state, speed) {
             (State::Cached, _) => Level::Lowest,
             (State::Background, _) | (_, Speed::Frugal) => Level::Low,
-            (State::Front | State::Unseen, Speed::Usual) => Level::Usual,
+            (State::Front | State::Unseen, Speed::Usual) | (State::Noticed, _) => Level::Usual,
             (State::Front | State::Unseen, Speed::Full) => Level::Raised,
         }
     }
@@ -114,6 +116,10 @@ mod tests {
     #[test]
     fn nfr10_only_a_process_in_front_is_faster_while_the_user_waits() {
         assert_eq!(Level::of(State::Front, Speed::Full), Level::Raised);
+        // One beside it, such as the player of a song, goes on as it did.
+        assert_eq!(Level::of(State::Noticed, Speed::Full), Level::Usual);
+        assert_eq!(Level::of(State::Noticed, Speed::Usual), Level::Usual);
+        assert_eq!(Level::of(State::Noticed, Speed::Frugal), Level::Low);
         assert_eq!(Level::of(State::Background, Speed::Full), Level::Low);
         assert_eq!(Level::of(State::Cached, Speed::Full), Level::Lowest);
         // With no window and nobody waiting, none is tied to a fast processor.
