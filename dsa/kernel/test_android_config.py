@@ -370,6 +370,11 @@ class AndroidKernelConfigTests(unittest.TestCase):
                        "MEM_ALLOC_PROFILING", "SLUB_DEBUG_ON", "DEBUG_PAGEALLOC_ENABLE_DEFAULT"]:
             self.assertNotIn(f"CONFIG_{option}=y", options)
 
+    def test_nfr4_who_opens_a_file_waits_for_nobody_that_opens_one_beside_it(self):
+        # tinyconfig cannot turn this off nor on: the architecture says it, as x86's and ARM64's do.
+        self.assertRegex((HOSTED_ARCH / "Kconfig").read_text(encoding="utf-8"),
+                         r"(?m)^\tselect ARCH_USE_CMPXCHG_LOCKREF$")
+
     def test_nfr4_the_kernel_is_compiled_for_speed(self):
         self.assertIn("CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y", shipped())
 

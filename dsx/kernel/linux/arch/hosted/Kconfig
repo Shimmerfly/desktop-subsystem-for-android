@@ -35,6 +35,9 @@ config HOSTED
 	select ARCH_HAS_VDSO_TIME_DATA
 	select ARCH_STACKWALK
 	select ARCH_USES_PG_ARCH_2 if HOSTED_ARM64
+	# A name or another object is held and let go of by one change of its lock and count together, while
+	# the lock is nobody's. Otherwise all who open files of one folder wait for its lock in turn.
+	select ARCH_USE_CMPXCHG_LOCKREF
 	select ARCH_WANT_DEFAULT_BPF_JIT if !HOSTED_WASM
 	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT if HOSTED_ARM64
 	select ARCH_WANT_FRAME_POINTERS if !HOSTED_WASM
