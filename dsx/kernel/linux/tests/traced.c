@@ -71,6 +71,7 @@ typedef unsigned int half;
 #define NOT_THERE 1			/* SEGV_MAPERR */
 #define AGAIN (-11)
 #define NOT_ALLOWED (-1)
+#define NO_FILE (-2)
 #define NOT_READ (-5)
 #define NO_PROCESS (-3)
 #define BAD_ADDRESS (-14)
@@ -1672,7 +1673,10 @@ static char *put_number(char *at, word number)
 	return at;
 }
 
-/* What /proc says in the file `name` of the thread `number` of `process`: the first number of it, or -1. */
+/*
+ * What /proc says in the file `name` of the thread `number` of `process`: the first number of it, or -1. A kernel
+ * without the names of its functions has no wchan.
+ */
 static long said_in(long process, long number, const char *name)
 {
 	char path[64], text[512], *at = path;
@@ -1681,8 +1685,11 @@ static long said_in(long process, long number, const char *name)
 	at = put_number(put_text(at, "/proc/"), (word)process);
 	at = put_number(put_text(at, "/task/"), (word)number);
 	*put_text(put_text(at, "/"), name) = 0;
-	file = must(call(OPEN, -100, (long)path, 0, 0), "a file of a thread's was not opened:");
-	length = must(call(READ, file, (long)text, sizeof(text), 0), "a file of a thread's was not read:");
+	file = call(OPEN, -100, (long)path, 0, 0);
+	if (file == NO_FILE && name[0] == 'w')
+		return -1;
+	must(file, name);
+	length = must(call(READ, file, (long)text, sizeof(text), 0), name);
 	must(call(CLOSE, file, 0, 0, 0), "closing a file of a thread's failed:");
 	if (!length)
 		wrong("a file of a thread's says nothing:", number, 0);
@@ -1720,7 +1727,7 @@ static void read_proc(long process)
 static void read_what_proc_says(long own_number)
 {
 	long readers[2];
-	word at, left = 0;
+	word at, left = 0, rounds = 0;
 
 	for (at = 0; at < 2; at++) {
 		readers[at] = must(copy_process(), "copying the process failed:");
@@ -1744,10 +1751,12 @@ static void read_what_proc_says(long own_number)
 		ended = must(call(WAIT4, -1, (long)&status, NO_WAIT, 0), "waiting for who reads /proc failed:");
 		if (!ended)
 			continue;
+		rounds = ping;
 		if ((ended != readers[0] && ended != readers[1]) || status != ANSWER << 8)
 			wrong("who reads what /proc says of threads ended with:", status, ended);
 		left--;
 	}
+	say("two read what /proc says of threads that sleep, and one was woken so often meanwhile:", &rounds, 1);
 }
 
 static void read_while_waiting(long own_number)
