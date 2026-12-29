@@ -12943,6 +12943,32 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
         self.assertEqual(len(problems), len(expected), problems)
 
 
+class OldVendorTests(unittest.TestCase):
+    """The libraries for a /vendor of an older Android, which the image leaves out."""
+
+    def test_nfr4_the_libraries_for_an_older_vendor_are_left_out(self):
+        for version in (31, 34):
+            for end in ("apex", "capex"):
+                self.assertTrue(make_image.removed(f"SYSTEM_EXT/apex/com.android.vndk.v{version}.{end}"))
+        for kept in ("SYSTEM/apex/com.android.runtime.apex", "SYSTEM_EXT/apex/com.android.compos.apex",
+                     "SYSTEM_EXT/apex/com.android.vndk.current.apex", "SYSTEM_EXT/lib64/libvndksupport.so"):
+            self.assertFalse(make_image.removed(kept), kept)
+        key = 'name="com.android.vndk.v31.apex" public_key="PRESIGNED" private_key="PRESIGNED"'
+        self.assertTrue(make_image.OLD_VENDOR_APEX_KEY.search(key))
+        self.assertIsNone(make_image.OLD_VENDOR_APEX_KEY.search(key.replace("vndk.v31", "runtime")))
+
+    def test_nfr4_check_image_refuses_a_partition_that_needs_them(self):
+        def problems(**files):
+            files = {name: data.encode() for name, data in files.items()}
+            return make_image.old_vendor_problems(list(files), files.__getitem__)
+
+        self.assertEqual(problems(**{"VENDOR/build.prop": "ro.vendor.api_level=202504\n",
+                                     "PRODUCT/etc/build.prop": "ro.product.vndk.version=current\n"}), [])
+        self.assertIn("still in the image", problems(**{"SYSTEM_EXT/apex/com.android.vndk.v33.apex": ""})[0])
+        for prop in ("ro.vndk.version", "ro.product.vndk.version"):
+            self.assertIn("VNDK 34", problems(**{"VENDOR/build.prop": f"a=b\n{prop}=34\n"})[0])
+
+
 class PackageParserTests(unittest.TestCase):
     """The hash by which Android keeps what it parsed of the installed apps over an update."""
 

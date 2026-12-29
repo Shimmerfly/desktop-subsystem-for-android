@@ -365,6 +365,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
 
     # The example programs the image leaves out, and what took over from them.
     problems += make_image.example_service_problems(names, z.read)
+    # The libraries for a /vendor of an older Android, which the image has not.
+    problems += make_image.old_vendor_problems(names, z.read)
 
     # One declaration of each HAL instance across the vendor manifest, its fragments and the
     # active vendor APEXes, and one for every instance a DSA service registers.

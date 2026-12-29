@@ -78,6 +78,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The oemlock, UWB, Bluetooth and Thread HAL APEXes are removed. Their devices
   (Cuttlefish's virtio consoles, radios) do not exist in DSA, they abort in a loop, and
   system_server waits for the oemlock HAL forever. Bluetooth comes back as a host HAL.
+- The VNDK APEXes (`com.android.vndk.v31` to `v34`) are removed. They hold the libraries of older
+  Androids for a `/vendor` made for one of them, and the image's own `/vendor` names none.
+  `check-image.py` refuses an image with a partition that does.
 - `unavailable-features.xml` withdraws the Bluetooth features, so system_server does not
   start a Bluetooth stack that has no controller to talk to, and the UWB feature, so nothing
   waits for its removed HAL. It withdraws AiSeal too (`android.software.aiseal`): AiSeal runs

@@ -1299,6 +1299,28 @@ OTHER_SLOT_FOLDER = "SYSTEM_OTHER/"
 OTHER_SLOT_IMAGE = "IMAGES/system_other.img"
 
 
+# The libraries of older Androids (VNDK) for a /vendor made for one of them, which a system image for every
+# device carries. The image's own /vendor names none (no ro.vndk.version), and no app sees them. apexd read each
+# twice in a start and mounted it twice, and linkerconfig looked at it both times.
+OLD_VENDOR_APEX = re.compile(r"SYSTEM_EXT/apex/(com\.android\.vndk\.v\d+)\.c?apex")
+OLD_VENDOR_APEX_KEY = re.compile(r'name="com\.android\.vndk\.v\d+\.c?apex"')
+VNDK_VERSION = re.compile(r"^ro\.(?:product\.)?vndk\.version=\s*(\S+)", re.M)
+
+
+def old_vendor_problems(names, read):
+    """What is wrong with an image that is to have no libraries for a /vendor of an older Android: some that
+    are still there, or a partition that says it is of an older Android and needs them."""
+    problems = [f"{name} is still in the image, which has no /vendor of an older Android"
+                for name in sorted(names) if OLD_VENDOR_APEX.fullmatch(name)]
+    for name in sorted(names):
+        if name.endswith("build.prop") and name.split("/", 1)[0] in PARTITION_DIRS:
+            for version in VNDK_VERSION.findall(read(name).decode(errors="replace")):
+                if version.isdigit():
+                    problems.append(f"{name} asks for the libraries of Android's VNDK {version}, which the image "
+                                    "leaves out")
+    return problems
+
+
 def removed_apexes(hwcomposer=False, power=False, gnss=False, sensors=False,
                    camera=False, host_wifi=False):
     """The vendor APEXes the guest must not have; Cuttlefish's composers too when DSA's
@@ -1321,6 +1343,7 @@ def removed(name, hwcomposer=False, power=False, gnss=False, sensors=False, came
         or name in REMOVED_SYSTEM_FILES
         or name in REMOVED_VENDOR_FILES
         or name in REMOVED_EXAMPLE_FILES
+        or OLD_VENDOR_APEX.fullmatch(name) is not None
         or (host_wifi and name in WIFICOND_FILES)
         or any(f"/{app}/" in name for app in REMOVED_APPS)
         or any(
@@ -9252,6 +9275,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                                    for a in removed_apexes(has_hwcomposer, has_power, has_gnss, has_sensors,
                                                            has_camera, host_wifi)
                                    + sorted(removed_variant_stems))
+                        and not OLD_VENDOR_APEX_KEY.search(line.decode())
                     )
                 elif name == "META/apkcerts.txt":
                     data = b"".join(
