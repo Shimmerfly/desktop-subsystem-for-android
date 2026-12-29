@@ -82,6 +82,9 @@ pub(crate) const NOTE: u64 = note(said(KERNELS_DOOR, "HOSTED_DOOR_STACK"));
 pub(crate) struct Slot {
     /// The processor's error code of a page fault. It and the five words behind it are what the
     /// processor writes for one, down from [`FRAME_END`].
+    ///
+    /// The kernel's code has its own use for it right before a `hlt` that asks the host for something, with no
+    /// touch of memory between the two: the number it rings with ([`crate::Exit::Rings`]).
     pub code: u64,
     /// What `iretq` takes: where the thread goes on, with which flags and which stack, and ring 3's
     /// selectors. The stack pointer is here on every way in and out.
@@ -142,10 +145,14 @@ pub(crate) const SLOTS_BASE: u64 = RING0_BASE + (1 << 30);
 pub(crate) const SLOT_COUNT: usize = ((crate::inside::TOP - SLOTS) / SLOT) as usize;
 
 const _: () = assert!(crate::stop::PLACES <= SLOT_COUNT);
-// The kernel's code writes it there.
+// The kernel's code writes them there.
 const _: () = assert!(
     std::mem::offset_of!(Slot, asked) as u64 == said(KERNELS_DOOR, "HOSTED_SLOT_ASKED"),
     "the kernel writes elsewhere that a thread is to leave"
+);
+const _: () = assert!(
+    std::mem::offset_of!(Slot, code) as u64 == said(KERNELS_DOOR, "HOSTED_SLOT_RINGS"),
+    "the kernel writes elsewhere which processor it wakes"
 );
 /// Where in a slot is what `iretq` takes ([`Slot::here`]).
 pub(crate) const HERE: u64 = std::mem::offset_of!(Slot, ip) as u64;

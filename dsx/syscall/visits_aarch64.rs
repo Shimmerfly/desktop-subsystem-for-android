@@ -252,7 +252,7 @@ impl Visits {
                     Came::To(Exit::Outside)
                 }
                 Left::Called { number: door::RING } => Came::To(Exit::Rings {
-                    number: on.get(&[Reg::X0])?[0],
+                    number: self.read().rings,
                 }),
                 Left::Vector {
                     entry: FROM_EL0,
@@ -688,7 +688,7 @@ mod tests {
         let (mut thread, visits) = Thread::raised(way::CALL, Kernel::Rings(7));
         let came = visits.run(&mut thread, &mut false, NOTHING).unwrap();
         assert_eq!(came, Came::To(Exit::Rings { number: 7 }));
-        assert_eq!(thread.cpu.pc, Doorway::get().ring + 4);
+        assert_eq!(thread.cpu.pc, Doorway::get().ring + 12);
     }
 
     #[test]
@@ -789,7 +789,7 @@ mod tests {
         assert_eq!(came, Came::To(Exit::Rings { number: 3 }));
         thread.cpu.x[30] = way::ENTER + 0x40;
         // Before the host had it leave, and after.
-        for at in [way.ring, way.ring + 4] {
+        for at in [0, 4, 8, 12].map(|n| way.ring + n) {
             thread.cpu.pc = at;
             let registers = thread.get(&left_registers()).unwrap();
             assert_eq!(words_of(&registers, 0, 0), None, "it can go on by itself");

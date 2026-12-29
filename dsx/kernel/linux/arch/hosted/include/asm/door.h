@@ -48,6 +48,8 @@
  * queued for it. No computer has as many processors.
  */
 #define HOSTED_RINGS_CHANGES	1073741824
+/* Where hosted_ring() says what it rings with, on x86-64 (Slot::code). */
+#define HOSTED_SLOT_RINGS	0
 /* Where the function of the host's that rings a processor is, on ARM64 (Slot::ring). */
 #define HOSTED_SLOT_RING	112
 /* The number of the kernel's own tables in a compartment (its ASID), on ARM64. */

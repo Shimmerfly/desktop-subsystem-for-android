@@ -355,6 +355,8 @@ impl crate::tables::Format for X64 {
 pub(crate) enum Left {
     Halted {
         at: u64,
+        /// Whether the code was in ring 0.
+        ring0: bool,
     },
     Exception {
         vector: u8,

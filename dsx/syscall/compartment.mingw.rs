@@ -945,7 +945,10 @@ unsafe impl partition::Hypervisor for Partition {
                 WHvRunVpExitReasonCanceled => Ran::Canceled {
                     stopped: Left::Stopped { at, flags },
                 },
-                WHvRunVpExitReasonX64Halt => Ran::Left(Left::Halted { at }),
+                WHvRunVpExitReasonX64Halt => Ran::Left(Left::Halted {
+                    at,
+                    ring0: context.VpContext.Cs.Selector & 3 == 0,
+                }),
                 WHvRunVpExitReasonException => {
                     let exception = &context.Anonymous.VpException;
                     Ran::Left(Left::Exception {
@@ -3237,6 +3240,27 @@ mod tests {
             (frame[16], frame[17]) = (0x40_0002, 2);
             thread.set_frame(&frame).unwrap();
             assert_eq!(thread.run().unwrap(), RETURNED);
+        });
+    }
+
+    /// The number is where the kernel's code put it, whatever its registers have, and nothing of the thread
+    /// changes: it goes on behind the `hlt`.
+    #[test]
+    fn nfr4_the_kernels_code_has_a_processor_woken_with_no_register_asked_for() {
+        // mov rcx, imm64; mov qword ptr gs:[0], 7; mov edi, 9; hlt; mov qword ptr [rcx], 5; ret
+        let mut rings = vec![0x48, 0xB9];
+        rings.extend((0x12_3456_0000u64 + DATA + LEFT).to_le_bytes());
+        rings.extend([0x65, 0x48, 0xC7, 0x04, 0x25, 0, 0, 0, 0, 7, 0, 0, 0]);
+        rings.extend([0xBF, 9, 0, 0, 0, 0xF4, 0x48, 0xC7, 0x01, 5, 0, 0, 0, 0xC3]);
+        with_door(&rings, CALLS, |_, thread, _, data| {
+            assert_eq!(thread.run().unwrap(), Exit::Rings { number: 7 });
+            assert_eq!(word(data, LEFT as usize), 0);
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            assert_eq!(word(data, LEFT as usize), 5);
+        });
+        // One of the program's own is no instruction that it may use.
+        with_door(&rings, &[0xF4], |_, thread, _, _| {
+            assert_eq!(thread.run().unwrap(), Exit::Fault { vector: 13 });
         });
     }
 

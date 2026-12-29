@@ -983,7 +983,7 @@ impl Thread<'_> {
         let took_stop = || took() & door::ASKED_STOP != 0;
         loop {
             match self.run_code()? {
-                Left::Halted { at } if at == way.left => {
+                Left::Halted { at, .. } if at == way.left => {
                     self.leaves_by_itself(slot)?;
                     // A stop has the kernel's process look at everything, also at the touch.
                     match took() {
@@ -1002,16 +1002,16 @@ impl Thread<'_> {
                         _ => return Ok(Exit::Stopped),
                     }
                 }
-                Left::Halted { at } if at == way.gone => {
+                Left::Halted { at, .. } if at == way.gone => {
                     self.stop_owed = took_stop();
                     return Ok(Exit::Outside);
                 }
-                Left::Halted { at } if at < x86_64::RING0_BASE => {
-                    let was = self.get(&[Reg::Rdi, Reg::Cr3])?;
-                    if was[1] != inside::TOP {
-                        return self.told(Left::Halted { at });
-                    }
-                    return Ok(Exit::Rings { number: was[0] });
+                // The number is in the slot, and not in a register alone: to ask for one is a call of the
+                // hypervisor's, and most of what wakes a sleeping thread comes this way.
+                Left::Halted { at, ring0: true } if at < x86_64::RING0_BASE => {
+                    // SAFETY: as above.
+                    let number = unsafe { (&raw const (*slot).code).read_volatile() };
+                    return Ok(Exit::Rings { number });
                 }
                 Left::Stopped { at, flags } => {
                     let table = self.get(&[Reg::Cr3])?[0];
@@ -1299,7 +1299,7 @@ impl Thread<'_> {
     /// What `left` is for the thread's kernel.
     fn told(&mut self, left: Left) -> Result<Exit, Error> {
         match left {
-            Left::Halted { at } if self.trap.enters() && at == x86_64::SYSCALL_RETURN => {
+            Left::Halted { at, .. } if self.trap.enters() && at == x86_64::SYSCALL_RETURN => {
                 self.in_target = true;
                 Ok(Exit::Syscall)
             }
@@ -1475,8 +1475,8 @@ impl Thread<'_> {
                     flags: held.flags,
                 })
             }
-            Left::Halted { at } if at == way.failed && self.came_late(slot)? => None,
-            Left::Halted { at } if at == way.told || at == way.failed => {
+            Left::Halted { at, .. } if at == way.failed && self.came_late(slot)? => None,
+            Left::Halted { at, .. } if at == way.told || at == way.failed => {
                 let ring0 = at == way.failed;
                 let held = self.park(slot, ring0);
                 // SAFETY: as above.
