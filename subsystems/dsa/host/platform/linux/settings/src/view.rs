@@ -1295,6 +1295,13 @@ pub fn alt_store_status(store: &AltStore, installing: bool, failure: Option<&Fai
     }
 }
 
+/// When microG was last installed or updated, in local time through `local` (which takes
+/// milliseconds since 1970), or nothing where that is not known.
+pub fn alt_store_updated(store: &AltStore, local: impl Fn(i64) -> String) -> Option<String> {
+    (store.installed && store.updated_unix_ms > 0)
+        .then(|| trf("Last updated: {0}", &[&local(store.updated_unix_ms)]))
+}
+
 /// Why Google Play cannot be installed now, or nothing when it can.
 pub fn gapps_blocked_text(gapps: &Gapps) -> String {
     if gapps.blocked() {

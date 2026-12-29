@@ -360,6 +360,22 @@ impl Compartment {
         unsafe { kernel.attach_around(&self.host, from, base) }
     }
 
+    /// Has the pages of the kernel's memory that the program is given ([`Attach::attach`]) be led to where
+    /// that memory is in the compartment, with no place of their own there. This process has it from `base`
+    /// on. A compartment without a place for the kernel does as before.
+    ///
+    /// # Safety
+    /// The addresses of the kernel's memory from `base` on are reserved for it until the compartment is
+    /// dropped: also while nothing is there, they are nobody else's.
+    ///
+    /// [`Attach::attach`]: dsx_memory::Attach::attach
+    pub unsafe fn shares_kernel(&self, base: *mut u8) {
+        if let Some(kernel) = &self.kernel {
+            // SAFETY: the caller's contract is this method's own.
+            unsafe { kernel.shares(base) };
+        }
+    }
+
     /// Has the hypervisor take up the pages of the kernel's memory that `pieces` name, before its code
     /// touches them: each piece by its first byte, with a bit for each page of it that is in memory, the
     /// first in the lowest. The first touch of a page costs about as much as taking up a whole piece. One
@@ -433,6 +449,10 @@ impl Compartment {
         len: u64,
         access: Access,
     ) -> Result<(), Error> {
+        let kernel = self.kernel.as_ref();
+        if let Some(there) = kernel.and_then(|it| it.there(&self.host, memory, at, len)) {
+            return self.host.attach_there(guest, there, len, access);
+        }
         // SAFETY: the caller's contract is this method's own.
         unsafe { self.host.attach_part(guest, memory, at, len, access) }
     }
@@ -1165,7 +1185,7 @@ impl Thread<'_> {
                         address,
                     });
                 }
-                Left::Memory { at, .. } if self.compartment.is_kernels(at) => {
+                Left::Memory { at, ring0, .. } if ring0 && self.compartment.is_kernels(at) => {
                     let kernel = self.compartment.kernel.as_ref();
                     let from = kernel.and_then(|kernel| kernel.piece_at(at));
                     return Ok(Exit::KernelMemory {
@@ -1474,7 +1494,7 @@ impl Thread<'_> {
             }
             Left::Stopped { .. } => Ok(Exit::Stopped),
             // The tables themselves are not there.
-            Left::Memory { at, reason } => {
+            Left::Memory { at, reason, .. } => {
                 self.missed.set(at);
                 Ok(Exit::Broken { reason })
             }
@@ -1505,8 +1525,9 @@ impl Thread<'_> {
             match left {
                 Err(error) => break Err(error),
                 Ok(None) => {}
-                Ok(Some(Left::Memory { at, .. }))
-                    if at >= x86_64::TABLES_END && !self.compartment.is_kernels(at) =>
+                // A page of the program's may be the kernel's memory too ([`Compartment::shares_kernel`]).
+                Ok(Some(Left::Memory { at, ring0, .. }))
+                    if at >= x86_64::TABLES_END && !(ring0 && self.compartment.is_kernels(at)) =>
                 {
                     let mut ways = self.compartment.ways();
                     let hidden = ways.tables.hide(at);

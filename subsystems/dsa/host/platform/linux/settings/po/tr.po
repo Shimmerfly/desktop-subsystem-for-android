@@ -1986,6 +1986,9 @@ msgstr "Yüklü, sürüm {0}. Uygulamak için Android'i yeniden başlatın."
 msgid "Removed. Restart Android to apply this."
 msgstr "Kaldırıldı. Uygulamak için Android'i yeniden başlatın."
 
+msgid "Last updated: {0}"
+msgstr "Son güncelleme: {0}"
+
 msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
 msgstr "Uygulama olarak yüklü, sürüm {0}. Android'in bir parçası yapmak için yeniden yükleyin. Verileri kalır."
 

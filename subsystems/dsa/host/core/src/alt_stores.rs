@@ -974,6 +974,9 @@ pub struct MicrogSystem {
     pub active: bool,
     /// The running Android starts with something else next time.
     pub restart_needed: bool,
+    /// When it was last installed or updated, in milliseconds since the Unix epoch; 0 when that was
+    /// not recorded.
+    pub updated_unix_ms: i64,
 }
 
 /// Where microG stands, from the service's word (`system`) and what Android has of its two packages
@@ -1806,6 +1809,7 @@ mod tests {
             chosen: chosen.then(|| "0.3.19".to_string()),
             active,
             restart_needed,
+            updated_unix_ms: 0,
         };
         let version = |version: &str| version.to_string();
         // Chosen, and waiting; then a part of the system, whose update Android tells.

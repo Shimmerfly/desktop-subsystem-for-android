@@ -2861,6 +2861,9 @@ DSA no incluye ni redistribuye Widevine.</value>
   <data name="AltStore_UserApp" xml:space="preserve">
     <value>Instalado como aplicación, versión {0}. Instálelo de nuevo para que forme parte de Android. Sus datos se conservan.</value>
   </data>
+  <data name="AltStore_Updated" xml:space="preserve">
+    <value>Última actualización: {0}</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>Descargando e instalando…</value>
   </data>

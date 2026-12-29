@@ -238,6 +238,7 @@ fn download_to(
         image_format: 0,
         services: None,
         permissions: String::new(),
+        updated_unix_ms: 0,
     })
 }
 

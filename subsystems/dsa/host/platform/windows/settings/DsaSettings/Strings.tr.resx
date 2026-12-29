@@ -2861,6 +2861,9 @@ DSA, Widevine'ı dağıtmaz veya başkasına aktarmaz.</value>
   <data name="AltStore_UserApp" xml:space="preserve">
     <value>Uygulama olarak yüklü, sürüm {0}. Android'in bir parçası yapmak için yeniden yükleyin. Verileri kalır.</value>
   </data>
+  <data name="AltStore_Updated" xml:space="preserve">
+    <value>Son güncelleme: {0}</value>
+  </data>
   <data name="AltStore_Installing" xml:space="preserve">
     <value>İndiriliyor ve yükleniyor…</value>
   </data>

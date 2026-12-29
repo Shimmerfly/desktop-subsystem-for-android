@@ -1986,6 +1986,9 @@ msgstr "Terpasang, versi {0}. Mulai ulang Android untuk menerapkan ini."
 msgid "Removed. Restart Android to apply this."
 msgstr "Dihapus. Mulai ulang Android untuk menerapkan ini."
 
+msgid "Last updated: {0}"
+msgstr "Terakhir diperbarui: {0}"
+
 msgid "Installed as an app, version {0}. Install it again to make it part of Android. Its data stays."
 msgstr "Terpasang sebagai aplikasi, versi {0}. Pasang lagi untuk menjadikannya bagian dari Android. Datanya tetap ada."
 

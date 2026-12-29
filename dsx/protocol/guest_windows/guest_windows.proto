@@ -189,7 +189,8 @@ message WindowUpdated {
 }
 
 message Popup {
-  // The popup's top left corner from its parent's, in the parent's pixels.
+  // The top left corner of the popup's picture from that of its parent's, in the parent's pixels.
+  // The picture has the shadow its app draws around it.
   int32 left = 1;
   int32 top = 2;
   // Whether it takes pointer input.
@@ -205,6 +206,10 @@ message Popup {
   // What the host may do to keep it on the monitor, as xdg_positioner numbers it: 1 and 2 slide
   // it across and down, 4 and 8 turn it to the other side.
   uint32 adjust = 9;
+  // The part of its picture that is the popup, in the picture's pixels, for a host that places it:
+  // that part is beside the parent and stays on the monitor. Around it is the shadow its app draws.
+  // Without it the whole picture is the popup.
+  dsa.control.v1.Rect body = 10;
 }
 
 enum Edge {

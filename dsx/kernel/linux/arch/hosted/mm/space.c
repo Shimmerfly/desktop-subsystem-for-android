@@ -1152,14 +1152,20 @@ void hosted_space_further(struct vm_area_struct *vma, unsigned long address)
  * already. Whether the program wrote one is asked of nobody, as the driver's memory has no file it
  * would be written back to, so a page it may write is counted as written at once and does not
  * come a second time.
+ *
+ * A driver may also enter one page after another, as binder does for each buffer, and the program comes
+ * for each. Then the host is told of what it does not know yet. When it was told of the very page before this
+ * fault, which with `told` told it of that one itself, and has it no more, as after a fork, it is told of them
+ * all again.
  */
-bool hosted_space_given(struct vm_area_struct *vma, unsigned long address)
+bool hosted_space_given(struct vm_area_struct *vma, unsigned long address, bool told)
 {
 	unsigned long start = max(ALIGN_DOWN(address, PMD_SIZE), vma->vm_start);
 	unsigned long end = min(ALIGN_DOWN(address, PMD_SIZE) + PMD_SIZE, vma->vm_end);
 	struct mm_struct *mm = vma->vm_mm;
 	pte_t *first, *pte;
 	spinlock_t *lock;
+	bool all = true;
 	unsigned long at;
 	pmd_t *pmd;
 
@@ -1170,18 +1176,22 @@ bool hosted_space_given(struct vm_area_struct *vma, unsigned long address)
 	first = pmd ? pte_offset_map_lock(mm, pmd, start, &lock) : NULL;
 	if (first) {
 		for (pte = first, at = start; at < end; at += PAGE_SIZE, pte++) {
-			pte_t entry = ptep_get(pte);
+			pte_t before = ptep_get(pte), entry;
 
-			if (!(pte_val(entry) & _PAGE_PRESENT))
+			if (!(pte_val(before) & _PAGE_PRESENT))
 				continue;
-			entry = pte_mkyoung(entry);
+			if (at == (address & PAGE_MASK))
+				all = !told && (pte_val(before) & _PAGE_TOLD);
+			entry = pte_mkyoung(before);
 			if (pte_write(entry) && (vma->vm_flags & VM_SHARED))
 				entry = pte_mkdirty(entry);
-			set_pte(pte, entry);
+			/* Written again it would be one that the host does not know. */
+			if (pte_val(entry) != pte_val(before))
+				set_pte(pte, entry);
 		}
 		pte_unmap_unlock(first, lock);
 	}
-	hosted_space_sync(mm, start, end);
+	sync(mm, start, end, HOSTED_SPENT_FAULT, all);
 	return true;
 }
 
