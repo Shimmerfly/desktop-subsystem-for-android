@@ -1,0 +1,173 @@
+Subject: PackageCacher: keep what installed apps were parsed to while images parse alike
+
+Android keeps the parsed form of each app in a folder named by the fingerprint of the partitions, and
+deletes every other such folder. Every image of DSA has a fingerprint of its own, so the first start of each
+parsed all installed apps again, although their files and mostly the parser were the same.
+
+The results for /data/app now have a folder beside it, named by a hash the image's build makes of all that a
+result depends on beside the app's own files: framework.jar, services.jar, framework-res.apk,
+libandroidfw, and the features, permissions, sysconfig and flag files of every partition
+(/system/etc/dsa/package-parser). Another hash deletes the folder like another fingerprint did. A result is still
+older than its app or not used, as before, and goes with the app when that is removed. An image without
+the hash caches as Android does.
+
+A start that has to parse everything (the first of an image, or of new data) does so on up to eight
+threads, half the processors at most, not four. They end with the scan. Other starts keep four.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/services/core/java/com/android/server/pm/InitAppsHelper.java b/services/core/java/com/android/server/pm/InitAppsHelper.java
+--- a/services/core/java/com/android/server/pm/InitAppsHelper.java
++++ b/services/core/java/com/android/server/pm/InitAppsHelper.java
+@@ -115,7 +115,8 @@ final class InitAppsHelper {
+         }
+         mSystemParseFlags = mPm.getDefParseFlags() | ParsingPackageUtils.PARSE_IS_SYSTEM_DIR;
+         mSystemScanFlags = mScanFlags | SCAN_AS_SYSTEM;
+-        mExecutorService = ParallelPackageParser.makeExecutorService();
++        mExecutorService = ParallelPackageParser.makeExecutorService(
++                mIsDeviceUpgrading || mPm.isFirstBoot());
+     }
+ 
+     // DSA: what the scan of the installed apps does beside, see keepAbisOfInstalledApps.
+diff --git a/services/core/java/com/android/server/pm/PackageManagerServiceUtils.java b/services/core/java/com/android/server/pm/PackageManagerServiceUtils.java
+--- a/services/core/java/com/android/server/pm/PackageManagerServiceUtils.java
++++ b/services/core/java/com/android/server/pm/PackageManagerServiceUtils.java
+@@ -99,6 +99,7 @@ import com.android.internal.util.HexDump;
+ import com.android.server.EventLogTags;
+ import com.android.server.LocalManagerRegistry;
+ import com.android.server.Watchdog;
++import com.android.server.pm.parsing.PackageCacher;
+ import com.android.server.pm.pkg.AndroidPackage;
+ import com.android.server.pm.pkg.AndroidPackageSplit;
+ import com.android.server.pm.pkg.PackageStateInternal;
+@@ -1304,9 +1305,14 @@ public class PackageManagerServiceUtils {
+         final String cacheName = FORCE_PACKAGE_PARSED_CACHE_ENABLED ? "debug"
+                 : PackagePartitions.FINGERPRINT;
+ 
++        // DSA: an image has a fingerprint of its own also when it parses as the last one did. What
++        // it depends on beside the apps' files is in this name.
++        final String appsCacheName = PackageCacher.dsaAppsCacheName();
++
+         // Reconcile cache directories, keeping only what we'd actually use.
+         for (File cacheDir : FileUtils.listFilesOrEmpty(cacheBaseDir)) {
+-            if (Objects.equals(cacheName, cacheDir.getName())) {
++            if (Objects.equals(cacheName, cacheDir.getName())
++                    || Objects.equals(appsCacheName, cacheDir.getName())) {
+                 Slog.d(TAG, "Keeping known cache " + cacheDir.getName());
+             } else {
+                 Slog.d(TAG, "Destroying unknown cache " + cacheDir.getName());
+@@ -1324,6 +1330,11 @@ public class PackageManagerServiceUtils {
+             return null;
+         }
+ 
++        if (appsCacheName != null) {
++            // Without it the installed apps are only parsed again in the next start.
++            FileUtils.createDir(cacheBaseDir, appsCacheName);
++        }
++
+         // The following is a workaround to aid development on non-numbered userdebug
+         // builds or cases where "adb sync" is used on userdebug builds. If we detect that
+         // the system partition is newer.
+diff --git a/services/core/java/com/android/server/pm/ParallelPackageParser.java b/services/core/java/com/android/server/pm/ParallelPackageParser.java
+--- a/services/core/java/com/android/server/pm/ParallelPackageParser.java
++++ b/services/core/java/com/android/server/pm/ParallelPackageParser.java
+@@ -44,13 +44,18 @@ class ParallelPackageParser {
+ 
+     private static final int QUEUE_CAPACITY = 30;
+     private static final int MAX_THREADS = 4;
++    // DSA: for a start that parses every app, as the first of an image does. The threads end with
++    // the scan.
++    private static final int DSA_MAX_THREADS_ALL_NEW = 8;
+ 
+     private volatile String mInterruptedInThread;
+ 
+     private final BlockingQueue<ParseResult> mQueue = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
+ 
+-    static ExecutorService makeExecutorService() {
+-        return ConcurrentUtils.newFixedThreadPool(MAX_THREADS, "package-parsing-thread",
++    static ExecutorService makeExecutorService(boolean allNew) {
++        final int threads = allNew ? Math.max(MAX_THREADS, Math.min(DSA_MAX_THREADS_ALL_NEW,
++                Runtime.getRuntime().availableProcessors() / 2)) : MAX_THREADS;
++        return ConcurrentUtils.newFixedThreadPool(threads, "package-parsing-thread",
+                 Process.THREAD_PRIORITY_FOREGROUND);
+     }
+ 
+diff --git a/services/core/java/com/android/server/pm/parsing/PackageCacher.java b/services/core/java/com/android/server/pm/parsing/PackageCacher.java
+--- a/services/core/java/com/android/server/pm/parsing/PackageCacher.java
++++ b/services/core/java/com/android/server/pm/parsing/PackageCacher.java
+@@ -55,6 +55,46 @@ public class PackageCacher implements IPackageCacher {
+      */
+     public static final AtomicInteger sCachedPackageReadCount = new AtomicInteger();
+ 
++    // DSA: what the way from an app's files to a parsed package depends on in this image, as one
++    // hash. The image's build writes it.
++    private static final File DSA_PARSER = new File("/system/etc/dsa/package-parser");
++    private static final String DSA_APPS = "dsa-apps-";
++
++    private static final class DsaAppsName {
++        static final String NAME = read();
++
++        @Nullable
++        private static String read() {
++            try {
++                final String hash = IoUtils.readFileAsString(DSA_PARSER.getPath()).trim();
++                if (hash.matches("[0-9a-f]{64}")) return DSA_APPS + hash;
++                Slog.w(TAG, DSA_PARSER + " has no hash");
++            } catch (IOException e) {
++                Slog.w(TAG, "No " + DSA_PARSER + ", so each image parses every app anew", e);
++            }
++            return null;
++        }
++    }
++
++    /**
++     * DSA: the folder beside the image's own cache folder in which the installed apps' results are
++     * kept, for as long as images parse alike, or null when this image does not say how it parses.
++     */
++    @Nullable
++    public static String dsaAppsCacheName() {
++        return DsaAppsName.NAME;
++    }
++
++    /** DSA: the folder with the result for {@code packageFile}. */
++    private File cacheDirOf(File packageFile) {
++        final String apps = dsaAppsCacheName();
++        if (mCacheDir == null || apps == null || !packageFile.toPath().startsWith(
++                Environment.getDataAppDirectory(null /* volumeUuid */).toPath())) {
++            return mCacheDir;
++        }
++        return new File(mCacheDir.getParentFile(), apps);
++    }
++
+     @NonNull
+     private final File mCacheDir;
+     @Nullable
+@@ -203,7 +243,7 @@ public class PackageCacher implements IPackageCacher {
+     @Override
+     public ParsedPackage getCachedResult(File packageFile, int flags) {
+         final String cacheKey = getCacheKey(packageFile, flags);
+-        final File cacheFile = new File(mCacheDir, cacheKey);
++        final File cacheFile = new File(cacheDirOf(packageFile), cacheKey);
+ 
+         try {
+             // If the cache is not up to date, return null.
+@@ -255,7 +295,7 @@ public class PackageCacher implements IPackageCacher {
+     public void cacheResult(File packageFile, int flags, ParsedPackage parsed) {
+         try {
+             final String cacheKey = getCacheKey(packageFile, flags);
+-            final File cacheFile = new File(mCacheDir, cacheKey);
++            final File cacheFile = new File(cacheDirOf(packageFile), cacheKey);
+ 
+             if (cacheFile.exists()) {
+                 if (!cacheFile.delete()) {
+@@ -285,7 +325,7 @@ public class PackageCacher implements IPackageCacher {
+      */
+     public void cleanCachedResult(@NonNull File packageFile) {
+         final String packageName = packageFile.getName();
+-        final File[] files = FileUtils.listFilesOrEmpty(mCacheDir,
++        final File[] files = FileUtils.listFilesOrEmpty(cacheDirOf(packageFile),
+                 (dir, name) -> name.startsWith(packageName));
+         for (File file : files) {
+             if (!file.delete()) {

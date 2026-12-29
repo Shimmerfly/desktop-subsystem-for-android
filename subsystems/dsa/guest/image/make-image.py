@@ -9887,6 +9887,51 @@ def device_path(name):
     return f"/{PARTITION_DIRS[partition]}/{rest}"
 
 
+# One hash of all that Android's way from an installed app's files to a parsed package depends on beside those
+# files. Every image has a fingerprint of its own (tag_build_version), so Android threw away what it had parsed
+# at each update, and parsed every installed app again in its first start. The framework's patch keeps the
+# installed apps' results for as long as this hash is the same.
+PACKAGE_PARSER = "SYSTEM/etc/dsa/package-parser"
+# The parser itself, the package manager that keeps its results, the platform's resources, by whose numbers a
+# manifest is read, and the native reader of manifests and resources.
+PACKAGE_PARSER_FILES = ["SYSTEM/framework/framework.jar", "SYSTEM/framework/services.jar",
+                        "SYSTEM/framework/framework-res.apk", "SYSTEM/lib64/libandroidfw.so"]
+# The features and permissions a manifest is read against, and the flags the parser asks.
+PACKAGE_PARSER_FOLDERS = re.compile(rf"^(?:{'|'.join(PARTITION_DIRS)})/etc/(?:permissions|sysconfig|aconfig)/"
+                                    r"|^SYSTEM/etc/aconfig[^/]*$")
+
+
+def package_parser_hash(infos, read):
+    """What PACKAGE_PARSER holds for the target_files with `infos`."""
+    missing = [name for name in PACKAGE_PARSER_FILES if name not in {i.filename for i in infos}]
+    if missing:
+        raise ValueError(f"the image has no {', '.join(missing)}, so nothing can say how it parses apps")
+    digest = hashlib.sha256()
+    for name in sorted(i.filename for i in infos if not i.filename.endswith("/")
+                       and (i.filename in PACKAGE_PARSER_FILES or PACKAGE_PARSER_FOLDERS.match(i.filename))):
+        digest.update(f"{hashlib.sha256(read(name)).hexdigest()} {name}\n".encode())
+    return digest.hexdigest()
+
+
+def package_parser_problems(z):
+    """What is wrong with the PACKAGE_PARSER of the signed target_files `z`."""
+    names = z.namelist()
+    if PACKAGE_PARSER not in names:
+        return [f"{PACKAGE_PARSER} is missing, so Android parses every installed app again after each update"]
+    problems = []
+    config = z.read(SYSTEM_FS_CONFIG).decode().splitlines() if SYSTEM_FS_CONFIG in names else []
+    if f"{device_path(PACKAGE_PARSER)[1:]} 0 0 644 capabilities=0x0" not in config:
+        problems.append(f"{SYSTEM_FS_CONFIG} does not give {PACKAGE_PARSER} its owner and mode")
+    try:
+        expected = package_parser_hash(z.infolist(), z.read)
+    except ValueError as e:
+        return problems + [str(e)]
+    if z.read(PACKAGE_PARSER).decode() != expected + "\n":
+        problems.append(f"{PACKAGE_PARSER} is not of this image's parser, so Android could take what another "
+                        "one made of an app for its own")
+    return problems
+
+
 def oat_files(apk):
     """The odex and vdex target_files members ART looks for beside an APK or a jar."""
     folder, file = apk.rsplit("/", 1)
@@ -11874,6 +11919,10 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
         compiled[APK_HASHES] = table.encode()
         rules.setdefault(SYSTEM_FS_CONFIG, []).append(
             f"{device_path(APK_HASHES)[1:]} 0 0 644 capabilities=0x0")
+        compiled[PACKAGE_PARSER] = (package_parser_hash(
+            [i for i in z.infolist() if i.filename not in removed],
+            lambda name: compiled[name] if name in compiled else z.read(name)) + "\n").encode()
+        rules[SYSTEM_FS_CONFIG].append(f"{device_path(PACKAGE_PARSER)[1:]} 0 0 644 capabilities=0x0")
         compiled[APEX_RECORD] = json.dumps({
             "modules": modules,
             "hashed": hashed,
