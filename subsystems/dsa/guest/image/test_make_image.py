@@ -13400,6 +13400,15 @@ class SlimSystemServerTests(unittest.TestCase):
         vendor = make_image.edit_props("ro.config.isolated_compilation_enabled=true\n", vendor=True)
         self.assertNotIn("isolated_compilation_enabled", vendor)
 
+    def test_nfr1_storaged_wakes_once_an_hour(self):
+        name = "ro.storaged.event.interval"
+        seconds = int(make_image.SERVICE_PROPS[name])
+        # Its hourly work runs at the wakes that fall on a full hour.
+        self.assertEqual(3600 % seconds, 0)
+        self.assertIn(f"{name}=3600", make_image.edit_props(f"{name}=60\n").splitlines())
+        # Only the platform's own files may set it: the vendor's are read later.
+        self.assertNotIn(name, make_image.edit_props(f"{name}=60\n", vendor=True))
+
     def test_nfr1_the_webview_zygote_starts_with_the_first_renderer_not_at_boot(self):
         dex = webview_service_dex()
         self.assertEqual(make_image.dex_callers(dex, make_image.WEBVIEW_ZYGOTE_START), [SYSTEM_IMPL_ENSURE_ZYGOTE])

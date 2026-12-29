@@ -979,8 +979,14 @@ def preload_count(text):
 # schedules to start composd and the VM manager, could never complete. Without the property,
 # system_server does not start the service; on-device compilation by odrefresh, which needs no
 # VM, is unchanged.
+#
+# storaged gathers statistics of the storage for the device's maker. It woke every minute for as long
+# as Android ran, and touched its memory each time, to look for stalls of a phone's flash. What it
+# keeps and writes (what each app read and wrote, the history dumpsys shows) it does once an hour,
+# so it now wakes that often. The number has to divide 3600, or that work comes late.
 SERVICE_PROPS = {
     "ro.config.isolated_compilation_enabled": "false",
+    "ro.storaged.event.interval": "3600",
 }
 
 # Tells the media libraries that no service takes their metrics (MEDIA_METRICS_SERVICE). Each reads
