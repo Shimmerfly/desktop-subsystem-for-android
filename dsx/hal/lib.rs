@@ -38,6 +38,7 @@
 //! - [`location`]: the host's location, which the guest's GNSS HAL gives its apps.
 //! - [`power`]: the host's power, sleep and memory pressure, which every guest follows, and
 //!   the hub that hands them to every guest's session.
+//! - [`host_name`]: the computer's name, which a guest of Linux's is called by.
 //! - [`print`]: the documents apps in the guest print, which the host prints, and
 //!   [`print_region`], what the memory of one looks like.
 //!   [`print_job`] is one job's line between the host's print dialog and the guest, and
@@ -79,10 +80,14 @@ pub mod graphics_link;
 pub mod graphics_memory;
 pub mod graphics_state;
 pub mod host_certificates;
+pub mod host_name;
 pub mod iio_scan;
 #[cfg(any(windows, unix))]
 pub mod lent_graphics;
 pub mod location;
+#[cfg(target_os = "macos")]
+#[path = "notification.macos.rs"]
+mod notification;
 pub mod power;
 pub mod print;
 pub mod print_job;
