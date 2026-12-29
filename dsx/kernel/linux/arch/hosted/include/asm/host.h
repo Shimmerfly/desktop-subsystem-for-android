@@ -529,6 +529,11 @@ void hosted_pieces_interrupt(void);
 /* Says what files that come `mm`, which nobody has any more, had in its memory. */
 void hosted_pieces_exit(struct mm_struct *mm);
 void hosted_goes_interrupt(void);
+/*
+ * Nobody looks at the guest any more: the pieces go of files of the host that no program has a page of, and the
+ * records of their pages. Says how many went. May wait.
+ */
+unsigned long hosted_pieces_rest(void);
 
 /*
  * As the host's calls of these names. When its volume is full, pieces of files that can come again go first, and
@@ -553,6 +558,11 @@ static inline void hosted_pieces_exit(struct mm_struct *mm)
 
 static inline void hosted_goes_interrupt(void)
 {
+}
+
+static inline unsigned long hosted_pieces_rest(void)
+{
+	return 0;
 }
 
 #define hosted_file_write	hosted_host->file_write

@@ -139,7 +139,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->asks_told = 0;
 #endif
 		/* A new host thread has no breakpoint. */
-		memset(thread->debug_given, 0, sizeof(thread->debug_given));
+		hosted_debug_none(thread);
 		/*
 		 * The calls its seccomp filters may refuse are the maker's, as the filters are, and
 		 * the new host thread is told of them before it runs (kernel/pass.c).
@@ -213,7 +213,7 @@ void exit_thread(struct task_struct *task)
 		hosted_space_let_go(task->thread.guest_mm);
 	task->thread.guest_mm = NULL;
 	/* The next host thread starts with no breakpoint. */
-	memset(task->thread.debug_given, 0, sizeof(task->thread.debug_given));
+	hosted_debug_none(&task->thread);
 	/* A task that ends before it ran still has what it was to start with. */
 	if (task->thread.extended)
 		free_pages(task->thread.extended, HOSTED_EXTENDED_ORDER);

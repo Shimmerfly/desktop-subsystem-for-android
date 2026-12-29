@@ -13,7 +13,8 @@
  * are in the memory of the process that uses it. After that come the caches of the slab allocator by
  * name, with what their objects need and how many there are; the areas of vmalloc by who made them;
  * the lowest page tables of all processes by what is in them, as one that has only pages of files could
- * be made again from the files, and by what their mappings are, with how many mappings there are; and the
+ * be made again from the files, by how small a part of them has an entry, and by what their mappings are,
+ * with how many mappings there are; how many threads and cgroups there are, and what each takes; and the
  * pieces by how many of their pages keep them. A piece goes back to the host as a whole, so the
  * last table says how much one page that stays costs.
  *
@@ -27,6 +28,7 @@
 #include <linux/cpumask.h>
 #include <linux/fs.h>
 #include <linux/log2.h>
+#include <linux/memcontrol.h>
 #include <linux/memory_hotplug.h>
 #include <linux/mm.h>
 #include <linux/mm_inline.h>
@@ -39,6 +41,7 @@
 #include <linux/pid_namespace.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
+#include <linux/sched/stat.h>
 #include <linux/sched/task.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
@@ -51,8 +54,11 @@
 #include <asm/own.h>
 #include <asm/records.h>
 #include <asm/report.h>
+#include <asm/processor.h>
 #include <asm/sections.h>
+#include <asm/tlbflush.h>
 
+#include "../fs/places.h"
 #include "../../../mm/slab.h"
 
 enum use {
@@ -424,6 +430,8 @@ struct tables {
 	unsigned long empty, files, own;
 	/* Entries that are there, in the tables of files alone and in the others. */
 	unsigned long files_in, own_in;
+	/* Parts of 512 bytes, and of 1 KiB, that have an entry. */
+	unsigned long eighths, quarters;
 };
 
 static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, struct mm_walk *walk)
@@ -432,7 +440,7 @@ static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, s
 	struct tables *tables = walk->private;
 	struct vm_area_struct *vma = NULL;
 	unsigned long base = address & PMD_MASK;
-	unsigned int seen = 0;
+	unsigned int seen = 0, parts = 0;
 	pte_t *start, *pte;
 	enum kind kind;
 	spinlock_t *lock;
@@ -450,6 +458,7 @@ static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, s
 		if (pte_none(entry))
 			continue;
 		there++;
+		parts |= BIT(at / (PTRS_PER_PTE / 8));
 		if (!vma || base + at * PAGE_SIZE >= vma->vm_end) {
 			vma = vma_lookup(walk->mm, base + at * PAGE_SIZE);
 			seen |= BIT(kind_of(vma));
@@ -466,6 +475,8 @@ static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, s
 		tables->among[kind] += (seen & BIT(kind)) && !is_power_of_2(seen);
 	}
 	tables->mixed += seen && !is_power_of_2(seen);
+	tables->eighths += hweight8(parts);
+	tables->quarters += hweight8((parts | parts >> 1) & 0x55);
 	if (!there) {
 		tables->empty++;
 	} else if (!own) {
@@ -530,6 +541,8 @@ static void say_tables(void)
 		KIB(tables.files), tables.files_in, KIB(tables.own), tables.own_in, KIB(tables.empty));
 	pr_info("resident: page tables of %lu processes: %lu KiB in all levels, %lu KiB of the lowest have more than one kind\n",
 		tables.spaces, tables.bytes >> 10, KIB(tables.mixed));
+	pr_info("resident: the parts of the lowest page tables that have an entry: %lu KiB in parts of 512 bytes, %lu KiB in parts of 1 KiB\n",
+		tables.eighths / 2, tables.quarters);
 	for (kind = 0; kind < KINDS; kind++)
 		pr_info("resident: lowest page tables for %-32s %8lu KiB alone, %8lu KiB among others; %8lu mappings\n",
 			kinds[kind], KIB(tables.alone[kind]), KIB(tables.among[kind]),
@@ -558,6 +571,76 @@ static void say_sites(void)
 #endif
 }
 
+/*
+ * What sleeping threads have of their programs' stacks below their stack pointers, which nobody reads: only of
+ * stacks that Android's C library made, by the name it gives them, and behind the 128 bytes that code may use there.
+ * A thread that left for a call with the call alone has not said where its stack pointer is.
+ */
+static void say_stacks(void)
+{
+	unsigned long threads = 0, unknown = 0, below = 0, all = 0;
+	int number = 1;
+
+	for (;; number++) {
+		struct task_struct *task = NULL;
+		struct vm_area_struct *vma;
+		struct anon_vma_name *name;
+		unsigned long at, sp;
+		struct mm_struct *mm;
+		struct pid *pid;
+
+		rcu_read_lock();
+		pid = find_ge_pid(number, &init_pid_ns);
+		if (pid) {
+			number = pid_nr(pid);
+			task = get_pid_task(pid, PIDTYPE_PID);
+		}
+		rcu_read_unlock();
+		if (!pid)
+			break;
+		if (!task)
+			continue;
+		mm = READ_ONCE(task->on_rq) ? NULL : get_task_mm(task);
+		if (mm) {
+			sp = KSTK_ESP(task);
+			mmap_read_lock(mm);
+			vma = READ_ONCE(task->thread.whole) ? vma_lookup(mm, sp) : NULL;
+			name = vma && !vma->vm_file ? anon_vma_name(vma) : NULL;
+			if (name && strstarts(name->name, "stack_and_tls")) {
+				threads++;
+				for (at = vma->vm_start; at < vma->vm_end; at += PAGE_SIZE) {
+					if (!hosted_page_number(mm, at))
+						continue;
+					all++;
+					below += at + PAGE_SIZE <= sp - 128;
+				}
+			} else {
+				unknown++;
+			}
+			mmap_read_unlock(mm);
+			mmput_async(mm);
+		}
+		put_task_struct(task);
+		cond_resched();
+	}
+	pr_info("resident: stacks of %lu sleeping threads of programs: %lu KiB, %lu KiB of them below the stack pointers; %lu more threads have another stack or did not say where\n",
+		threads, KIB(all), KIB(below), unknown);
+}
+
+/* What there is much of, and what one of it takes: slabs and the per-CPU areas are mostly for these. */
+static void say_counts(void)
+{
+	struct mem_cgroup *group = NULL;
+	unsigned long groups = 0;
+
+	/* Those that ended and are still held by something are in it too. */
+	while ((group = mem_cgroup_iter(NULL, group, NULL)))
+		groups++;
+	pr_info("resident: %d threads with a record of %zu bytes; %lu cgroups that count memory%s\n", nr_threads,
+		sizeof(struct task_struct), groups, mem_cgroup_kmem_disabled() ? ", not the kernel's own" : "");
+	pr_info("resident: records of pages of files of the host: %lu KiB there\n", places_records() >> 10);
+}
+
 static void say(struct work_struct *work)
 {
 	struct resident *it = kvzalloc(sizeof(*it), GFP_KERNEL);
@@ -573,6 +656,8 @@ static void say(struct work_struct *work)
 		say_uses(it);
 		say_names(it);
 		say_tables();
+		say_counts();
+		say_stacks();
 		say_pieces(it);
 		say_sites();
 	}

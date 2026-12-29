@@ -210,6 +210,7 @@ static void count_free(struct hosted_free *free, unsigned char *there)
 	for_each_populated_zone(zone)
 		for_each_online_cpu(cpu)
 			kept += READ_ONCE(per_cpu_ptr(zone->per_cpu_pageset, cpu)->count);
+	free->kept = kept;
 	free->held += kept;
 	/* They were used a moment ago, so they are taken to have memory. */
 	free->in_memory += kept;

@@ -9,7 +9,13 @@
  * host says that its memory began to be short (HOSTED_PRESSURE_SHORT).
  *
  * That is once for each shortage: the host says it when the shortage begins and not again before it
- * ended, so while the host stays short the programs here keep what they read since. What goes is as
+ * ended, so while the host stays short the programs here keep what they read since. A host that is
+ * about as full as that is short and is not, by turns, and says so every second or two. By then there
+ * is little left that could go, and to take it costs the programs more than the host gets: each has to
+ * be brought back that is used after all, and every processor lets go of the free pages that it was
+ * about to use. So nothing is done for less than is worth it (hosted_shortage_worth()), for each of
+ * the three things that a shortage starts by itself. What gathers meanwhile goes the next time that
+ * there is enough of it, however long the host stays short. What goes is as
  * much as is on the list of pages of files that were not used again since they were read, or not for
  * long, as that list is at that moment. Linux's own reclaim takes it, in its own order: such pages
  * first, and with them their share of the inodes and names that nobody holds. Pages that programs
@@ -50,6 +56,8 @@
 
 #if defined(CONFIG_HOSTED_TEST_SHORTAGE) || defined(CONFIG_HOSTED_TEST_MEMORY)
 static unsigned int does __ro_after_init = DROPS_FILES | LETS_WALKS_GO | REPORTS_NOW;
+/* The command line said what a shortage starts: it does so each time, however little there is. */
+static bool always __ro_after_init;
 
 /*
  * `hosted_shortage_test=files,walks,round`, or fewer of them, or `none`: a kernel made to be tested does those alone.
@@ -76,12 +84,25 @@ static int __init shortage_ask(char *what)
 			return 0;
 	}
 	does = asked;
+	always = true;
 	return 1;
 }
 __setup("hosted_shortage_test=", shortage_ask);
 #else
 static const unsigned int does = DROPS_FILES | LETS_WALKS_GO | REPORTS_NOW;
+static const bool always;
 #endif
+
+/*
+ * The least that is worth taking for the host, in pages: a 4096th of the memory there is, 8 MiB of 32 GiB. Less
+ * than that changes little for the host.
+ */
+unsigned long hosted_shortage_worth(void)
+{
+	if (always)
+		return 0;
+	return max(PFN_DOWN(hosted_host->memory_size) / 4096, (unsigned long)SZ_1M >> PAGE_SHIFT);
+}
 
 static inline bool looks(void)
 {
@@ -90,7 +111,7 @@ static inline bool looks(void)
 
 static void drop(struct work_struct *work)
 {
-	unsigned long unused, dropped = 0, some;
+	unsigned long worth = hosted_shortage_worth(), unused, dropped = 0, some;
 	unsigned int noreclaim;
 	u64 start;
 
@@ -99,6 +120,8 @@ static void drop(struct work_struct *work)
 	unused = does & DROPS_FILES ? global_node_page_state(NR_INACTIVE_FILE) : 0;
 	if (does & DROPS_USED)
 		unused += global_node_page_state(NR_ACTIVE_FILE);
+	if (unused < worth)
+		unused = 0;
 	start = ktime_get_ns();
 	while (dropped < unused) {
 		noreclaim = memalloc_noreclaim_save();
@@ -110,13 +133,14 @@ static void drop(struct work_struct *work)
 		dropped += some;
 		cond_resched();
 	}
-	pr_info("hosted_shortage: the host's memory is short: dropped %lu kB, of %lu kB of files not used lately, in %llu us\n",
-		dropped << (PAGE_SHIFT - 10), unused << (PAGE_SHIFT - 10),
-		(ktime_get_ns() - start) / NSEC_PER_USEC);
+	if (unused)
+		pr_info("hosted_shortage: the host's memory is short: dropped %lu kB, of %lu kB of files not used lately, in %llu us\n",
+			dropped << (PAGE_SHIFT - 10), unused << (PAGE_SHIFT - 10),
+			(ktime_get_ns() - start) / NSEC_PER_USEC);
 	if (looks())
 		hosted_shortage_look("after files went");
 	if (does & REPORTS_NOW)
-		hosted_small_shortage();
+		hosted_small_shortage(dropped, worth);
 	if (looks() && (does & REPORTS_NOW)) {
 		hosted_report_round_now();
 		hosted_shortage_look("after the round");
@@ -130,7 +154,7 @@ void hosted_shortage(void)
 {
 	queue_work(system_unbound_wq, &dropping);
 	if (does & LETS_WALKS_GO)
-		hosted_walks_let_go();
+		hosted_walks_shortage();
 }
 
 #ifdef CONFIG_HOSTED_TEST_SHORTAGE
