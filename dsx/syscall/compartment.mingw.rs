@@ -1344,7 +1344,7 @@ pub(crate) const BASE_ATTRIBUTES: u16 = 0xC0F3;
 const STATE_SEGMENT: u16 = 0x008B;
 
 /// The most registers one call reads or writes.
-const MOST_AT_ONCE: usize = 40;
+const MOST_AT_ONCE: usize = 48;
 
 /// The values of one call. The hypervisor's library reads and writes them as 16-byte aligned
 /// data, which the type's own alignment (8) does not promise: without this an optimised build
@@ -3286,6 +3286,86 @@ mod tests {
                     [0x106, 0x104, 0x103, 0x105, 0x10C]
                 );
             }
+        }
+    }
+
+    /// A new thread is given all that it starts with at once, the last word on each register being what it
+    /// has: each time costs a call of the platform's.
+    #[test]
+    fn nfr4_a_new_thread_is_given_its_registers_once() {
+        // mov rax, [rdi + 80]; add rax, [rdi + 112]; mov [rdi + 80], rax; ret
+        const ADDS: &[u8] = &[
+            0x48, 0x8B, 0x47, 0x50, 0x48, 0x03, 0x47, 0x70, 0x48, 0x89, 0x47, 0x50, 0xC3,
+        ];
+        with_door(ADDS, CALLS, |compartment, first, kernel, _| {
+            let mut area = first.extended().unwrap();
+            // xmm0, and that the area has it, with MXCSR as it is at a processor's start.
+            area[160..176].fill(0xA5);
+            area[24..28].copy_from_slice(&0x1F80u32.to_le_bytes());
+            area[512] |= 2;
+            let door = Door {
+                stack: kernel.base + DATA + STACK - 0x100,
+                state: kernel.base + DATA + STATE + 0x100,
+                enter: kernel.base,
+            };
+            let mut thread = compartment.thread(0x40_0000, 0x60_0000).unwrap();
+            thread.open(door).unwrap();
+            // It has a processor from here on, and to make one takes calls of its own.
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            #[cfg(feature = "counts")]
+            host_calls::taken();
+            thread.begin(0x40_0000, 0x60_0000).unwrap();
+            thread.open(door).unwrap();
+            assert!(thread.set_extended(&area).unwrap());
+            assert!(!thread.set_debug([1 << 47, 0, 0, 0, 0]).unwrap());
+            let mut frame = [3; crate::x86_64::FRAME.len()];
+            (frame[0], frame[7], frame[4]) = (40, 2, 0x60_0000);
+            (frame[16], frame[17]) = (0x40_0000, crate::door::FLAGS_FIXED);
+            thread.set_frame(&frame).unwrap();
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            #[cfg(feature = "counts")]
+            {
+                let times = host_calls::taken().map(|[times, ..]| times);
+                assert_eq!(times[Kind::Read as usize], 0);
+                assert_eq!(times[Kind::Write as usize], 1);
+                assert_eq!(times[Kind::State as usize], 1);
+            }
+            let left = thread.frame().unwrap();
+            // The first argument was in rdi.
+            assert_eq!((left[0], left[15], left[4]), (42, 3, 0x60_0000));
+            assert_eq!(thread.extended().unwrap()[160..176], [0xA5; 16]);
+        });
+    }
+
+    /// One that nobody gave more than its start has that, whatever the thread before it in its place left.
+    #[test]
+    fn x_nfr5_a_new_thread_has_nothing_of_the_one_before_it() {
+        // pcmpeqd xmm3, xmm3; mov r14, 5; syscall
+        const FILLS: &[u8] = &[
+            0x66, 0x0F, 0x76, 0xDB, 0x49, 0xC7, 0xC6, 5, 0, 0, 0, 0x0F, 0x05,
+        ];
+        let Some(_turn) = hypervisor() else { return };
+        let mut text = Pages::new(PAGE as usize);
+        text.bytes_mut()[..FILLS.len()].copy_from_slice(FILLS);
+        let compartment = crate::Compartment::new(SyscallTrap::Target).unwrap();
+        let (memory, len) = (text.bytes_mut().as_mut_ptr(), text.len());
+        // SAFETY: the pages outlive the threads' last run.
+        unsafe { compartment.attach(0x40_0000, memory, len, Access::READ_EXECUTE) }.unwrap();
+        let mut thread = compartment.thread(0x40_0000, 0x60_0000).unwrap();
+        let xmm3 = |thread: &crate::Thread| thread.extended().unwrap()[208..224].to_vec();
+        for _ in 0..2 {
+            assert_eq!(thread.run().unwrap(), Exit::Syscall);
+            assert_eq!(xmm3(&thread), [0xFF; 16]);
+            assert_eq!(thread.get(&[Reg::R14]).unwrap(), [5]);
+            // The same thread for another program, and a later thread of the same process.
+            thread.begin(0x40_0000, 0x60_0000).unwrap();
+            assert_eq!(thread.get(&[Reg::R14, Reg::Rcx]).unwrap(), [0, 0]);
+            assert_eq!(xmm3(&thread), [0; 16]);
+            assert_eq!(thread.run().unwrap(), Exit::Syscall);
+            drop(thread);
+            thread = compartment.thread(0x40_0000, 0x60_0000).unwrap();
+            assert_eq!(xmm3(&thread), [0; 16]);
+            assert_eq!(thread.get(&[Reg::R14, Reg::Rcx]).unwrap(), [0, 0]);
         }
     }
 

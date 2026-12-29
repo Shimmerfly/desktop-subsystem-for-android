@@ -594,6 +594,7 @@ impl Compartment {
             returns: Default::default(),
             bases: Default::default(),
             gone: Default::default(),
+            owed: Default::default(),
             taken_at: Default::default(),
             failed_by: Default::default(),
             missed: Default::default(),
@@ -669,6 +670,9 @@ pub struct Thread<'a> {
     // Whether it left the kernel's code by itself ([`Exit::Outside`]) and the processor has it behind that, until
     // it runs or is put elsewhere.
     gone: std::cell::Cell<bool>,
+    // What a new thread is to have before anything of its processor's is used ([`Thread::settle`]): each call
+    // of the hypervisor's takes as long for one register as for all, and a new thread is told of them in turns.
+    owed: std::cell::RefCell<Option<Owed>>,
     // Where its own code was, and with which flags, as it was taken to the kernel's for an interrupt last.
     taken_at: std::cell::Cell<(u64, u64)>,
     // The number of the last exception of the kernel's code.
@@ -678,6 +682,26 @@ pub struct Thread<'a> {
     // What the instruction of its last touch repeats: see [`Thread::left_to_repeat`].
     #[cfg(feature = "counts")]
     repeats: std::cell::Cell<Option<Repeats>>,
+}
+
+/// All that a new thread is to have, whatever its processor has of another one.
+struct Owed {
+    /// Each register once.
+    registers: Vec<(Reg, Value)>,
+    /// Its extended state in the hypervisor's form, where it is not a blank one.
+    area: Option<Vec<u8>>,
+}
+
+impl Owed {
+    /// These are what the thread is to have of them.
+    fn give(&mut self, registers: &[(Reg, Value)]) {
+        for &(register, value) in registers {
+            match self.registers.iter_mut().find(|(one, _)| *one == register) {
+                Some((_, there)) => *there = value,
+                None => self.registers.push((register, value)),
+            }
+        }
+    }
 }
 
 /// What a thread's code had in the registers that the processor changes for a page fault.
@@ -759,6 +783,7 @@ impl Thread<'_> {
     /// The host's part of the thread, for this package's own tests of a hypervisor.
     #[cfg(test)]
     pub(crate) fn host(&self) -> &HostThread<'_> {
+        self.settle().unwrap();
         &self.host
     }
 
@@ -770,16 +795,14 @@ impl Thread<'_> {
     }
 
     /// The thread is as a new one from here on, with nothing left of what it ran before: it starts
-    /// at `entry` as [`Compartment::thread`] says.
+    /// at `entry` as [`Compartment::thread`] says. Its processor has that when it is next needed.
     pub fn begin(&mut self, entry: u64, stack: u64) -> Result<(), Error> {
         (self.in_target, self.stop_owed, self.debug_status) = (false, false, 0);
-        let blank = self.compartment.blank(&self.host)?;
-        self.host.set_area(blank).inspect_err(|_| {
-            eprintln!(
-                "the hypervisor refused a new thread's extended state: {}",
-                extended::described(blank)
-            );
-        })?;
+        // Nothing of where it was before counts any more.
+        self.parked.set(None);
+        self.stays();
+        self.gone.set(false);
+        self.stands.set(None);
         let mut start = x86_64::user_start(entry, stack, self.trap.enters(), self.features);
         if self.slot.is_some() {
             let segment = door::state_segment(self.slot_address());
@@ -803,9 +826,37 @@ impl Thread<'_> {
                 (register, Value::Word(value))
             })
             .collect();
-        self.set(&start)?;
-        self.set(&cleared)?;
+        start.extend(cleared);
+        self.owed.replace(Some(Owed {
+            registers: start,
+            area: None,
+        }));
         self.arm()
+    }
+
+    /// Gives the processor what the thread is owed since it began.
+    fn settle(&self) -> Result<(), Error> {
+        let Some(owed) = self.owed.take() else {
+            return Ok(());
+        };
+        // Before the area: they say which parts of it there are.
+        self.host.set(&owed.registers)?;
+        match &owed.area {
+            Some(area) => self.give_area(area),
+            None => self.give_area(self.compartment.blank(&self.host)?),
+        }
+    }
+
+    /// Replaces the thread's extended state with one in the hypervisor's form.
+    fn give_area(&self, area: &[u8]) -> Result<(), Error> {
+        self.host.set_area(area).inspect_err(|_| {
+            // What a hypervisor takes differs between processors, and the error alone does
+            // not say which part of the area it refused.
+            eprintln!(
+                "the hypervisor refused a thread's extended state: {}",
+                extended::described(area)
+            );
+        })
     }
 
     /// As [`Thread::begin`], for a thread that is another process's next: its calls leave the
@@ -819,7 +870,9 @@ impl Thread<'_> {
         self.set(&[
             (Reg::KernelGsBase, Value::Word(0)),
             (Reg::Dr6, Value::Word(x86_64::DR6_FIXED)),
-        ])
+        ])?;
+        // What the program before it left on the processor goes now, and not when the next one runs.
+        self.settle()
     }
 
     /// From here on a `syscall` of the thread's code enters the kernel's own code in the
@@ -890,7 +943,8 @@ impl Thread<'_> {
         if !self.enters {
             return Ok(());
         }
-        let cr4 = self.get(&[Reg::Cr4])?[0] | door::guards();
+        // Nothing changes it but this.
+        let cr4 = x86_64::CR4 | door::guards();
         self.set(&[
             (Reg::Lstar, Value::Word(Doorway::get().begin)),
             (Reg::Sfmask, Value::Word(door::FLAGS_OFF)),
@@ -1416,6 +1470,7 @@ impl Thread<'_> {
     fn run_code(&mut self) -> Result<Left, Error> {
         // Whether there are hidden entries, and what the slot said of touches before.
         let mut hid = None;
+        self.settle()?;
         // It goes on from there, unless something changed its registers.
         self.parked.set(None);
         self.returns.set(None);
@@ -1614,6 +1669,7 @@ impl Thread<'_> {
 
     /// The values of `registers`, in their order.
     pub fn get(&self, registers: &[Reg]) -> Result<Vec<u64>, Error> {
+        self.settle()?;
         let mut values = self.host.get(registers)?;
         if let Some(parked) = self.parked.get() {
             for (value, &register) in values.iter_mut().zip(registers) {
@@ -1632,6 +1688,10 @@ impl Thread<'_> {
 
     /// Sets each register to its value.
     pub fn set(&self, registers: &[(Reg, Value)]) -> Result<(), Error> {
+        if let Some(owed) = self.owed.borrow_mut().as_mut() {
+            owed.give(registers);
+            return Ok(());
+        }
         self.stands.set(None);
         // The processor's own are of the way that the fault took, or of the way back: what is not set here is as
         // the thread has it.
@@ -1709,6 +1769,7 @@ impl Thread<'_> {
     /// in the standard form with the parts [`Thread::features`] names. It is what the kernel
     /// puts in a signal's frame and shows a debugger.
     pub fn extended(&self) -> Result<Vec<u8>, Error> {
+        self.settle()?;
         let area = self.host.area()?;
         Ok(self
             .compartment
@@ -1741,14 +1802,11 @@ impl Thread<'_> {
         {
             return Ok(false);
         }
-        self.host.set_area(&area).inspect_err(|_| {
-            // What a hypervisor takes differs between processors, and the error alone does
-            // not say which part of the area it refused.
-            eprintln!(
-                "the hypervisor refused a thread's extended state: {}",
-                extended::described(&area)
-            );
-        })?;
+        if let Some(owed) = self.owed.borrow_mut().as_mut() {
+            owed.area = Some(area);
+            return Ok(true);
+        }
+        self.give_area(&area)?;
         Ok(true)
     }
 
