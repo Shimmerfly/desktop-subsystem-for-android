@@ -3,7 +3,7 @@ package io.github.thisisthepy.dsa.agent.power
 /**
  * The framework's power controls the agent uses: the screen, Doze and battery saver.
  *
- * The battery itself is not among them. The guest's health HAL (dsa-health) is the device's
+ * The battery itself is not among them. The guest's health HAL (dsa-power) is the device's
  * battery: it reports the host's power to Android's battery service, which follows it. A second
  * writer would stop the battery service from following the HAL (its `battery set` command does).
  */

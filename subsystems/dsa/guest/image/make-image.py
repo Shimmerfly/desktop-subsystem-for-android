@@ -1489,8 +1489,8 @@ def vintf_instances(data):
 DSA_SERVED_INSTANCES = {
     "VENDOR/bin/dsa-channeld": ("aidl", "io.github.thisisthepy.dsa.channel", "IChannel", "default"),
     "VENDOR/bin/hw/dsa-hwcomposer": ("aidl", "android.hardware.graphics.composer3", "IComposer", "default"),
+    # It serves the health and thermal HALs too, which the same fragment declares.
     "VENDOR/bin/hw/dsa-power": ("aidl", "android.hardware.power", "IPower", "default"),
-    "VENDOR/bin/hw/dsa-health": ("aidl", "android.hardware.health", "IHealth", "default"),
     "VENDOR/bin/hw/dsa-gnss": ("aidl", "android.hardware.gnss", "IGnss", "default"),
     # It serves the radio's config, messaging, modem, network and SIM interfaces, which the same
     # fragment declares (RADIO_INSTANCES).
@@ -4238,11 +4238,12 @@ CUTTLEFISH_COMPOSER_APEXES = [
     "com.android.hardware.graphics.composer.ranchu",
     "com.android.hardware.graphics.composer.drm_hwcomposer",
 ]
-# DSA's power and health HALs (subsystems/dsa/guest/power), which take the guest's power hints to the host
-# and give the guest the host's battery, and the Cuttlefish APEXes whose HALs they replace.
-# Cuttlefish's power APEX also holds its power statistics HAL, a mock the framework does not
-# need. Each runs in the vendor policy's own domain for its HAL; power.cil lets both reach
-# dsa-channeld.
+# DSA's power, health and thermal HALs (subsystems/dsa/guest/power), which take the guest's power hints to
+# the host and give the guest the host's battery and the example's unchanging temperatures, and
+# the Cuttlefish APEXes whose HALs they replace. Cuttlefish's power APEX also holds its power
+# statistics HAL, a mock the framework does not need. They are one program, in the vendor
+# policy's domain for the power HAL; power.cil makes it a server of the other two and lets it
+# reach dsa-channeld.
 #
 # The fingerprint HAL is built with them (subsystems/dsa/guest/power). Its one finger is the host's owner
 # check: an app's biometric prompt succeeds when the host's FingerprintTouch says the owner
@@ -4253,11 +4254,8 @@ CUTTLEFISH_COMPOSER_APEXES = [
 POWER_DIR = REPO / "subsystems/dsa/guest/power"
 POWER_FILES = {
     "VENDOR/bin/hw/dsa-power": None,
-    "VENDOR/bin/hw/dsa-health": None,
     "VENDOR/etc/init/dsa-power.rc": POWER_DIR / "dsa-power.rc",
-    "VENDOR/etc/init/dsa-health.rc": POWER_DIR / "dsa-health.rc",
     "VENDOR/etc/vintf/manifest/dsa-power.xml": POWER_DIR / "dsa-power.xml",
-    "VENDOR/etc/vintf/manifest/dsa-health.xml": POWER_DIR / "dsa-health.xml",
     "VENDOR/bin/hw/dsa-fingerprint": None,
     "VENDOR/etc/init/dsa-fingerprint.rc": POWER_DIR / "dsa-fingerprint.rc",
     "VENDOR/etc/vintf/manifest/dsa-fingerprint.xml": POWER_DIR / "dsa-fingerprint.xml",
@@ -4269,7 +4267,6 @@ FINGERPRINT_SECRET_CONTEXT = f"{FINGERPRINT_SECRET_INSTANCE} u:object_r:hal_shar
 FINGERPRINT_FEATURE = "android.hardware.fingerprint"
 POWER_CONTEXTS = [
     (r"/vendor/bin/hw/dsa-power", "/vendor/bin/hw/dsa-power u:object_r:hal_power_default_exec:s0"),
-    (r"/vendor/bin/hw/dsa-health", "/vendor/bin/hw/dsa-health u:object_r:hal_health_default_exec:s0"),
     (r"/vendor/bin/hw/dsa-fingerprint",
      "/vendor/bin/hw/dsa-fingerprint u:object_r:dsa_fingerprint_exec:s0"),
     ("/data/vendor/dsa_fingerprint(",
@@ -4278,6 +4275,7 @@ POWER_CONTEXTS = [
 CUTTLEFISH_POWER_APEXES = [
     "com.android.hardware.power",
     "com.google.cf.health",
+    "com.android.hardware.thermal",
 ]
 # DSA's primary audio module (subsystems/dsa/guest/audio), which plays the guest's sound on the host's
 # default output device. It runs in the audio HAL's domain and serves IModule/default, which
@@ -7877,8 +7875,8 @@ RADIO_POLICY = HERE / "sepolicy/radio.cil"
 # rule, and what is lost without it.
 CHANNEL_CALLBACK_HALS = [
     ("dsa-hwcomposer", "hal_graphics_composer_server", "channeld.cil", "no task gets a window"),
-    ("dsa-power", "hal_power_server", "power.cil", "the host never hears the guest's power hints"),
-    ("dsa-health", "hal_health_server", "power.cil", "the guest's battery never follows the host's power"),
+    ("dsa-power", "hal_power_server", "power.cil",
+     "the host never hears the guest's power hints and the guest's battery never follows the host's power"),
     ("dsa-fingerprint", "hal_fingerprint_server", "power.cil",
      "an app's biometric prompt never hears the host's owner check"),
     ("dsa-gnss", "hal_gnss_server", "gnss.cil", "the guest's location never follows the host's"),
@@ -8587,7 +8585,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     when `framework_overlay` names its APK, framework-res with its static overlays in it, and
     without those, when `folded_framework` has both (fold_framework_overlays()), the Settings overlay when `settings_overlay`
     names its APK, and DSA's power and health HALs in place of
-    Cuttlefish's when `power_hal` names the folder that holds dsa-power and dsa-health, and
+    Cuttlefish's when `power_hal` names the folder that holds dsa-power, and
     DSA's codec HAL, whose video decoders decode on the host's GPU, when `codec2` names it,
     and DSA's GNSS HAL, which gives the guest the host's location, in place of Cuttlefish's
     when `gnss_hal` names it, and DSA's Bluetooth HAL, which lends the host's Bluetooth, with the
@@ -9452,7 +9450,6 @@ DSA_GUEST_BINARIES = [
     "VENDOR/bin/hw/dsa-hwcomposer",
     "VENDOR/bin/hw/dsa-codec2",
     "VENDOR/bin/hw/dsa-power",
-    "VENDOR/bin/hw/dsa-health",
     "VENDOR/lib64/hw/vulkan.ranchu.so",
     "VENDOR/lib64/libOpenglSystemCommon.so",
 ]
@@ -11963,7 +11960,7 @@ def main():
                         help="DSA's camera HAL (dsa-camera) built for the guest; it replaces "
                              "Cuttlefish's emulated cameras with the host computer's")
     parser.add_argument("--power-hal", type=Path,
-                        help="a folder holding DSA's power and health HALs (dsa-power, dsa-health) built "
+                        help="a folder holding DSA's power and health HALs (dsa-power) built "
                              "for the guest; they replace Cuttlefish's, take the guest's power hints to "
                              "the host and give the guest the host's battery")
     parser.add_argument("--gnss-hal", type=Path,

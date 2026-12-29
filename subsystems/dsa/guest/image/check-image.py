@@ -633,9 +633,9 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     if "META/file_contexts.bin" in names and b"/vendor/bin/hw/dsa-hwcomposer" not in z.read("META/file_contexts.bin"):
         problems.append("META/file_contexts.bin does not label dsa-hwcomposer, so init refuses to start it")
 
-    # DSA's power and health HALs: without them the host never hears the guest's power hints,
-    # and the guest's battery is Cuttlefish's made-up one.
-    for name, what in [("dsa-power", "IPower/default"), ("dsa-health", "IHealth/default")]:
+    # DSA's power, health and thermal HALs, one program: without it the host never hears the guest's
+    # power hints, and the guest has no battery.
+    for name, instances in [("dsa-power", ["IPower/default", "IHealth/default", "IThermal/default"])]:
         if f"VENDOR/bin/hw/{name}" not in names:
             problems.append(f"VENDOR/bin/hw/{name} is missing from the image")
         if f"VENDOR/etc/init/{name}.rc" not in names:
@@ -643,11 +643,13 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         hal_manifest = f"VENDOR/etc/vintf/manifest/{name}.xml"
         if hal_manifest not in names:
             problems.append(f"{hal_manifest} is missing, so its HAL is not declared")
-        elif f"<fqname>{what}</fqname>" not in z.read(hal_manifest).decode():
-            problems.append(f"{name}.xml does not declare {what}")
+        else:
+            declared = z.read(hal_manifest).decode()
+            problems += [f"{name}.xml does not declare {what}" for what in instances
+                         if f"<fqname>{what}</fqname>" not in declared]
         if "META/file_contexts.bin" in names and f"/vendor/bin/hw/{name}".encode() not in z.read("META/file_contexts.bin"):
             problems.append(f"META/file_contexts.bin does not label {name}, so init refuses to start it")
-    for apex in ["com.android.hardware.power", "com.google.cf.health"]:
+    for apex in ["com.android.hardware.power", "com.google.cf.health", "com.android.hardware.thermal"]:
         if f"VENDOR/apex/{apex}.apex" in names:
             problems.append(f"{apex} is still in the image and would serve its HAL too")
 
