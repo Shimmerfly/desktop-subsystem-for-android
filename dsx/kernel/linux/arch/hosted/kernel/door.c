@@ -137,6 +137,8 @@ void hosted_door_open(void)
 	if (WARN_ON_ONCE(hosted_stack_pointer < door_stack() + 512))
 		return;
 	memset(&thread->door, 0, sizeof(thread->door));
+	/* Whatever its processor remembers is another's. */
+	thread->door.forgot = -1;
 	/* A thread that the host has no way in for does not run: its process is ended. */
 	hosted_host->guest_inside(thread->guest, door_stack(), (unsigned long)&thread->door,
 				  (unsigned long)hosted_inside);

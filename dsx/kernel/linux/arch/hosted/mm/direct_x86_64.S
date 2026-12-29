@@ -19,6 +19,7 @@
 #include <linux/linkage.h>
 
 #define AC	0x40000
+#define CR4_GLOBAL	0x80
 
 .macro WAY begin:req, end:req, fixup:req
 	.pushsection .rodata.hosted_direct, "a", @progbits
@@ -163,6 +164,30 @@ SYM_CODE_START(hosted_ring_not)
 	xorl	%eax, %eax
 	ret
 SYM_CODE_END(hosted_ring_not)
+
+/*
+ * bool hosted_direct_forget(bool smap)
+ *
+ * No entry of the kernel's is a global one, so the bit that allows them means nothing by itself. Any change
+ * of it has the processor forget all that it looked up, in whichever tables. To give CR3 its own value again
+ * would do as well, but the host may give the thread another one between the two instructions.
+ */
+SYM_FUNC_START(hosted_direct_forget)
+.Lforget_begin:
+	movl	%cs, %eax
+	testb	$3, %al
+	jnz	.Lforget_not
+	movq	%cr4, %rax
+	xorq	$CR4_GLOBAL, %rax
+	movq	%rax, %cr4
+.Lforget_end:
+	movl	$1, %eax
+	ret
+.Lforget_not:
+	xorl	%eax, %eax
+	ret
+SYM_FUNC_END(hosted_direct_forget)
+	WAY	.Lforget_begin, .Lforget_end, hosted_direct_not
 
 /* What the host and this know of the program's tables (dsx/syscall/x86_64.rs, tables.rs, inside_x86_64.rs). */
 #define PRESENT		0x1

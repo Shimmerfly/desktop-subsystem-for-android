@@ -45,8 +45,6 @@ bool hosted_direct_ring(unsigned long cpu, hosted_direct_told told);
 #define hosted_ring(cpu)	hosted_direct_ring(cpu, HOSTED_DIRECT_TOLD)
 /* The counter as the program reads it, or HOSTED_NO_CYCLES outside. */
 u64 hosted_direct_counter(hosted_direct_told told);
-/* Has every processor forget what it looked up in the kernel's tables of the compartment. False outside. */
-bool hosted_direct_forget(hosted_direct_told told);
 /*
  * The thread's floating point and vector registers, but for SVE's, into a struct fpsimd_context behind its
  * head, and from there. False outside, or when it was not done.
@@ -75,6 +73,11 @@ unsigned long hosted_direct_entry(unsigned long guest, unsigned long beside, uns
 bool hosted_direct_save(void *area);
 bool hosted_direct_load(const void *area);
 #endif
+/*
+ * Has the thread's processor, on ARM64 each of the compartment's, forget what it looked up in the kernel's
+ * tables there. False outside.
+ */
+bool hosted_direct_forget(hosted_direct_told told);
 unsigned long hosted_direct_clear(void *user, unsigned long count, hosted_direct_told told);
 bool hosted_direct_word(u32 *word, u32 *old, u32 new, hosted_direct_told told);
 

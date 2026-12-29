@@ -98,6 +98,11 @@ struct hosted_door {
 	 * does anything else (kernel/door.c).
 	 */
 	unsigned long files_from, files_to;
+	/*
+	 * x86-64: the last flush of the kernel's own mappings that the thread's processor forgot them for
+	 * (mm/shown.c), or -1 for none yet. ARM64 has that of the whole compartment (asm/mmu.h).
+	 */
+	long forgot;
 };
 
 /* The host reads it there. */

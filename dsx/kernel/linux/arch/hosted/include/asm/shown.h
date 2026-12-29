@@ -30,7 +30,7 @@ static inline void hosted_shown_flush(void) { }
  * The current task's thread just entered the kernel's code in its compartment, which has reached none of
  * those mappings yet: what the processors remember there of ones that are gone, they forget.
  */
-#if defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_ARM64)
+#ifdef CONFIG_HOSTED_DOOR
 void hosted_shown_visit(void);
 #else
 static inline void hosted_shown_visit(void) { }

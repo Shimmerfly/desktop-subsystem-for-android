@@ -47,7 +47,7 @@ static unsigned long goes_on(unsigned long fixup, unsigned long result, unsigned
 	return x0;
 }
 #else
-#define WAYS	8
+#define WAYS	9
 #define TOLD	true
 #define AC	0x40000
 
@@ -154,9 +154,9 @@ static const char *wrong_fixups(void)
 #ifdef CONFIG_HOSTED_ARM64
 	if (goes_on(goes_to(way_in(hosted_direct_counter)), 9, 0, &old, &open, 0) != ~0UL)
 		return "a counter that was not read has a value";
+#endif
 	if (goes_on(goes_to(way_in(hosted_direct_forget)), 9, 0, &old, &open, 0))
 		return "what was not forgotten is said to be";
-#endif
 	return NULL;
 }
 
@@ -188,9 +188,11 @@ static const char *wrong_outside(void)
 	    memchr_inv(registers, 0x5a, sizeof(registers)))
 		return "the registers of the host's thread are taken for a program's";
 #ifdef CONFIG_HOSTED_ARM64
-	if (hosted_direct_counter(TOLD) != ~0UL || hosted_direct_forget(TOLD))
-		return "the compartment's counter or tables are used outside";
+	if (hosted_direct_counter(TOLD) != ~0UL)
+		return "the compartment's counter is used outside";
 #endif
+	if (hosted_direct_forget(TOLD))
+		return "the compartment's tables are used outside";
 	return NULL;
 }
 
