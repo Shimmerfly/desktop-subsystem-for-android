@@ -32,10 +32,10 @@ static unsigned int __init takes(const char *name, unsigned int size, unsigned i
 	return room;
 }
 
-static int __init slabs_test(void)
+static int __init lines_test(void)
 {
-	unsigned int much = takes("hosted_slabs_144", 144, 0), little = takes("hosted_slabs_184", 184, 0);
-	unsigned int asked = takes("hosted_slabs_72", 72, 64), area = 0;
+	unsigned int much = takes("hosted_lines_144", 144, 0), little = takes("hosted_lines_184", 184, 0);
+	unsigned int asked = takes("hosted_lines_72", 72, 64), area = 0;
 	struct vm_area_struct *vma = vm_area_alloc(&init_mm);
 
 	if (vma) {
@@ -43,11 +43,11 @@ static int __init slabs_test(void)
 		vm_area_free(vma);
 	}
 	/* The word that links free objects may be behind one that is made ready. */
-	pr_info("hosted_slabs: %s: an object of 144 bytes takes %u, one of 184 %u, one of 72 at multiples of 64 %u, and an area of %zu %u\n",
+	pr_info("hosted_lines: %s: an object of 144 bytes takes %u, one of 184 %u, one of 72 at multiples of 64 %u, and an area of %zu %u\n",
 		much && much <= 152 && IS_ALIGNED(little, 64) && asked == 128 && area &&
 				area - sizeof(*vma) < sizeof(*vma) / 8 ?
 			"PASSED" : "FAILED",
 		much, little, asked, sizeof(*vma), area);
 	return 0;
 }
-late_initcall_sync(slabs_test);
+late_initcall_sync(lines_test);

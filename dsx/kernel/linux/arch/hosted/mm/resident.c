@@ -13,8 +13,7 @@
  * are in the memory of the process that uses it. After that come the caches of the slab allocator by
  * name, with what their objects need and how many there are; the areas of vmalloc by who made them;
  * the lowest page tables of all processes by what is in them, as one that has only pages of files could
- * be made again from the files, by how small a part of them has an entry, and by what their mappings are,
- * with how many mappings there are; how many threads and cgroups there are, and what each takes; and the
+ * be made again from the files, and by what their mappings are, with how many mappings there are; how many threads and cgroups there are, and what each takes; and the
  * pieces by how many of their pages keep them. A piece goes back to the host as a whole, so the
  * last table says how much one page that stays costs.
  *
@@ -430,9 +429,10 @@ struct tables {
 	unsigned long empty, files, own;
 	/* Entries that are there, in the tables of files alone and in the others. */
 	unsigned long files_in, own_in;
-	/* Parts of 512 bytes, and of 1 KiB, that have an entry. */
-	unsigned long eighths, quarters;
 };
+
+/* What so many of the lowest tables take. Several are in a page (mm/tables.c). */
+#define TABLES_KIB(tables)	((tables) * HOSTED_TABLE_LEAST >> 10)
 
 static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, struct mm_walk *walk)
 {
@@ -440,7 +440,7 @@ static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, s
 	struct tables *tables = walk->private;
 	struct vm_area_struct *vma = NULL;
 	unsigned long base = address & PMD_MASK;
-	unsigned int seen = 0, parts = 0;
+	unsigned int seen = 0;
 	pte_t *start, *pte;
 	enum kind kind;
 	spinlock_t *lock;
@@ -458,7 +458,6 @@ static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, s
 		if (pte_none(entry))
 			continue;
 		there++;
-		parts |= BIT(at / (PTRS_PER_PTE / 8));
 		if (!vma || base + at * PAGE_SIZE >= vma->vm_end) {
 			vma = vma_lookup(walk->mm, base + at * PAGE_SIZE);
 			seen |= BIT(kind_of(vma));
@@ -475,8 +474,6 @@ static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, s
 		tables->among[kind] += (seen & BIT(kind)) && !is_power_of_2(seen);
 	}
 	tables->mixed += seen && !is_power_of_2(seen);
-	tables->eighths += hweight8(parts);
-	tables->quarters += hweight8((parts | parts >> 1) & 0x55);
 	if (!there) {
 		tables->empty++;
 	} else if (!own) {
@@ -538,14 +535,15 @@ static void say_tables(void)
 		cond_resched();
 	}
 	pr_info("resident: lowest page tables: %lu KiB have only pages of files (%lu entries), %lu KiB have pages of the process (%lu entries), %lu KiB have nothing\n",
-		KIB(tables.files), tables.files_in, KIB(tables.own), tables.own_in, KIB(tables.empty));
+		TABLES_KIB(tables.files), tables.files_in, TABLES_KIB(tables.own), tables.own_in,
+		TABLES_KIB(tables.empty));
 	pr_info("resident: page tables of %lu processes: %lu KiB in all levels, %lu KiB of the lowest have more than one kind\n",
-		tables.spaces, tables.bytes >> 10, KIB(tables.mixed));
-	pr_info("resident: the parts of the lowest page tables that have an entry: %lu KiB in parts of 512 bytes, %lu KiB in parts of 1 KiB\n",
-		tables.eighths / 2, tables.quarters);
+		tables.spaces, tables.bytes >> 10, TABLES_KIB(tables.mixed));
+	pr_info("resident: the pages that all page tables lie in, the kernel's own too: %lu KiB\n",
+		KIB(global_node_page_state(NR_PAGETABLE)));
 	for (kind = 0; kind < KINDS; kind++)
 		pr_info("resident: lowest page tables for %-32s %8lu KiB alone, %8lu KiB among others; %8lu mappings\n",
-			kinds[kind], KIB(tables.alone[kind]), KIB(tables.among[kind]),
+			kinds[kind], TABLES_KIB(tables.alone[kind]), TABLES_KIB(tables.among[kind]),
 			tables.mappings[kind]);
 }
 

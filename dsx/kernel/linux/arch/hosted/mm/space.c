@@ -693,21 +693,15 @@ static void sync(struct mm_struct *mm, unsigned long start, unsigned long end,
 		return;
 	end = min(PAGE_ALIGN(end), TASK_SIZE);
 	while (address < end) {
-		p4d_t *p4d = p4d_offset(pgd_offset(mm, address), address);
+		pmd_t *pmd = hosted_pmd_of(mm, address, end, &next);
 
-		next = pgd_addr_end(address, end);
-		if (!p4d_none(*p4d)) {
-			pud_t *pud = pud_offset(p4d, address);
-
-			next = pud_addr_end(address, end);
-			if (!pud_none(*pud)) {
-				next = pmd_addr_end(address, end);
-				spin_lock(&mm->context.lock);
-				run_table(&run, pmd_offset(pud, address), address, next, all);
-				spin_unlock(&mm->context.lock);
-				address = next;
-				continue;
-			}
+		if (pmd) {
+			next = pmd_addr_end(address, end);
+			spin_lock(&mm->context.lock);
+			run_table(&run, pmd, address, next, all);
+			spin_unlock(&mm->context.lock);
+			address = next;
+			continue;
 		}
 		run_absent(&run, address, (next - address) >> PAGE_SHIFT);
 		address = next;
@@ -728,17 +722,9 @@ void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long 
  */
 static pmd_t *table_of(struct mm_struct *mm, unsigned long address)
 {
-	p4d_t *p4d = p4d_offset(pgd_offset(mm, address), address);
-	pud_t *pud;
-	pmd_t *pmd;
+	pmd_t *pmd = hosted_pmd_of(mm, address, 0, NULL);
 
-	if (p4d_none(*p4d))
-		return NULL;
-	pud = pud_offset(p4d, address);
-	if (pud_none(*pud))
-		return NULL;
-	pmd = pmd_offset(pud, address);
-	return pmd_none(pmdp_get_lockless(pmd)) ? NULL : pmd;
+	return !pmd || pmd_none(pmdp_get_lockless(pmd)) ? NULL : pmd;
 }
 
 /* The entry of the page at `address`, in its table or in the huge page it is part of. */
@@ -828,17 +814,13 @@ bool hosted_page_none(struct mm_struct *mm, unsigned long address)
 
 bool hosted_page_none_now(struct mm_struct *mm, unsigned long address)
 {
-	p4d_t *p4d = p4d_offset(pgd_offset(mm, address), address);
-	pud_t *pud;
+	pmd_t *pmd = hosted_pmd_of(mm, address, 0, NULL);
 	pmd_t table;
 
-	if (p4d_none(*p4d))
-		return true;
-	pud = pud_offset(p4d, address);
-	if (pud_none(*pud))
+	if (!pmd)
 		return true;
 	/* Read once: the entry may go while this looks, and the table stays for as long as this does. */
-	table = pmdp_get_lockless(pmd_offset(pud, address));
+	table = pmdp_get_lockless(pmd);
 	if (pmd_none(table))
 		return true;
 	return !pmd_leaf(table) && pte_none(ptep_get(pte_offset_kernel(&table, address)));
@@ -880,40 +862,32 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
  */
 #define FURTHEST	(8 * AROUND)
 
-/* Whether the table at `first`, whose first entry is for `low`, has a page at `address`. */
-static bool has_page(const pte_t *first, unsigned long low, unsigned long address)
-{
-	return !pte_none(ptep_get((pte_t *)first + ((address - low) >> PAGE_SHIFT)));
-}
+/* What a fault may map more than the pages around it in, and hear of a driver's pages in: many tables of pages. */
+#define TOGETHER	SZ_2M
 
 /*
  * From where to where the pages of a file are to be mapped with those around `address`, which are mapped
  * already. When the ones right before them are there, the program comes from there, and as much is mapped behind
  * as it has without a gap before; and the other way round. So what is mapped and not used is never more than what
  * was mapped as the program came to it, and a program that touches here and there gets the pages around alone. It
- * all is in the one table of `pmd`, and ends where the mapping has no more of the file.
+ * all is in the same 2 MiB, and ends where the mapping has no more of the file.
  */
-static void further(struct vm_area_struct *vma, pmd_t *pmd, unsigned long address, unsigned long *from,
-		    unsigned long *to)
+static void further(struct vm_area_struct *vma, unsigned long address, unsigned long *from, unsigned long *to)
 {
-	unsigned long table = ALIGN_DOWN(address, PMD_SIZE), low, high, at;
+	unsigned long whole = ALIGN_DOWN(address, TOGETHER), low, high, at;
 	unsigned long block = ALIGN_DOWN(address, AROUND);
 	unsigned long before = 0, after = 0;
-	pte_t *first;
+	struct mm_struct *mm = vma->vm_mm;
 
-	low = max(table, vma->vm_start);
-	high = min3(table + PMD_SIZE, vma->vm_end, vma->vm_start + (vma_data_pages(vma) << PAGE_SHIFT));
+	low = max(whole, vma->vm_start);
+	high = min3(whole + TOGETHER, vma->vm_end, vma->vm_start + (vma_data_pages(vma) << PAGE_SHIFT));
 	*from = max(block, low);
 	*to = min(block + AROUND, high);
-	first = pte_offset_map(pmd, table);
-	if (!first)
-		return;
-	for (at = *from; at > low && before < FURTHEST && has_page(first, table, at - PAGE_SIZE);
+	for (at = *from; at > low && before < FURTHEST && !hosted_page_none(mm, at - PAGE_SIZE);
 	     at -= min(at - low, AROUND))
 		before += AROUND;
-	for (at = *to; at < high && after < FURTHEST && has_page(first, table, at); at += AROUND)
+	for (at = *to; at < high && after < FURTHEST && !hosted_page_none(mm, at); at += AROUND)
 		after += AROUND;
-	pte_unmap(first);
 	/* With both there it only fills a gap. */
 	if (before && !after && *to < high)
 		*to = min(high, *to + before);
@@ -1036,10 +1010,27 @@ void hosted_space_alone(struct vm_area_struct *vma, unsigned long address)
 		tell(mm, from, to);
 }
 
-/* Maps the pages of a file system's own (DAX) from `at` to `end` that are not mapped yet, up to one it cannot give. */
-static void show(struct vm_area_struct *vma, pmd_t *pmd, unsigned long at, unsigned long end)
+/* The table in whose entries the table of pages of `address` is, which is made if it is not there. NULL without memory. */
+static pmd_t *table_made(struct mm_struct *mm, unsigned long address)
 {
+	p4d_t *p4d = p4d_alloc(mm, pgd_offset(mm, address), address);
+	pud_t *pud = p4d ? pud_alloc(mm, p4d, address) : NULL;
+	pmd_t *pmd = pud ? pmd_alloc(mm, pud, address) : NULL;
+
+	return pmd && !pte_alloc(mm, pmd) ? pmd : NULL;
+}
+
+/* Maps the pages of a file system's own (DAX) from `at` to `end` that are not mapped yet, up to one it cannot give. */
+static void show(struct vm_area_struct *vma, unsigned long at, unsigned long end)
+{
+	pmd_t *pmd = NULL;
+
 	for (; at < end; at += PAGE_SIZE) {
+		if (!pmd || IS_ALIGNED(at, PMD_SIZE))
+			pmd = table_made(vma->vm_mm, at);
+		if (!pmd)
+			break;
+
 		struct vm_fault fault = {
 			.vma		= vma,
 			.gfp_mask	= mapping_gfp_mask(vma->vm_file->f_mapping),
@@ -1079,41 +1070,45 @@ bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address)
 	unsigned long end = min(ALIGN_DOWN(address, AROUND) + AROUND, vma->vm_end);
 	struct mm_struct *mm = vma->vm_mm;
 	unsigned long from, to;
-	pmd_t *pmd;
 
 	if (!vma_is_dax(vma) || !sb_rdonly(file_inode(vma->vm_file)->i_sb))
 		return false;
-	/* The bytes are in one table: they are aligned, and a table holds a multiple of them. */
-	pmd = table_of(mm, address);
-	if (!pmd)
+	if (!table_of(mm, address))
 		return false;
-	further(vma, pmd, address, &from, &to);
+	further(vma, address, &from, &to);
 	/* Those around it first: a page that the file system cannot give ends either. */
-	show(vma, pmd, start, end);
+	show(vma, start, end);
 	if (to > end)
-		show(vma, pmd, end, to);
+		show(vma, end, to);
 	if (from < start)
-		show(vma, pmd, from, start);
+		show(vma, from, start);
 	hosted_spent_further(start - min(from, start) + max(to, end) - end);
 	sync(mm, min(from, start), max(to, end), HOSTED_SPENT_FAULT, false);
 	return true;
 }
 
 /* Has the pages of the file mapped from `start` to `end` that are in the kernel's cache. */
-static void map_cached(struct vm_area_struct *vma, pmd_t *pmd, unsigned long start, unsigned long end)
+static void map_cached(struct vm_area_struct *vma, unsigned long start, unsigned long end)
 {
-	struct vm_fault fault = {
-		.vma		= vma,
-		.gfp_mask	= mapping_gfp_mask(vma->vm_file->f_mapping),
-		.pgoff		= linear_page_index(vma, start),
-		.address	= start,
-		.real_address	= start,
-		.pmd		= pmd,
-	};
+	unsigned long next;
 
-	rcu_read_lock();
-	vma->vm_ops->map_pages(&fault, fault.pgoff, linear_page_index(vma, end - PAGE_SIZE));
-	rcu_read_unlock();
+	for (; start < end; start = next) {
+		struct vm_fault fault = {
+			.vma		= vma,
+			.gfp_mask	= mapping_gfp_mask(vma->vm_file->f_mapping),
+			.pgoff		= linear_page_index(vma, start),
+			.address	= start,
+			.real_address	= start,
+			.pmd		= table_made(vma->vm_mm, start),
+		};
+
+		next = pmd_addr_end(start, end);
+		if (!fault.pmd)
+			return;
+		rcu_read_lock();
+		vma->vm_ops->map_pages(&fault, fault.pgoff, linear_page_index(vma, next - PAGE_SIZE));
+		rcu_read_unlock();
+	}
 }
 
 /*
@@ -1126,19 +1121,18 @@ void hosted_space_further(struct vm_area_struct *vma, unsigned long address)
 	struct hosted_mapped *before = current->thread.mapped;
 	unsigned long start = ALIGN_DOWN(address, AROUND), from, to;
 	struct mm_struct *mm = vma->vm_mm;
-	pmd_t *pmd = table_of(mm, address);
 
-	if (!pmd || !vma->vm_file || !vma->vm_ops->map_pages || uffd_disable_fault_around(vma))
+	if (!table_of(mm, address) || !vma->vm_file || !vma->vm_ops->map_pages || uffd_disable_fault_around(vma))
 		return;
-	further(vma, pmd, address, &from, &to);
+	further(vma, address, &from, &to);
 	if (to <= start + AROUND && from >= max(start, vma->vm_start))
 		return;
 	/* The host is told of them all at once, with the lock of the table free. */
 	current->thread.mapped = &mapped;
 	if (to > start + AROUND)
-		map_cached(vma, pmd, start + AROUND, to);
+		map_cached(vma, start + AROUND, to);
 	else
-		map_cached(vma, pmd, from, start);
+		map_cached(vma, from, start);
 	current->thread.mapped = before;
 	hosted_spent_further(to > start + AROUND ? to - start - AROUND : start - from);
 	hosted_space_mapped(mm, &mapped);
@@ -1147,7 +1141,7 @@ void hosted_space_further(struct vm_area_struct *vma, unsigned long address)
 /*
  * A driver that gives a program memory (graphics memory, a buffer of the DMA heap, a ring) puts
  * all its pages in the tables as it is mapped, and tells nobody: a real processor would find them
- * there. The host learns of them at the first fault, all that one table holds, so a buffer costs
+ * there. The host learns of them at the first fault, all that are in the same 2 MiB, so a buffer costs
  * a fault for each 2 MiB and not one for each page. No page comes to be by it: they are all there
  * already. Whether the program wrote one is asked of nobody, as the driver's memory has no file it
  * would be written back to, so a page it may write is counted as written at once and does not
@@ -1160,22 +1154,25 @@ void hosted_space_further(struct vm_area_struct *vma, unsigned long address)
  */
 bool hosted_space_given(struct vm_area_struct *vma, unsigned long address, bool told)
 {
-	unsigned long start = max(ALIGN_DOWN(address, PMD_SIZE), vma->vm_start);
-	unsigned long end = min(ALIGN_DOWN(address, PMD_SIZE) + PMD_SIZE, vma->vm_end);
+	unsigned long start = max(ALIGN_DOWN(address, TOGETHER), vma->vm_start);
+	unsigned long end = min(ALIGN_DOWN(address, TOGETHER) + TOGETHER, vma->vm_end);
 	struct mm_struct *mm = vma->vm_mm;
+	unsigned long at, next;
 	pte_t *first, *pte;
 	spinlock_t *lock;
 	bool all = true;
-	unsigned long at;
 	pmd_t *pmd;
 
 	/* Code goes the way that has the processor see what was written to it. */
 	if (!(vma->vm_flags & (VM_PFNMAP | VM_MIXEDMAP)) || (vma->vm_flags & VM_EXEC))
 		return false;
-	pmd = table_of(mm, address);
-	first = pmd ? pte_offset_map_lock(mm, pmd, start, &lock) : NULL;
-	if (first) {
-		for (pte = first, at = start; at < end; at += PAGE_SIZE, pte++) {
+	for (at = start; at < end; at = next) {
+		next = pmd_addr_end(at, end);
+		pmd = table_of(mm, at);
+		first = pmd ? pte_offset_map_lock(mm, pmd, at, &lock) : NULL;
+		if (!first)
+			continue;
+		for (pte = first; at < next; at += PAGE_SIZE, pte++) {
 			pte_t before = ptep_get(pte), entry;
 
 			if (!(pte_val(before) & _PAGE_PRESENT))
@@ -1553,12 +1550,11 @@ static void tell_gathered(struct mm_struct *mm)
 		}
 		end = min(PAGE_ALIGN(READ_ONCE(gather->end)), TASK_SIZE);
 		if (address < end) {
-			p4d_t *p4d = p4d_offset(pgd_offset(mm, address), address);
-			pud_t *pud = p4d_none(*p4d) ? NULL : pud_offset(p4d, address);
+			pmd_t *pmd = hosted_pmd_of(mm, address, end, NULL);
 
 			next = pmd_addr_end(address, end);
-			if (pud && !pud_none(*pud))
-				run_table(&run, pmd_offset(pud, address), address, next, false);
+			if (pmd)
+				run_table(&run, pmd, address, next, false);
 			else
 				run_absent(&run, address, (next - address) >> PAGE_SHIFT);
 			address = next;
@@ -1714,21 +1710,13 @@ bool hosted_space_not_written(struct mm_struct *mm, unsigned long start, unsigne
 static bool empty(struct mm_struct *mm, unsigned long address, unsigned long end,
 		  unsigned long *next)
 {
-	p4d_t *p4d = p4d_offset(pgd_offset(mm, address), address);
+	pmd_t *pmd = hosted_pmd_of(mm, address, end, next);
 	pte_t *first, *pte;
 	bool none = true;
 	pmd_t table;
-	pud_t *pud;
-	pmd_t *pmd;
 
-	*next = pgd_addr_end(address, end);
-	if (p4d_none(READ_ONCE(*p4d)))
+	if (!pmd)
 		return true;
-	pud = pud_offset(p4d, address);
-	*next = pud_addr_end(address, end);
-	if (pud_none(READ_ONCE(*pud)))
-		return true;
-	pmd = pmd_offset(pud, address);
 	*next = pmd_addr_end(address, end);
 	table = pmdp_get_lockless(pmd);
 	if (pmd_none(table))
