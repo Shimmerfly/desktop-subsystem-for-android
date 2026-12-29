@@ -426,8 +426,13 @@ pub trait Process: Send + Sync + 'static {
     /// and where it runs from here on. `None` when none waits.
     fn waiting(&self) -> Option<(Arc<Channel>, u32)>;
 
-    /// No thread waits any more: the process is to run another program, which none of this one's threads
-    /// takes part in.
+    /// The process was just given a thread. Where that is likely to go on, one more is made that waits as those of
+    /// [`Process::waits_on`] do, beside whatever the kernel does: nobody waits for it but who needs it before it
+    /// is there. The next thread of a program starts as every other of it, so nothing of it has to be guessed.
+    fn makes_next(self: Arc<Self>);
+
+    /// No thread waits any more, and none is made: the process is to run another program, which none of this
+    /// one's threads takes part in.
     fn none_waits(&self);
 
     /// Has the process apply every change queued for it, also while its threads' code runs.
@@ -6259,13 +6264,15 @@ impl<H: Host> Spaces for Guests<H> {
             // it first runs it, and those before it may have ended by then.
             None => {
                 locked(&its_space).outlived = true;
-                match guest.waiting() {
+                let channel = match guest.waiting() {
                     Some((channel, at)) => {
                         waited_at = Some(at);
                         channel
                     }
                     None => guest.thread().ok()?,
-                }
+                };
+                guest.clone().makes_next();
+                channel
             }
         };
         // A thread whose code needs pages of the host's starts once it has them
@@ -7336,6 +7343,8 @@ mod tests {
             None
         }
 
+        fn makes_next(self: Arc<Self>) {}
+
         fn none_waits(&self) {}
 
         fn settle(&self) -> bool {
@@ -8053,6 +8062,8 @@ mod tests {
             None
         }
 
+        fn makes_next(self: Arc<Self>) {}
+
         fn none_waits(&self) {}
 
         fn settle(&self) -> bool {
@@ -8325,6 +8336,8 @@ mod tests {
         fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
             None
         }
+
+        fn makes_next(self: Arc<Self>) {}
 
         fn none_waits(&self) {}
 
@@ -10019,6 +10032,8 @@ mod tests {
         fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
             None
         }
+
+        fn makes_next(self: Arc<Self>) {}
 
         fn none_waits(&self) {}
 

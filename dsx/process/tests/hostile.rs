@@ -640,6 +640,8 @@ impl Process for FakeProcess {
         None
     }
 
+    fn makes_next(self: Arc<Self>) {}
+
     fn none_waits(&self) {}
 
     fn halt(&self) {

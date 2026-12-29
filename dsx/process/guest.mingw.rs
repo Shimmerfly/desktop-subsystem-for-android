@@ -1065,7 +1065,8 @@ fn thread(
     channel: Channel,
     mut steps: Option<Steps>,
 ) -> Result<Option<i32>, Failure> {
-    let mut waits = false;
+    // Any but the first may be made before the kernel has a use for it.
+    let mut waits = steps.is_none();
     loop {
         match one(process, &channel, steps.take(), waits)? {
             Over::Thread(status) => return Ok(status),
