@@ -2261,7 +2261,7 @@ on early-init
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertNotIn("tell dsa-hwcomposer the daemon is registered", proc.stdout)
-            for program in ["dsa-power", "dsa-health", "dsa-gnss", "dsa-radio", "dsa-bluetooth"]:
+            for program in ["dsa-power", "dsa-gnss", "dsa-radio", "dsa-bluetooth"]:
                 self.assertIn(f"does not let servicemanager tell {program} the daemon is registered", proc.stdout)
 
     def test_fr3_the_channel_service_is_labelled_without_vendor_service_contexts(self):
@@ -2843,15 +2843,14 @@ on early-init
                     )
 
     def test_pr4_dsa_power_and_health_hals_replace_cuttlefishs(self):
-        # The host serves the guest's power hints and its battery; Cuttlefish's example power
-        # HAL and its made-up battery go, so nothing else serves those HALs.
+        # The host serves the guest's power hints and its battery; Cuttlefish's example power and
+        # thermal HALs and its made-up battery go, so nothing else serves those HALs.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "target-files.zip"
             hal = root / "power"
             hal.mkdir()
             (hal / "dsa-power").write_bytes(b"\x7fELF power")
-            (hal / "dsa-health").write_bytes(b"\x7fELF health")
             (hal / "dsa-fingerprint").write_bytes(b"\x7fELF fingerprint")
             channeld = root / "dsa-channeld"
             channeld.write_bytes(b"\x7fELF channeld")
@@ -2859,11 +2858,13 @@ on early-init
                 archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
                 archive.writestr("VENDOR/apex/com.android.hardware.power.apex", b"apex")
                 archive.writestr("VENDOR/apex/com.google.cf.health.apex", b"apex")
+                archive.writestr("VENDOR/apex/com.android.hardware.thermal.apex", b"apex")
                 archive.writestr("VENDOR/apex/com.android.hardware.gatekeeper.nonsecure.apex", b"apex")
                 archive.writestr(
                     "META/apexkeys.txt",
                     'name="com.android.hardware.power.apex" public_key="a"\n'
                     'name="com.google.cf.health.apex" public_key="b"\n'
+                    'name="com.android.hardware.thermal.apex" public_key="d"\n'
                     'name="com.android.hardware.gatekeeper.nonsecure.apex" public_key="c"\n',
                 )
                 archive.writestr("META/vendor_filesystem_config.txt", "vendor/bin/sh 0 2000 755 capabilities=0x0\n")
@@ -2876,36 +2877,36 @@ on early-init
                 names = archive.namelist()
                 self.assertNotIn("VENDOR/apex/com.android.hardware.power.apex", names)
                 self.assertNotIn("VENDOR/apex/com.google.cf.health.apex", names)
+                self.assertNotIn("VENDOR/apex/com.android.hardware.thermal.apex", names)
                 self.assertIn("VENDOR/apex/com.android.hardware.gatekeeper.nonsecure.apex", names)
                 apexkeys = archive.read("META/apexkeys.txt").decode()
                 self.assertNotIn("hardware.power", apexkeys)
                 self.assertNotIn("cf.health", apexkeys)
+                self.assertNotIn("hardware.thermal", apexkeys)
                 self.assertIn("gatekeeper", apexkeys)
                 self.assertEqual(archive.read("VENDOR/bin/hw/dsa-power"), b"\x7fELF power")
-                self.assertEqual(archive.read("VENDOR/bin/hw/dsa-health"), b"\x7fELF health")
+                # One program serves all three (NFR-1).
+                self.assertFalse([name for name in names if "dsa-health" in name])
                 self.assertIn("service vendor.dsa-power /vendor/bin/hw/dsa-power",
                               archive.read("VENDOR/etc/init/dsa-power.rc").decode())
-                self.assertIn("service vendor.dsa-health /vendor/bin/hw/dsa-health",
-                              archive.read("VENDOR/etc/init/dsa-health.rc").decode())
-                power = archive.read("VENDOR/etc/vintf/manifest/dsa-power.xml").decode()
-                self.assertIn("<name>android.hardware.power</name>", power)
-                self.assertIn("<version>5</version>", power)
-                self.assertIn("<fqname>IPower/default</fqname>", power)
-                health = archive.read("VENDOR/etc/vintf/manifest/dsa-health.xml").decode()
-                self.assertIn("<name>android.hardware.health</name>", health)
-                self.assertIn("<version>3</version>", health)
-                self.assertIn("<fqname>IHealth/default</fqname>", health)
+                fragment = archive.read("VENDOR/etc/vintf/manifest/dsa-power.xml").decode()
+                hals = re.findall(r"<name>([^<]+)</name>\s*<version>([0-9]+)</version>\s*<fqname>([^<]+)</fqname>",
+                                  fragment)
+                self.assertEqual(hals, [("android.hardware.power", "5", "IPower/default"),
+                                        ("android.hardware.health", "3", "IHealth/default"),
+                                        ("android.hardware.thermal", "3", "IThermal/default")])
                 fs_config = archive.read("META/vendor_filesystem_config.txt").decode()
                 self.assertIn("vendor/bin/hw/dsa-power 0 2000 755 capabilities=0x0", fs_config)
-                self.assertIn("vendor/bin/hw/dsa-health 0 2000 755 capabilities=0x0", fs_config)
                 self.assertIn("vendor/etc/init/dsa-power.rc 0 0 644 capabilities=0x0", fs_config)
-                self.assertIn("vendor/etc/vintf/manifest/dsa-health.xml 0 0 644 capabilities=0x0", fs_config)
+                self.assertIn("vendor/etc/vintf/manifest/dsa-power.xml 0 0 644 capabilities=0x0", fs_config)
                 contexts = archive.read("VENDOR/etc/selinux/vendor_file_contexts").decode()
                 self.assertIn("/vendor/bin/hw/dsa-power u:object_r:hal_power_default_exec:s0", contexts)
-                self.assertIn("/vendor/bin/hw/dsa-health u:object_r:hal_health_default_exec:s0", contexts)
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn("(allow hal_power_server dsa_channel_service (service_manager (find)))", policy)
                 self.assertIn("(allow dsa_channeld hal_health_server (binder (call transfer)))", policy)
+                # The program's one domain serves the other two HALs.
+                for attribute in ("hal_health", "hal_health_server", "hal_thermal", "hal_thermal_server", "bpfdomain"):
+                    self.assertIn(f"(typeattributeset {attribute} (hal_power_default))", policy)
                 # Both subscribe when servicemanager calls them back with the daemon's registration.
                 self.assertIn("(allow servicemanager hal_power_server (binder (call transfer)))", policy)
                 self.assertIn("(allow servicemanager hal_health_server (binder (call transfer)))", policy)
@@ -3544,16 +3545,16 @@ on early-init
             "gnss/dsa-gnss.xml": "gnss",
             "hwcomposer/dsa-hwcomposer.xml": "hwcomposer",
             "power/dsa-power.xml": "power",
-            "power/dsa-health.xml": "power",
             "sensors/dsa-sensors.xml": "sensors",
         }
         for fragment, component in fragments.items():
             text = (guest / fragment).read_text()
-            package = re.search(r"<name>([^<]+)</name>", text).group(1)
-            version = re.search(r"<version>([0-9]+)</version>", text).group(1)
             build = (guest / component / "build.sh").read_text()
-            built = re.findall(r"aidl_api/" + re.escape(package) + r"/([0-9]+)", build)
-            self.assertEqual(built, [version], f"{fragment} declares {package} {version}, build.sh uses {built}")
+            declared = re.findall(r"<name>([^<]+)</name>\s*<version>([0-9]+)</version>", text)
+            self.assertTrue(declared, fragment)
+            for package, version in declared:
+                built = re.findall(r"aidl_api/" + re.escape(package) + r"/([0-9]+)", build)
+                self.assertEqual(built, [version], f"{fragment} declares {package} {version}, build.sh uses {built}")
             binary = "VENDOR/bin/hw/" + Path(fragment).stem
             served = make_image.DSA_SERVED_INSTANCES[binary]
             self.assertIn(served, make_image.vintf_instances(text.encode()), fragment)
@@ -3745,7 +3746,6 @@ on early-init
             self.assertIn("VENDOR/bin/hw/dsa-hwcomposer is missing", proc.stdout)
             # Without DSA's power and health HALs the host never hears the guest's power hints.
             self.assertIn("VENDOR/bin/hw/dsa-power is missing", proc.stdout)
-            self.assertIn("VENDOR/bin/hw/dsa-health is missing", proc.stdout)
             # Without the codec HAL every video decodes on the guest's processors.
             self.assertIn("VENDOR/bin/hw/dsa-codec2 is missing", proc.stdout)
             # Without the sensors HAL apps see none of the host's sensors.
@@ -4371,6 +4371,31 @@ class GuestMemoryTests(unittest.TestCase):
         least, most = (int(make_image.MEMORY_PROPS[f"dalvik.vm.heap{name}free"][:-1])
                        * size[make_image.MEMORY_PROPS[f"dalvik.vm.heap{name}free"][-1]] for name in ("min", "max"))
         self.assertLess(least, most)
+
+    # /system/etc/cgroups.json of Android 16 and 17 (system/core/libprocessgroup/profiles), without the
+    # controllers of cgroup v1.
+    CGROUPS = {"Cgroups": [{"Controller": "cpu", "Path": "/dev/cpuctl", "Mode": "0755"}],
+               "Cgroups2": {"Path": "/sys/fs/cgroup", "Mode": "0775", "UID": "system", "GID": "system",
+                            "Controllers": [{"Controller": "freezer", "Path": "."},
+                                            {"Controller": "memory", "Path": ".", "NeedsActivation": True,
+                                             "MaxActivationDepth": 3, "Optional": True}]}}
+
+    def test_nfr1_no_process_has_a_memory_group_of_its_own(self):
+        system, vendor = make_image.CGROUPS_FILES
+        with tempfile.TemporaryDirectory() as tmp, self._modify(
+                Path(tmp), extra={system: json.dumps(self.CGROUPS)}) as archive:
+            image = json.loads(archive.read(system).decode())
+            self.assertNotIn(vendor, archive.namelist())
+        expected = json.loads(json.dumps(self.CGROUPS))
+        expected["Cgroups2"]["Controllers"][1]["MaxActivationDepth"] = 1
+        # Everything else stays, the freezer and the groups themselves with it.
+        self.assertEqual(image, expected)
+
+    def test_nfr1_a_build_that_describes_the_memory_groups_elsewhere_is_refused(self):
+        moved = json.loads(json.dumps(self.CGROUPS))
+        del moved["Cgroups2"]["Controllers"][1]
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "memory controller"):
+            self._modify(Path(tmp), extra={make_image.CGROUPS_FILES[0]: json.dumps(moved)})
 
     def test_nfr1_zygote_does_not_preload_what_a_desktop_never_uses(self):
         listed = [
@@ -13690,6 +13715,15 @@ class SlimSystemServerTests(unittest.TestCase):
         # build.prop is read first, and a read-only property keeps its first value.
         vendor = make_image.edit_props("ro.config.isolated_compilation_enabled=true\n", vendor=True)
         self.assertNotIn("isolated_compilation_enabled", vendor)
+
+    def test_nfr1_storaged_wakes_once_an_hour(self):
+        name = "ro.storaged.event.interval"
+        seconds = int(make_image.SERVICE_PROPS[name])
+        # Its hourly work runs at the wakes that fall on a full hour.
+        self.assertEqual(3600 % seconds, 0)
+        self.assertIn(f"{name}=3600", make_image.edit_props(f"{name}=60\n").splitlines())
+        # Only the platform's own files may set it: the vendor's are read later.
+        self.assertNotIn(name, make_image.edit_props(f"{name}=60\n", vendor=True))
 
     def test_nfr1_the_webview_zygote_starts_with_the_first_renderer_not_at_boot(self):
         dex = webview_service_dex()

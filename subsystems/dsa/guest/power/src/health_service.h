@@ -1,7 +1,7 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// dsa-health's IHealth (android.hardware.health, version 3). Android's battery service reads
+// dsa-power's IHealth (android.hardware.health, version 3). Android's battery service reads
 // the battery here, and the battery is the host computer's: each PowerState the host sends
 // changes it, and the battery service hears of each change through its callback. There is no
 // charger, fuel gauge or storage to read, so what only those would know is not offered.

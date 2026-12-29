@@ -1,0 +1,211 @@
+Subject: NotificationManager: let go of the notification assistant when the device rests
+
+android.ext.services adjusts notifications (suggested actions and replies) and classifies text.
+The notification manager bound it as the system started and never let go, and so did the text
+classification service from the first request on, so its process ran for as long as Android did,
+with nothing to do while no notification comes.
+
+Both let go of it when the device rests (DsaOnCallServices):
+
+- The next notification binds the assistant again. The notification is posted without waiting, as
+  one is whose assistant takes longer than its 200 ms, and the assistant is told of it as soon as
+  it is there. What it adjusts then applies to the posted notification, as it always did for a
+  late one. An assistant that was told of a notification less than ten seconds ago is kept until
+  the device rests the next time, so that no adjustment is lost.
+- The next request for text binds the classifier again, as the first one does. A request that
+  waits keeps it bound. Android 17 fails a request whose classifier
+  has been gone for ten seconds; one that was let go of is not gone, so it is waited for.
+
+The assistant is let go of the way an assistant can ask for itself (requestUnbind), so nothing
+else binds it meanwhile, and what the user chose in the settings stays.
+
+Applies to frameworks/base of Android 17, after 0060.
+---
+--- a/services/core/java/com/android/server/notification/NotificationManagerService.java
++++ b/services/core/java/com/android/server/notification/NotificationManagerService.java
+@@ -412,6 +412,7 @@ import com.android.internal.widget.LockPatternUtils;
+ import com.android.modules.utils.TypedXmlPullParser;
+ import com.android.modules.utils.TypedXmlSerializer;
+ import com.android.server.DeviceIdleInternal;
++import com.android.server.DsaOnCallServices;
+ import com.android.server.EventLogTags;
+ import com.android.server.IoThread;
+ import com.android.server.LocalServices;
+@@ -3424,6 +3425,7 @@ public class NotificationManagerService extends SystemService {
+         publishBinderService(Context.NOTIFICATION_SERVICE, mService, /* allowIsolated= */ false,
+                 DUMP_FLAG_PRIORITY_CRITICAL | DUMP_FLAG_PRIORITY_NORMAL);
+         publishLocalService(NotificationManagerInternal.class, mInternalService);
++        DsaOnCallServices.addHolder(mAssistants::dsaLetGo);
+     }
+ 
+     private void registerNotificationPreferencesPullers() {
+@@ -10851,6 +10853,7 @@ public class NotificationManagerService extends SystemService {
+                 }
+ 
+                 // tell the assistant service about the notification
++                mAssistants.dsaTakeAgainLocked(r);
+                 if (mAssistants.isEnabled()) {
+                     mAssistants.onNotificationEnqueuedLocked(r);
+                     mHandler.postDelayed(
+@@ -13543,6 +13546,86 @@ public class NotificationManagerService extends SystemService {
+         @Override
+         protected void onServiceAdded(ManagedServiceInfo info) {
+             mListeners.registerGuestService(info);
++            dsaTellUnheard(info);
++        }
++
++        // DSA: how long an assistant may still be at work on a notification it was told of.
++        private static final long DSA_AT_WORK_MILLIS = 10_000;
++
++        // DSA: the assistants (and their users) that were let go of as the device rested.
++        @GuardedBy("mNotificationLock")
++        private final ArraySet<Pair<ComponentName, Integer>> mDsaLetGo = new ArraySet<>();
++        // Those being bound again, and the notifications that came before they were.
++        @GuardedBy("mNotificationLock")
++        private final ArraySet<Pair<ComponentName, Integer>> mDsaAwaited = new ArraySet<>();
++        @GuardedBy("mNotificationLock")
++        private final ArraySet<String> mDsaUnheard = new ArraySet<>();
++        @GuardedBy("mNotificationLock")
++        private long mDsaLastEnqueued = -DSA_AT_WORK_MILLIS;
++
++        /**
++         * DSA: lets go of the assistants when the device rests, so that their process can end
++         * while there is nothing to assist with. The next notification binds them again. One that
++         * may still be at work keeps them until the device rests the next time. Nothing that
++         * servicemanager counts is held here, so it returns false.
++         */
++        boolean dsaLetGo() {
++            synchronized (mNotificationLock) {
++                if (SystemClock.elapsedRealtime() - mDsaLastEnqueued < DSA_AT_WORK_MILLIS) {
++                    return false;
++                }
++                for (final ManagedServiceInfo info : getServices()) {
++                    if (info.isSystem || info.connection == null) continue;
++                    mDsaLetGo.add(Pair.create(info.component, info.userid));
++                    setComponentState(info.component, info.userid, false);
++                }
++            }
++            return false;
++        }
++
++        /**
++         * DSA: binds the assistants again that were let go of, for {@code r}. It is posted without
++         * them, as one is whose assistant takes too long, and they adjust it once they are there.
++         */
++        @GuardedBy("mNotificationLock")
++        void dsaTakeAgainLocked(final NotificationRecord r) {
++            mDsaLastEnqueued = SystemClock.elapsedRealtime();
++            if (!mDsaLetGo.isEmpty()) {
++                final ArraySet<Pair<ComponentName, Integer>> letGo = new ArraySet<>(mDsaLetGo);
++                mDsaLetGo.clear();
++                // What an assistant that never came was to hear is of no use any more.
++                mDsaAwaited.clear();
++                mDsaUnheard.clear();
++                for (int i = 0; i < letGo.size(); i++) {
++                    final Pair<ComponentName, Integer> one = letGo.valueAt(i);
++                    mDsaAwaited.add(one);
++                    setComponentState(one.first, one.second, true);
++                }
++            }
++            if (!mDsaAwaited.isEmpty()) {
++                mDsaUnheard.add(r.getKey());
++            }
++        }
++
++        /** DSA: tells an assistant that is bound again of the notifications it missed. */
++        private void dsaTellUnheard(final ManagedServiceInfo info) {
++            synchronized (mNotificationLock) {
++                if (!mDsaAwaited.remove(Pair.create(info.component, info.userid))) return;
++                for (int i = 0; i < mDsaUnheard.size(); i++) {
++                    final String key = mDsaUnheard.valueAt(i);
++                    NotificationRecord r = findNotificationByListLocked(mEnqueuedNotifications, key);
++                    if (r == null) {
++                        r = findNotificationByListLocked(mNotificationList, key);
++                    }
++                    if (r != null) {
++                        onNotificationEnqueuedLocked(r);
++                    }
++                }
++                if (mDsaAwaited.isEmpty()) {
++                    mDsaUnheard.clear();
++                }
++                mDsaLastEnqueued = SystemClock.elapsedRealtime();
++            }
+         }
+ 
+         @Override
+--- a/services/core/java/com/android/server/textclassifier/TextClassificationManagerService.java
++++ b/services/core/java/com/android/server/textclassifier/TextClassificationManagerService.java
+@@ -70,6 +70,7 @@ import com.android.internal.util.FunctionalUtils.ThrowingConsumer;
+ import com.android.internal.util.FunctionalUtils.ThrowingRunnable;
+ import com.android.internal.util.IndentingPrintWriter;
+ import com.android.internal.util.Preconditions;
++import com.android.server.DsaOnCallServices;
+ import com.android.server.LocalServices;
+ import com.android.server.SystemService;
+ import com.android.server.textclassifier.personalcontext.PersonalContextBridge;
+@@ -124,6 +125,7 @@ public final class TextClassificationManagerService extends ITextClassifierServi
+                         PersonalContextBridge.class, mManagerService.mPersonalContextBridge);
+                 mManagerService.startListenSettings();
+                 mManagerService.startTrackingPackageChanges();
++                DsaOnCallServices.addHolder(mManagerService::dsaLetGoOfServices);
+             } catch (Throwable t) {
+                 // Starting this service is not critical to the running of this device and should
+                 // therefore not crash the device. If it fails, log the error and continue.
+@@ -440,6 +442,27 @@ public final class TextClassificationManagerService extends ITextClassifierServi
+         }
+     }
+ 
++    /**
++     * DSA: lets go of the text classifiers when the device rests, so that their process can end.
++     * The next request binds again, as the first one did. Nothing that servicemanager counts is
++     * held here, so it returns false.
++     */
++    private boolean dsaLetGoOfServices() {
++        synchronized (mLock) {
++            for (int i = 0; i < mUserStates.size(); i++) {
++                for (ServiceState serviceState : mUserStates.valueAt(i).getAllServiceStatesLocked()) {
++                    if (!serviceState.isBoundLocked()
++                            || !serviceState.mPendingRequests.isEmpty()) {
++                        continue;
++                    }
++                    serviceState.unbindIfBoundLocked();
++                    serviceState.mDsaLetGo = true;
++                }
++            }
++        }
++        return false;
++    }
++
+     @GuardedBy("mLock")
+     private UserState getUserStateLocked(int userId) {
+         UserState result = mUserStates.get(userId);
+@@ -559,7 +582,8 @@ public final class TextClassificationManagerService extends ITextClassifierServi
+                 consumeServiceNoExceptLocked(textClassifierServiceConsumer, serviceState.mService);
+             } else {
+                 if (com.android.server.textclassifier.Flags
+-                        .textclassifierPendingRequestTimeoutEnabled()) {
++                        .textclassifierPendingRequestTimeoutEnabled()
++                        && !serviceState.mDsaLetGo) {
+                     if (!serviceState.mBinding && serviceState.mLastDisconnectTime == 0) {
+                         serviceState.mLastDisconnectTime = SystemClock.elapsedRealtime();
+                     }
+@@ -1001,6 +1025,10 @@ public final class TextClassificationManagerService extends ITextClassifierServi
+         boolean mEnabled;
+         @GuardedBy("mLock")
+         long mLastDisconnectTime = 0;
++        // DSA: let go of as the device rested and not bound since. It is not lost, so a request
++        // waits for it, however long ago that was.
++        @GuardedBy("mLock")
++        boolean mDsaLetGo = false;
+ 
+         private ServiceState(
+                 @UserIdInt int userId, @NonNull String packageName, boolean isTrusted) {
+@@ -1238,6 +1266,7 @@ public final class TextClassificationManagerService extends ITextClassifierServi
+                     @Nullable ComponentName name) {
+                 synchronized (mLock) {
+                     mLastDisconnectTime = (service != null) ? 0 : SystemClock.elapsedRealtime();
++                    if (service != null) mDsaLetGo = false;
+                     mService = service;
+                     mBinding = false;
+                     updateServiceInfoLocked(mUserId, name);

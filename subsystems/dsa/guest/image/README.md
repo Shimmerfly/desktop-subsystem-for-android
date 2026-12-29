@@ -347,9 +347,16 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   read how many clients each service has; this one does so only while a service that ends with its
   last client has one. It also has init end `credstore`, the identity HAL and the boot HAL when
   the device rests (the screen has gone off, or a wake in Doze has ended) and nobody holds them,
-  and start each again when somebody asks for it. `gatekeeperd`,
-  `cameraserver` and the camera HAL run with the screen in the same way: they start when the
-  screen goes on. The build's `libcamera2ndk` waits for `cameraserver` when it does not run. `sepolicy/on-call.cil` lets it.
+  and start each again when somebody asks for it; the ClearKey HAL is one more. `gatekeeperd`,
+  `cameraserver`, the camera HAL, `mediaserver`, `media.swcodec` and `dsa-codec2` run with the
+  screen in the same way: they start when the screen goes on. A service that somebody still holds
+  as the device rests ends when the holder's process does. The build's `libcamera2ndk` waits for
+  `cameraserver` when it does not run. `sepolicy/on-call.cil` lets it. `servicemanager` says in
+  the log which of them run on while the device rests, and how many hold each
+  (`logcat -d -s servicemanager`).
+- The framework's `services.jar` lets go of `android.ext.services` when the device rests: the
+  notification assistant is bound again by the next notification, which is posted without waiting
+  for it and adjusted once it is there, and the text classifier by the next request.
 - The same Framework build makes DSA's KeyMint, `dsa-keymint`. The KeyMint APEX the published
   build selects wraps every key under a fixed all-zero root key, so a copy of the guest's disk
   gives up every key on it. `dsa-keymint` is the same nonsecure KeyMint, patched to take its

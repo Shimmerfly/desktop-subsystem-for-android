@@ -973,14 +973,46 @@ def preload_count(text):
     """How many classes a preloaded-classes list names: its lines but comments and blank ones."""
     return sum(1 for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
 
+# The control groups Android makes. It has a memory group for each app user and one more for each
+# process, below the two for all apps and for the system. A phone's maker sets limits on them (Android
+# 17's MemoryLimiter, which does nothing without the maker's /vendor/etc/memory-limiter-config.xml);
+# here nothing limits an app's memory, and nothing reads theirs. Each costs the kernel a record and
+# counters for each processor, about 40 KiB with 22 of them, and each page is counted at each
+# level. MaxActivationDepth says how far down the kernel makes them: 1 keeps the groups right below the
+# root, and a process is counted in the one above it. The groups themselves stay, for the freezer and to end a
+# process with its children.
+CGROUPS_FILES = ["SYSTEM/etc/cgroups.json", "VENDOR/etc/cgroups.json"]
+MEMORY_CGROUP_DEPTH = 1
+
+
+def memory_cgroups(text):
+    """The entries a cgroups.json has for the memory controller of cgroup v2."""
+    return [entry for entry in json.loads(text).get("Cgroups2", {}).get("Controllers", [])
+            if entry.get("Controller") == "memory"]
+
+
+def edit_cgroups(text):
+    """A cgroups.json with no memory group for each user and process."""
+    description = json.loads(text)
+    for entry in description.get("Cgroups2", {}).get("Controllers", []):
+        if entry.get("Controller") == "memory":
+            entry["MaxActivationDepth"] = MEMORY_CGROUP_DEPTH
+    return json.dumps(description, indent=2) + "\n"
+
 # Isolated compilation recompiles the system server's and the boot image's code inside a
 # protected VM of Android's own virtualization framework, which needs KVM in the guest. The
 # guest has none, so the service system_server starts for it, and the daily job it
 # schedules to start composd and the VM manager, could never complete. Without the property,
 # system_server does not start the service; on-device compilation by odrefresh, which needs no
 # VM, is unchanged.
+#
+# storaged gathers statistics of the storage for the device's maker. It woke every minute for as long
+# as Android ran, and touched its memory each time, to look for stalls of a phone's flash. What it
+# keeps and writes (what each app read and wrote, the history dumpsys shows) it does once an hour,
+# so it now wakes that often. The number has to divide 3600, or that work comes late.
 SERVICE_PROPS = {
     "ro.config.isolated_compilation_enabled": "false",
+    "ro.storaged.event.interval": "3600",
 }
 
 # Tells the media libraries that no service takes their metrics (MEDIA_METRICS_SERVICE). Each reads
@@ -1489,8 +1521,8 @@ def vintf_instances(data):
 DSA_SERVED_INSTANCES = {
     "VENDOR/bin/dsa-channeld": ("aidl", "io.github.thisisthepy.dsa.channel", "IChannel", "default"),
     "VENDOR/bin/hw/dsa-hwcomposer": ("aidl", "android.hardware.graphics.composer3", "IComposer", "default"),
+    # It serves the health and thermal HALs too, which the same fragment declares.
     "VENDOR/bin/hw/dsa-power": ("aidl", "android.hardware.power", "IPower", "default"),
-    "VENDOR/bin/hw/dsa-health": ("aidl", "android.hardware.health", "IHealth", "default"),
     "VENDOR/bin/hw/dsa-gnss": ("aidl", "android.hardware.gnss", "IGnss", "default"),
     # It serves the radio's config, messaging, modem, network and SIM interfaces, which the same
     # fragment declares (RADIO_INSTANCES).
@@ -4238,11 +4270,12 @@ CUTTLEFISH_COMPOSER_APEXES = [
     "com.android.hardware.graphics.composer.ranchu",
     "com.android.hardware.graphics.composer.drm_hwcomposer",
 ]
-# DSA's power and health HALs (subsystems/dsa/guest/power), which take the guest's power hints to the host
-# and give the guest the host's battery, and the Cuttlefish APEXes whose HALs they replace.
-# Cuttlefish's power APEX also holds its power statistics HAL, a mock the framework does not
-# need. Each runs in the vendor policy's own domain for its HAL; power.cil lets both reach
-# dsa-channeld.
+# DSA's power, health and thermal HALs (subsystems/dsa/guest/power), which take the guest's power hints to
+# the host and give the guest the host's battery and the example's unchanging temperatures, and
+# the Cuttlefish APEXes whose HALs they replace. Cuttlefish's power APEX also holds its power
+# statistics HAL, a mock the framework does not need. They are one program, in the vendor
+# policy's domain for the power HAL; power.cil makes it a server of the other two and lets it
+# reach dsa-channeld.
 #
 # The fingerprint HAL is built with them (subsystems/dsa/guest/power). Its one finger is the host's owner
 # check: an app's biometric prompt succeeds when the host's FingerprintTouch says the owner
@@ -4253,11 +4286,8 @@ CUTTLEFISH_COMPOSER_APEXES = [
 POWER_DIR = REPO / "subsystems/dsa/guest/power"
 POWER_FILES = {
     "VENDOR/bin/hw/dsa-power": None,
-    "VENDOR/bin/hw/dsa-health": None,
     "VENDOR/etc/init/dsa-power.rc": POWER_DIR / "dsa-power.rc",
-    "VENDOR/etc/init/dsa-health.rc": POWER_DIR / "dsa-health.rc",
     "VENDOR/etc/vintf/manifest/dsa-power.xml": POWER_DIR / "dsa-power.xml",
-    "VENDOR/etc/vintf/manifest/dsa-health.xml": POWER_DIR / "dsa-health.xml",
     "VENDOR/bin/hw/dsa-fingerprint": None,
     "VENDOR/etc/init/dsa-fingerprint.rc": POWER_DIR / "dsa-fingerprint.rc",
     "VENDOR/etc/vintf/manifest/dsa-fingerprint.xml": POWER_DIR / "dsa-fingerprint.xml",
@@ -4269,7 +4299,6 @@ FINGERPRINT_SECRET_CONTEXT = f"{FINGERPRINT_SECRET_INSTANCE} u:object_r:hal_shar
 FINGERPRINT_FEATURE = "android.hardware.fingerprint"
 POWER_CONTEXTS = [
     (r"/vendor/bin/hw/dsa-power", "/vendor/bin/hw/dsa-power u:object_r:hal_power_default_exec:s0"),
-    (r"/vendor/bin/hw/dsa-health", "/vendor/bin/hw/dsa-health u:object_r:hal_health_default_exec:s0"),
     (r"/vendor/bin/hw/dsa-fingerprint",
      "/vendor/bin/hw/dsa-fingerprint u:object_r:dsa_fingerprint_exec:s0"),
     ("/data/vendor/dsa_fingerprint(",
@@ -4278,6 +4307,7 @@ POWER_CONTEXTS = [
 CUTTLEFISH_POWER_APEXES = [
     "com.android.hardware.power",
     "com.google.cf.health",
+    "com.android.hardware.thermal",
 ]
 # DSA's primary audio module (subsystems/dsa/guest/audio), which plays the guest's sound on the host's
 # default output device. It runs in the audio HAL's domain and serves IModule/default, which
@@ -8026,8 +8056,8 @@ RADIO_POLICY = HERE / "sepolicy/radio.cil"
 # rule, and what is lost without it.
 CHANNEL_CALLBACK_HALS = [
     ("dsa-hwcomposer", "hal_graphics_composer_server", "channeld.cil", "no task gets a window"),
-    ("dsa-power", "hal_power_server", "power.cil", "the host never hears the guest's power hints"),
-    ("dsa-health", "hal_health_server", "power.cil", "the guest's battery never follows the host's power"),
+    ("dsa-power", "hal_power_server", "power.cil",
+     "the host never hears the guest's power hints and the guest's battery never follows the host's power"),
     ("dsa-fingerprint", "hal_fingerprint_server", "power.cil",
      "an app's biometric prompt never hears the host's owner check"),
     ("dsa-gnss", "hal_gnss_server", "gnss.cil", "the guest's location never follows the host's"),
@@ -8781,7 +8811,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     when `framework_overlay` names its APK, framework-res with its static overlays in it, and
     without those, when `folded_framework` has both (fold_framework_overlays()), the Settings overlay when `settings_overlay`
     names its APK, and DSA's power and health HALs in place of
-    Cuttlefish's when `power_hal` names the folder that holds dsa-power and dsa-health, and
+    Cuttlefish's when `power_hal` names the folder that holds dsa-power, and
     DSA's codec HAL, whose video decoders decode on the host's GPU, when `codec2` names it,
     and DSA's GNSS HAL, which gives the guest the host's location, in place of Cuttlefish's
     when `gnss_hal` names it, and DSA's Bluetooth HAL, which lends the host's Bluetooth, with the
@@ -9224,6 +9254,11 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = edit_preloaded_classes(stock).encode()
                     print(f"{name}: the zygote preloads {preload_count(data.decode())} of the build's "
                           f"{preload_count(stock)} classes", flush=True)
+                elif name in CGROUPS_FILES:
+                    if name == CGROUPS_FILES[0] and not memory_cgroups(data.decode()):
+                        raise ValueError(f"{name} does not describe the memory controller; find where this build "
+                                         "says how deep its groups go, and keep them to the top there")
+                    data = edit_cgroups(data.decode()).encode()
                 elif name == VENDOR_UEVENTD:
                     data = add_host_program_ueventd_rules(data.decode()).encode()
                 elif name.endswith(SETTINGS_APK):
@@ -9657,7 +9692,6 @@ DSA_GUEST_BINARIES = [
     "VENDOR/bin/hw/dsa-hwcomposer",
     "VENDOR/bin/hw/dsa-codec2",
     "VENDOR/bin/hw/dsa-power",
-    "VENDOR/bin/hw/dsa-health",
     "VENDOR/lib64/hw/vulkan.ranchu.so",
     "VENDOR/lib64/libOpenglSystemCommon.so",
 ]
@@ -12202,7 +12236,7 @@ def main():
                         help="DSA's camera HAL (dsa-camera) built for the guest; it replaces "
                              "Cuttlefish's emulated cameras with the host computer's")
     parser.add_argument("--power-hal", type=Path,
-                        help="a folder holding DSA's power and health HALs (dsa-power, dsa-health) built "
+                        help="a folder holding DSA's power and health HALs (dsa-power) built "
                              "for the guest; they replace Cuttlefish's, take the guest's power hints to "
                              "the host and give the guest the host's battery")
     parser.add_argument("--gnss-hal", type=Path,

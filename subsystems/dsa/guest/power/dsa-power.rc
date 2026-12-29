@@ -1,5 +1,5 @@
-# The guest's power HAL. Its modes and boosts go to the host, which runs the guest's
-# processors to match.
+# The guest's power, health and thermal HALs, in one program. The modes and boosts go to the host,
+# which runs the guest's processors to match, and the guest's battery is the host computer's.
 service vendor.dsa-power /vendor/bin/hw/dsa-power
     class hal
     user system
