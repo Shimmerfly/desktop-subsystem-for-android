@@ -116,11 +116,16 @@ class FetchTests(unittest.TestCase):
 
 class CheckTests(unittest.TestCase):
     def check(self, ours, theirs, pinned=None):
-        version = {"published": {"arm64": {NAME: hashlib.sha256(pinned or theirs).hexdigest()}}}
+        # The others are as published.
+        same = library()
+        files = {name: (same, same, same) for name in framework_lock.PUBLISHED_OUTPUTS}
+        files[NAME] = (ours, theirs, pinned or theirs)
+        version = {"published": {"arm64": {name: hashlib.sha256(pin).hexdigest() for name, (_, _, pin) in files.items()}}}
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / NAME).parent.mkdir(parents=True)
-            (Path(tmp) / NAME).write_bytes(ours)
-            return published.check(version, "arm64", tmp, {NAME: theirs})
+            for name, (built, _, _) in files.items():
+                (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / name).write_bytes(built)
+            return published.check(version, "arm64", tmp, {name: of for name, (_, of, _) in files.items()})
 
     def test_fr5_the_collected_library_is_held_against_the_pinned_one(self):
         self.assertEqual(self.check(library(), library()), [])

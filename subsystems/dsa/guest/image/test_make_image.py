@@ -11233,6 +11233,7 @@ class FrameworkImageTests(unittest.TestCase):
                                                        "SYSTEM/lib64/libEGL.so", "SYSTEM/bin/servicemanager",
                                                        "SYSTEM/lib64/libcamera2ndk.so",
                                                        "SYSTEM/lib64/libandroid_runtime.so",
+                                                       "SYSTEM/lib64/libfs_mgr.so",
                                                        "SYSTEM/lib64/libinputflinger.so"]))
             modified = root / "modified.zip"
             make_image.modify(self._source(root), modified, framework=payloads)
@@ -11266,7 +11267,7 @@ class FrameworkImageTests(unittest.TestCase):
             source = self._source(root, names=["SYSTEM/bin/surfaceflinger"])
             with self.assertRaisesRegex(ValueError, "SYSTEM/bin/servicemanager, SYSTEM/lib64/"
                                                     "libEGL.so, SYSTEM/lib64/libandroid_runtime.so, "
-                                                    "SYSTEM/lib64/libcamera2ndk.so, "
+                                                    "SYSTEM/lib64/libcamera2ndk.so, SYSTEM/lib64/libfs_mgr.so, "
                                                     "SYSTEM/lib64/libhwui.so, SYSTEM/lib64/libinputflinger.so, "
                                                     "which the patched"):
                 make_image.modify(source, root / "modified.zip", framework=payloads)

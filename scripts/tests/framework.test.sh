@@ -46,6 +46,7 @@ uv run subsystems/dsa/guest/framework/test_host_language_patches.py
 uv run subsystems/dsa/guest/framework/test_mouse_wheel_patches.py
 uv run subsystems/dsa/guest/framework/test_mouse_place_patches.py
 uv run subsystems/dsa/guest/framework/test_published.py
+uv run subsystems/dsa/guest/framework/test_restore_program_patches.py
 uv run subsystems/dsa/guest/framework/test_scrollbar_thumb_patches.py
 uv run subsystems/dsa/guest/framework/test_keyboard_device_patches.py
 uv run subsystems/dsa/guest/framework/test_pointer_capture_patches.py
