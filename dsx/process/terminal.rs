@@ -3,7 +3,8 @@
 //!
 //! What every subsystem and every host shares lives here; a subsystem adds only what its guest
 //! is (who the shell runs as, how its messages cross to the guest), and a host only where its
-//! terminal program finds the profiles (`terminal.mingw.rs`, `terminal.macos.rs`).
+//! terminal program finds the profiles (`terminal.mingw.rs`, `terminal.macos.rs`,
+//! `terminal.linux.rs`).
 //!
 //! - What a shell is: [`ShellSpec`] says what it runs, with a terminal of its own or on pipes.
 //!   Each has a connection to its guest of its own, which the subsystem makes: a shell whose
@@ -26,6 +27,9 @@ use crate::session::SessionState;
 pub mod host;
 #[cfg(target_os = "macos")]
 #[path = "terminal.macos.rs"]
+pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "terminal.linux.rs"]
 pub mod host;
 
 /// The exit code of a shell that could not start or lost its guest, as a shell reports a
