@@ -11,7 +11,7 @@ use dsx_transport::stream::{
 };
 use dsx_transport::{socket_path, Closer, Connection, Listener, TransportError};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -226,6 +226,12 @@ impl LinkListener {
         self.stream(None).map(Passing::new)
     }
 
+    /// Waits for a program of the guest to connect that shares memory of its own
+    /// ([`take_memory`]).
+    pub fn accept_sharing(&mut self) -> Result<UnixStream, TransportError> {
+        self.stream(None)
+    }
+
     /// [`Self::accept_passing`], for a program that answers one process alone: a connection of any
     /// process that `is_it` does not know is closed unread.
     pub fn accept_passing_of(
@@ -256,6 +262,14 @@ impl Listener for LinkListener {
             let _ = (&*rings).write(&[1]);
         })
     }
+}
+
+/// The memory a program of the guest shares over `stream`, before anything else is read of it: a file
+/// that has it from its start on.
+pub fn take_memory(stream: &mut UnixStream) -> io::Result<OwnedFd> {
+    dsx_kernel::links::lent::receive_pieces(stream)?
+        .map(dsx_kernel::links::lent::Pieces::into_file)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no memory came with it"))
 }
 
 /// Connects a program of the user to the place, which must be one of the user's own.
