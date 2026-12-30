@@ -1200,6 +1200,8 @@ pub fn run(program: &Kernel<'_>, given: Vec<OsString>, test_words: &str) -> u32 
             }
         })
         .ok();
+    #[cfg(all(windows, feature = "settle-dump"))]
+    host::tell_tasks_when_asked(Box::new(dsx_kernel::start::ask_tasks));
     host::tell_memory_when_asked(Box::new(move || {
         #[cfg(feature = "settle-dump")]
         say_spent(true);

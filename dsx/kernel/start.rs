@@ -414,6 +414,20 @@ pub fn ask_end() {
 /// The interrupt that asks the kernel what the guest's memory is. Its first processor takes it.
 const IRQ_CENSUS: u64 = 16384;
 
+/// The interrupt that has a kernel made to be measured say what every task waits for.
+#[cfg(feature = "counts")]
+const IRQ_TASKS: u64 = 8388608;
+
+/// Has the kernel of this process say in its log what every task of the guest is at, for a guest that does
+/// not go on. A kernel that is not made to be measured says nothing. Any thread may call it.
+#[cfg(feature = "counts")]
+pub fn ask_tasks() {
+    let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
+    if let Some(time) = time.as_ref() {
+        time.raise(0, IRQ_TASKS);
+    }
+}
+
 /// What the kernel of this process says of the guest's memory.
 static CENSUS: Census = Census::new();
 

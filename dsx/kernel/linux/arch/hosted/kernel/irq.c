@@ -22,6 +22,7 @@
 #include <asm/refused.h>
 #include <asm/inside.h>
 #include <asm/shown.h>
+#include <asm/spent.h>
 #include <asm/stack.h>
 
 /*
@@ -130,6 +131,10 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 		hosted_pieces_interrupt();
 	if (waiting & HOSTED_IRQ_GOES)
 		hosted_goes_interrupt();
+#ifdef CONFIG_HOSTED_TEST_SPENT
+	if (waiting & HOSTED_IRQ_TASKS)
+		hosted_tasks_interrupt();
+#endif
 
 	set_irq_regs(before);
 	irq_exit();
