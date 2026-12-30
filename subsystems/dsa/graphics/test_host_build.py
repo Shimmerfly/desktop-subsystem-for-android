@@ -319,7 +319,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # The frame goes to the window as the guest named its display, which also says whether it
         # holds a secure layer.
         self.assertIn(
-            "presenter.frame_cb(presenter.context, frame.shown_as, content_width, content_height);",
+            "presenter.frame_cb(presenter.context, frame.shown_as, content_width, content_height + above);",
             source,
         )
 
