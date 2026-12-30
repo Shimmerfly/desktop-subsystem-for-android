@@ -1134,19 +1134,22 @@ fn fr28_the_agent_hears_of_the_hosts_certificates_only_when_they_changed() {
         router.from_guest(AGENT, agent_connected()).unwrap();
         (agent, id)
     };
+    // It hears of Bluetooth too, as it connects.
+    let heard = |agent: &Recorder| agent.frames().iter().filter(|f| **f == word).count();
 
     // The boot: the certificates come before any app runs, and once more for the agent.
     says(1, 0);
     let (agent, id) = connect();
     says(0, 0);
-    assert!(agent.frames().is_empty(), "nothing changed under anybody");
+    assert_eq!(heard(&agent), 0, "nothing changed under anybody");
 
     // While Android runs, a change either way is told, and once.
     says(1, 0);
     says(0, 0);
+    assert_eq!(heard(&agent), 1);
     says(0, 1);
     says(0, 0);
-    assert_eq!(agent.frames(), vec![word.clone(), word.clone()]);
+    assert_eq!(heard(&agent), 2);
 
     // One that comes while no agent is connected is told to the next one.
     assert!(router.remove(id));
@@ -1154,7 +1157,7 @@ fn fr28_the_agent_hears_of_the_hosts_certificates_only_when_they_changed() {
     let (agent, _) = connect();
     says(0, 0);
     says(0, 0);
-    assert_eq!(agent.frames(), vec![word.clone()]);
+    assert_eq!(heard(&agent), 1);
 }
 
 const GNSS_HAL: Peer = Peer(700);
