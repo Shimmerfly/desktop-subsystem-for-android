@@ -701,6 +701,22 @@ static bool has_rooms(const struct mm_struct *mm)
 	       READ_ONCE(queue->open) == 1;
 }
 
+/*
+ * A process that gave back every page of the piece it used last may have the same one again next. What it gave
+ * back goes with the next thing that it applies (hosted_queue_gone()), and the memory of a page that went into
+ * its tables before that would go as well, with what the program wrote there. So its first page goes by the queue,
+ * behind all of that.
+ */
+void hosted_room_anew(struct mm_struct *mm, unsigned long pfn)
+{
+	spin_lock(&mm->context.lock);
+	if (mm->context.room_at >> HOSTED_WHOLE_SHIFT == pfn >> ROOM_ORDER) {
+		WRITE_ONCE(mm->context.room_at, 0);
+		WRITE_ONCE(mm->context.room_entry, 0);
+	}
+	spin_unlock(&mm->context.lock);
+}
+
 /* The next new page of the piece of the running process, or NULL: then it comes from anywhere. */
 static struct page *room_page(void)
 {
@@ -716,6 +732,8 @@ static struct page *room_page(void)
 			return NULL;
 		split_page(made, ROOM_ORDER);
 		spare = page_to_pfn(made);
+		/* All of it is this task's yet, so nobody says anew that there is room. */
+		hosted_room_anew(mm, spare);
 	}
 	spin_lock(&mm->context.room_lock);
 	if (spare && !mm->context.room_left) {
@@ -782,6 +800,7 @@ static struct page *room_page(void)
 }
 static void room_given(const struct page *page) { }
 void hosted_room_ends(struct mm_struct *mm, bool ending) { }
+void hosted_room_anew(struct mm_struct *mm, unsigned long pfn) { }
 #endif
 
 /*

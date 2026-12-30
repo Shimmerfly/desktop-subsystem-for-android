@@ -152,6 +152,11 @@ void hosted_own_pieces_end(struct mm_struct *mm);
  * lock that is taken with interrupts off.
  */
 void hosted_room_ends(struct mm_struct *mm, bool ending);
+/*
+ * As the process of `mm` takes the piece from page `pfn` on, none of whose pages is given yet: what is known of its
+ * room there is of a time before, when it had the same piece.
+ */
+void hosted_room_anew(struct mm_struct *mm, unsigned long pfn);
 
 /* Lets go of the pages of `mm` that were lent and still held, as it ends: see mm/own.c. */
 void hosted_held_end(struct mm_struct *mm);
