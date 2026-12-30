@@ -52,6 +52,11 @@ struct task_struct *hosted_carrier(unsigned int cpu);
 /* In a compartment: whether `cpu`, for which an interrupt was just written, is woken by the thread that carries it. */
 bool hosted_wakes_carrier(unsigned int cpu);
 /*
+ * What hosted_ring() is given to wake the thread that carries `cpu`, 0 for none. Read behind
+ * hosted_wakes_carrier(): where the processor's own thread went on with it since, that has the interrupt.
+ */
+unsigned long hosted_near_of(unsigned int cpu);
+/*
  * The current task's thread left the kernel's code while it carried the processor, at `ip` with its stack at
  * `sp`. True when that was still or again the task's own work. Otherwise the processor goes on as its idle task,
  * and this returns false in the task once its call is over, on whichever processor that is.
@@ -75,6 +80,10 @@ static inline struct task_struct *hosted_carrier(unsigned int cpu)
 static inline bool hosted_wakes_carrier(unsigned int cpu)
 {
 	return false;
+}
+static inline unsigned long hosted_near_of(unsigned int cpu)
+{
+	return 0;
 }
 static inline bool hosted_carried_own(unsigned long ip, unsigned long sp)
 {

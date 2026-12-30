@@ -55,6 +55,11 @@ static unsigned long *sleeps_of(unsigned int cpu)
 	return &hosted_host->timer_asks[HOSTED_ASKS_SLEEPS(hosted_host->processors) + cpu];
 }
 
+unsigned long hosted_near_of(unsigned int cpu)
+{
+	return READ_ONCE(hosted_host->timer_asks[HOSTED_ASKS_NEARS(hosted_host->processors) + cpu]);
+}
+
 struct task_struct *hosted_carrier(unsigned int cpu)
 {
 	return READ_ONCE(per_cpu(carrier, cpu));
@@ -169,13 +174,15 @@ bool hosted_idles_inside(void)
 {
 	unsigned int cpu = hosted_this_cpu;
 	struct task_struct *task = this_cpu_read(carrier);
-	unsigned long *sleeps;
+	unsigned long *sleeps, near;
 	struct hosted_door *door;
 
 	if (!task || !hosted_is_inside())
 		return false;
 	door = &task->thread.door;
 	sleeps = sleeps_of(cpu);
+	/* The processor's own thread alone changes it, which waits for this one. */
+	near = hosted_near_of(cpu);
 	/*
 	 * Said before the interrupts are looked for a last time. Who sends one writes it first and then reads this:
 	 * one of the two sees the other. So with two that go to sleep at once, and look for the other's.
@@ -183,13 +190,13 @@ bool hosted_idles_inside(void)
 	xchg(sleeps, HOSTED_SLEEPS_CARRIED);
 	if (READ_ONCE(hosted_irq_pending[cpu]))
 		goto over;
-	if (READ_ONCE(task->thread.carried) != HOSTED_CARRIED || !others_work(cpu)) {
+	if (!near || READ_ONCE(task->thread.carried) != HOSTED_CARRIED || !others_work(cpu)) {
 		WRITE_ONCE(*sleeps, 0);
 		hosted_go_outside();
 		return false;
 	}
 	/* The host reads it as the thread leaves, and takes it away. */
-	WRITE_ONCE(door->clock, HOSTED_DOOR_WAITS + hosted_host->processors + cpu);
+	WRITE_ONCE(door->clock, HOSTED_DOOR_WAITS + near);
 	/* It returns here as the thread is woken, or in the kernel's process for anything else. */
 	hosted_direct_waits(door->words);
 	barrier();

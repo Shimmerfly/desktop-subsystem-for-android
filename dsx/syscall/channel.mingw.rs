@@ -263,12 +263,6 @@ impl Shared {
         }
     }
 
-    /// Rings the event `beside` of this process's.
-    pub(crate) fn ring_beside(&self, beside: usize) {
-        // SAFETY: a handle of an event, by the caller of [`super::Channel::request_near`].
-        unsafe { SetEvent(beside as HANDLE) };
-    }
-
     /// [`Shared::wake`] of the other side and [`Shared::sleep`] as `side`, in one call. A wake that comes
     /// before this side sleeps is kept in its event, as one that comes before [`Shared::sleep`].
     pub(crate) fn hand_over(&self, side: Side, most: Option<Duration>) -> bool {

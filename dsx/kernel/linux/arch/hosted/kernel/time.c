@@ -342,7 +342,7 @@ static bool rings_timer(u64 due)
 {
 #ifdef CONFIG_HOSTED_DOOR
 	return due && hosted_host->carries && hosted_is_inside() &&
-	       hosted_ring(2 * hosted_host->processors);
+	       hosted_ring(hosted_host->carries);
 #else
 	return false;
 #endif

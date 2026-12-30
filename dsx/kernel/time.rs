@@ -197,14 +197,46 @@ pub(crate) struct Shared {
     changed: host::Alarm,
     /// Rung when an interrupt waits for the processor of the same number, as that sleeps.
     rings: Box<[host::Ring]>,
-    /// What a program's thread sleeps on that carries the processor of the same number. None where no thread
-    /// does.
+    /// What programs' threads sleep on that carry processors: which one for which processor is in its word
+    /// ([`Asks::near_of`]). None where no thread does.
     nears: Box<[host::Ring]>,
+    /// Those that no processor has.
+    spare: Mutex<Spare>,
     /// The guest's processes ring them too ([`Shared::rung_inside`]).
     inside: AtomicBool,
     noted: Box<[Noted]>,
     /// Where processors sleep for each other's locks.
     locks: Seats,
+}
+
+/// How many of [`Shared::nears`] there are for each processor. A thread whose processor its own thread went on
+/// with stops to wait for its ring as soon as it runs. One whose process is held up may wait for it longer, and
+/// that ring is nobody's until then.
+const NEARS: usize = 2;
+
+/// Rings of [`Shared::nears`], by their number there.
+#[derive(Default)]
+struct Spare {
+    free: Vec<usize>,
+    /// Those that a thread may still wait for that carries no processor any more, and whether it does.
+    left: Vec<(usize, Waits)>,
+}
+
+/// Whether a thread waits for a ring still.
+pub type Waits = Box<dyn Fn() -> bool + Send>;
+
+impl Spare {
+    fn take(&mut self) -> Option<usize> {
+        let free = &mut self.free;
+        self.left.retain(|(near, waits)| {
+            let waits = waits();
+            if !waits {
+                free.push(*near);
+            }
+            waits
+        });
+        self.free.pop()
+    }
 }
 
 impl Shared {
@@ -217,6 +249,9 @@ impl Shared {
     fn carried(pending: Words, asks: Option<Asks>, carries: bool) -> io::Result<Shared> {
         let processors = pending.len();
         let carries = carries && asks.is_some();
+        for (processor, asks) in (0..processors).zip(asks.iter().cycle()).filter(|_| carries) {
+            asks.near_is(processor, (processors + processor) as u64);
+        }
         Ok(Shared {
             asks,
             asked: Mutex::new(Asked {
@@ -233,10 +268,14 @@ impl Shared {
             rings: (pending.iter())
                 .map(host::Ring::new)
                 .collect::<io::Result<_>>()?,
-            nears: (pending.iter())
-                .filter(|_| carries)
+            nears: (pending.iter().cycle())
+                .take(if carries { NEARS * processors } else { 0 })
                 .map(host::Ring::new)
                 .collect::<io::Result<_>>()?,
+            spare: Mutex::new(Spare {
+                free: (processors..NEARS * processors).collect(),
+                left: Vec::new(),
+            }),
             inside: AtomicBool::new(false),
             noted: (0..processors).map(|_| Noted(AtomicU64::new(0))).collect(),
             locks: Seats::new(processors, host::awake, crate::start::end_holder),
@@ -315,7 +354,7 @@ impl Shared {
     /// kernel's code in its compartment has an interrupt for one that sleeps. They are good for as long
     /// as this is. None where that code has no words of this ([`Asks`]), or the host has no such numbers.
     ///
-    /// Where programs' threads carry processors there are as many more, on which those sleep, and the last is
+    /// Where programs' threads carry processors there are those on which they sleep behind them, and the last is
     /// what the timer's thread sleeps on: that code asked for a time before the one it sleeps until.
     pub(crate) fn rings(&self) -> Option<Vec<usize>> {
         self.asks.as_ref()?;
@@ -332,11 +371,46 @@ impl Shared {
         !self.nears.is_empty() && self.inside.load(Ordering::Acquire)
     }
 
+    /// Where in [`Shared::rings`] what the timer's thread sleeps on is. 0 where no thread carries a processor.
+    pub(crate) fn ring_of_timer(&self) -> u64 {
+        match self.carries() {
+            true => (self.rings.len() + self.nears.len()) as u64,
+            false => 0,
+        }
+    }
+
     /// The host's number of what `processor` sleeps on, for its own thread while it waits for a program's, which
     /// may carry it. `None` where none does.
     pub(crate) fn ring_of(&self, processor: usize) -> Option<usize> {
         let ring = self.rings.get(processor).filter(|_| self.carries())?;
+        self.has_near(processor);
         ring.number()
+    }
+
+    /// `processor`'s own thread went on with what a program's thread had left in its place. That one may wait for
+    /// its ring until `waits` says no, and would take one that is for the next: that has another ring to wait for.
+    /// Where all are waited for, no thread sleeps in the place of `processor` for now.
+    ///
+    /// The processor's own thread calls it, before any code runs as `processor`.
+    pub(crate) fn leaves_near(&self, processor: usize, waits: Waits) {
+        let Some(asks) = &self.asks else { return };
+        let had = asks.near_of(processor) as usize;
+        let mut spare = self.spare.lock().unwrap_or_else(|held| held.into_inner());
+        if let Some(near) = had.checked_sub(self.processors()) {
+            spare.left.push((near, waits));
+        }
+        let next = spare.take().map_or(0, |near| self.processors() + near);
+        asks.near_is(processor, next as u64);
+    }
+
+    /// `processor` has a ring for whoever comes to sleep in its place, if there is one by now.
+    fn has_near(&self, processor: usize) {
+        if let Some(asks) = self.asks.as_ref().filter(|it| it.near_of(processor) == 0) {
+            let mut spare = self.spare.lock().unwrap_or_else(|held| held.into_inner());
+            if let Some(near) = spare.take() {
+                asks.near_is(processor, (self.processors() + near) as u64);
+            }
+        }
     }
 
     /// The guest's processes have [`Shared::rings`]: from here on each processor says in its word when it
@@ -1064,9 +1138,14 @@ mod tests {
         let time = Time::carried(words(processors), Some(asks), true).unwrap();
         assert!(!time.shared().carries(), "no process has the rings yet");
         // What each sleeps on, on what whoever carries it does, and the timer's thread.
-        assert_eq!(time.shared().rings().unwrap().len(), 2 * processors + 1);
+        assert_eq!(
+            time.shared().rings().unwrap().len(),
+            (1 + NEARS) * processors + 1
+        );
         time.shared().rung_inside();
         assert!(time.shared().carries());
+        let timer = time.shared().ring_of_timer() as usize;
+        assert_eq!(timer, time.shared().rings().unwrap().len() - 1);
         time
     }
 
@@ -1120,6 +1199,40 @@ mod tests {
         // As its own code runs again it does.
         sleeps_as(&it.shared, 1, 0);
         assert_eq!(it.looks(), Ok(Some(LONG)));
+    }
+
+    /// A thread that carries a processor no more, and has not stopped to wait for its ring, does not have the next
+    /// one's ring: no two wait for one. Where every ring is waited for, no thread carries the processor, and one
+    /// does again as soon as one of them has stopped.
+    #[cfg(windows)]
+    #[test]
+    fn nfr4_the_next_thread_that_carries_a_processor_has_a_ring_of_its_own() {
+        use std::sync::atomic::AtomicUsize;
+        let time = may_be_carried(2);
+        let shared = time.shared();
+        let near = |processor| shared.asks.as_ref().unwrap().near_of(processor);
+        assert_eq!([near(0), near(1)], [2, 3]);
+        let stopped = Arc::new(AtomicUsize::new(0));
+        let waits = |number: usize| -> Waits {
+            let stopped = stopped.clone();
+            Box::new(move || stopped.load(Ordering::SeqCst) & 1 << number == 0)
+        };
+        shared.leaves_near(0, waits(near(0) as usize));
+        let second = near(0);
+        assert!([4, 5].contains(&second));
+        shared.leaves_near(0, waits(second as usize));
+        let third = near(0);
+        assert_eq!(second + third, 4 + 5);
+        shared.leaves_near(0, waits(third as usize));
+        assert_eq!(near(0), 0, "each one is waited for, or another processor's");
+        assert!(shared.ring_of(0).is_some());
+        assert_eq!([near(0), near(1)], [0, 3]);
+        stopped.store(1 << second, Ordering::SeqCst);
+        assert!(shared.ring_of(0).is_some());
+        assert_eq!(near(0), second);
+        // One that stopped at once gives its own back.
+        shared.leaves_near(0, Box::new(|| false));
+        assert_eq!(near(0), second);
     }
 
     /// The last processor that has nothing to do says that the guest rests, also when threads of programs carry

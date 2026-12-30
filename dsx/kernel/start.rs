@@ -4331,6 +4331,14 @@ pub fn ring_of(processor: usize) -> Option<usize> {
     time().and_then(|time| time.ring_of(processor))
 }
 
+/// The thread of `processor` went on with what a program's thread had left in its place, and that one may wait for
+/// its ring for as long as `waits` says so (`dsx_syscall::Channel::leaves_beside`). The next has another ring.
+pub fn leaves_near(processor: usize, waits: crate::time::Waits) {
+    if let Some(time) = time() {
+        time.leaves_near(processor, waits);
+    }
+}
+
 /// Ends the host process `process`, whose thread holds a lock of the kernel's and does not come out of
 /// the kernel's code, though the host was asked to run it for twice [`crate::time::LONG`].
 pub(crate) fn end_holder(process: u32) {
@@ -5135,7 +5143,7 @@ fn run_from(
         empties_for_all: Pool::EMPTIES_FOR_ALL.into(),
         kernel_undefined: cfg!(windows).into(),
         memory_waits: cfg!(windows).into(),
-        carries: time.shared().carries().into(),
+        carries: time.shared().ring_of_timer(),
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(
