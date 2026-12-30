@@ -10353,6 +10353,48 @@ on early-init
                         self.assertIn("system/etc/init/dsa-data-disk.rc 0 0 644 capabilities=0x0",
                                       archive.read(make_image.SYSTEM_FS_CONFIG).decode().splitlines())
 
+    def test_nfr4_init_runs_no_program_that_only_turns_off_a_demonstration_apex(self):
+        # As the base device's is: libbase's words around the one property and its value.
+        demo = b"\x7fELF\0libbase.so\0ro.boot.vendor.apex.com.google.cf.disabled\0none\0"
+        own = demo + b"ro.boot.vendor.apex.com.android.hardware.gnss\0"
+        self.assertTrue(make_image.only_turns_off_the_demo_apex(demo))
+        self.assertFalse(make_image.only_turns_off_the_demo_apex(own))
+        self.assertFalse(make_image.only_turns_off_the_demo_apex(b"\x7fELF"))
+
+        def early_init(program):
+            with tempfile.TemporaryDirectory() as tmp:
+                source, modified = Path(tmp) / "target-files.zip", Path(tmp) / "modified.zip"
+                with zipfile.ZipFile(source, "w") as archive:
+                    archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
+                    archive.writestr(make_image.INIT_RC, self.WAITED_17 + self.ANDROID_17_INIT_RC)
+                    if program is not None:
+                        archive.writestr(make_image.DEVICE_CONFIG, program)
+                make_image.modify(source, modified)
+                with zipfile.ZipFile(modified) as archive:
+                    sections = make_image.rc_sections(archive.read(make_image.INIT_RC).decode())
+            return [line for trigger, lines in sections if trigger == "on early-init" for line in lines]
+
+        without, kept = early_init(demo), early_init(own)
+        self.assertNotIn(make_image.DEVICE_CONFIG_RUN, without)
+        # Nothing else goes with it, and a program that says more runs where it did.
+        self.assertEqual([line for line in kept if line != make_image.DEVICE_CONFIG_RUN], without)
+        self.assertLess(kept.index(make_image.DEVICE_CONFIG_RUN), kept.index("exec_start apexd-bootstrap"))
+        self.assertIn(make_image.DEVICE_CONFIG_RUN, early_init(None))
+
+        def problems(program, init_rc):
+            files = {make_image.INIT_RC: init_rc.encode(), make_image.DEVICE_CONFIG: program}
+            return [p for p in make_image.work_beside_problems(set(files), files.__getitem__)
+                    if make_image.DEVICE_CONFIG in p]
+
+        self.assertEqual(len(problems(demo, self.ANDROID_17_INIT_RC)), 1)
+        self.assertEqual(problems(own, self.ANDROID_17_INIT_RC), [])
+        self.assertEqual(problems(demo, make_image.without_demo_config(self.ANDROID_17_INIT_RC)), [])
+        # The kernel command line turns the APEX off in its place.
+        for with_ours in (False, True):
+            words = make_image.kernel_cmdline("blkdevparts=x:1@0(misc)", hwcomposer=with_ours, camera=with_ours,
+                                              keymint=with_ours).split()
+            self.assertEqual(words.count("androidboot.vendor.apex.com.google.cf.disabled=none"), 1)
+
     def test_nfr5_no_code_of_a_module_runs_before_keymint_has_the_modules_hashes(self):
         # Android says why in init.rc: a module's code could interfere in the measurement of the modules.
         self.assertIn("wait_for_prop keystore.module_hash.sent true", make_image.MODULE_HASH)

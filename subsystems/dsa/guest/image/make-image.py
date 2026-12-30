@@ -6042,6 +6042,27 @@ def flags_go_beside(flags_rc):
     return f"start {FLAGS_SERVICE}" in dict(rc_sections(with_flags_beside(flags_rc))).get("on post-fs", [])
 
 
+# Android 17 has a device's own program run before apexd's first start, to say which APEXes the device takes
+# (init_dev_config). The base device's does one thing, and to show how: it turns off an APEX that is there to be
+# turned off. init waited 65 ms for that. The kernel command line says the same, as it does of the other APEXes
+# (VENDOR_APEX_BOOTCONFIG), so init does not run a program that says nothing else.
+DEVICE_CONFIG = "VENDOR/bin/init_dev_config"
+DEVICE_CONFIG_RUN = "exec_start init_dev_config"
+DEMO_APEX_MODULE = "com.google.cf.disabled"
+DEMO_APEX_PROPERTY = f"ro.boot.vendor.apex.{DEMO_APEX_MODULE}"
+
+
+def only_turns_off_the_demo_apex(program):
+    """Whether the device's configuration program (its bytes) names the demonstration APEX's property and no
+    other. One that sets anything more has to run."""
+    return set(re.findall(rb"(?:ro|persist|sys|vendor|ctl|debug)\.[\w.]+", program)) == {DEMO_APEX_PROPERTY.encode()}
+
+
+def without_demo_config(init_rc):
+    """The system's init.rc with no wait for the device's configuration program."""
+    return "\n".join(line for line in init_rc.splitlines() if line.strip() != DEVICE_CONFIG_RUN) + "\n"
+
+
 def with_work_beside(init_rc, flags_beside=False):
     """The system's init.rc with the programs of WORK_BESIDE beside what does not need them. A
     program this Android does not run is left out; one that has no line left to wait before is
@@ -6219,6 +6240,10 @@ def work_beside_problems(names, read):
         for section, command, service, *_ in WORK_BESIDE:
             if command in commands.get(section, []):
                 problems.append(f"init.rc waits for {service} in place ({command})")
+        if DEVICE_CONFIG_RUN in commands.get("on early-init", []) and DEVICE_CONFIG in names and \
+                only_turns_off_the_demo_apex(read(DEVICE_CONFIG)):
+            problems.append(f"init.rc waits for {DEVICE_CONFIG}, which only turns off an APEX that the kernel "
+                            "command line turns off")
         problems += [p for service in {entry[2] for entry in WORK_BESIDE}
                      for p in endless_waits(INIT_RC, sections, service)]
         late, before = (commands.get(section, []) for section in ("on post-fs-data", f"on {BEFORE_ZYGOTE}"))
@@ -9238,6 +9263,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         # Read here for the same reason: init.rc is changed by it, and is copied after it.
         flags_rc = zin.read(FLAGS_RC).decode() if FLAGS_RC in names else ""
         early_flags = INIT_RC in names and early_flags_go_beside(flags_rc, zin.read(INIT_RC).decode())
+        demo_config = DEVICE_CONFIG in names and only_turns_off_the_demo_apex(zin.read(DEVICE_CONFIG))
+        if DEVICE_CONFIG in names and not demo_config:
+            print(f"{DEVICE_CONFIG} says more than the base device's did, so init runs it and waits for it")
         # The apps of a boot with the computer's SIM, from where the build has them to where only
         # such a boot finds them.
         cellular_members = {name: target for name in sorted(names) if (target := cellular_app_member(name))}
@@ -9483,6 +9511,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             if name.split("/", 1)[0] in PARTITION_DIRS and name.endswith((".apex", ".capex")):
                 data = with_host_paged_payload(data, name, names, otatools, Path(dest).parent, presigned)
             if name == INIT_RC:
+                if demo_config:
+                    data = without_demo_config(data.decode()).encode()
                 # The Widevine module's image, laid over /vendor/apex before apexd-bootstrap.
                 data = with_work_beside(with_self_tests_beside(with_widevine_early(data.decode())),
                                         flags_go_beside(flags_rc))
@@ -12459,6 +12489,8 @@ def kernel_cmdline(partition_cmdline, hwcomposer=False, camera=False, keymint=Fa
     if keymint:
         # apexd activates none of a module's APEXes whose selection is "none".
         apexes = {**apexes, KEYMINT_APEX_MODULE: "none"}
+    # What the base device's configuration program would say (DEVICE_CONFIG).
+    apexes = {**apexes, DEMO_APEX_MODULE: "none"}
     return " ".join([
         # No audit=1, as on Android devices: SELinux denials reach logd's auditd without it.
         # With it, the kernel also audited every iptables change and BPF program load with

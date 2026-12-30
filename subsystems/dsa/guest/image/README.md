@@ -82,6 +82,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The VNDK APEXes (`com.android.vndk.v31` to `v34`) are removed. They hold the libraries of older
   Androids for a `/vendor` made for one of them, and the image's own `/vendor` names none.
   `check-image.py` refuses an image with a partition that does.
+- init does not run Android 17's `init_dev_config`, a program with which a device says before apexd's first
+  start which APEXes it takes. The base device's only turns off an APEX made to show that, and init waited
+  65 ms for it. The kernel command line turns the APEX off instead. A program that sets anything else is run.
 - `unavailable-features.xml` withdraws the Bluetooth features, so system_server does not
   start a Bluetooth stack that has no controller to talk to, and the UWB feature, so nothing
   waits for its removed HAL. It withdraws AiSeal too (`android.software.aiseal`): AiSeal runs
