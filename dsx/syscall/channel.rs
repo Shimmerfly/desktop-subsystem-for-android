@@ -1583,7 +1583,7 @@ impl Channel {
     }
 
     /// The second half of [`Channel::reply_and_next_beside`].
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     fn take_beside(&self, beside: usize) -> Option<Request> {
         self.take_beside_as(beside, false)
     }
