@@ -7,6 +7,7 @@
 #include <linux/align.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
+#include <linux/mm.h>
 #include <linux/ptrace.h>
 #include <linux/sched.h>
 #include <linux/unaligned.h>
@@ -87,12 +88,31 @@ void hosted_door_rest(struct thread_struct *thread, const unsigned long *words)
 #define FLAGS_KEPT	0xcd5UL
 #define FLAGS_FIXED	0x202UL
 
+/* lretq, by its two bytes. */
+#define FAR_RETURN	0xcb48
+
+/*
+ * BPF's code may return by a far return, and writes the selector that it has for that just before
+ * (net/bpf_jit_x86_64.c). When it left in between, that is ring 0's, and this process goes on with its own. The
+ * kernel's own far returns are among hosted_direct_ways, or at the end of a call.
+ */
+static void selects_here(unsigned long ip, unsigned long sp)
+{
+	unsigned short here;
+
+	if (!is_vmalloc_addr((void *)ip) || get_unaligned((const u16 *)ip) != FAR_RETURN)
+		return;
+	asm("movw %%cs, %0" : "=r" (here));
+	put_unaligned((unsigned long)here, (unsigned long *)(sp + 8));
+}
+
 /* As the host leaves the registers of code that an interrupt broke off (interrupt_x86_64.S). */
 struct pt_regs *hosted_door_record(const unsigned long *words, unsigned long ip, unsigned long sp)
 {
 	unsigned long flags = words[HOSTED_DOOR_FLAGS];
 	struct pt_regs *record;
 
+	selects_here(ip, sp);
 	put_unaligned(ip, (unsigned long *)(sp - 8));
 	put_unaligned((flags & FLAGS_KEPT) | FLAGS_FIXED, (unsigned long *)(sp - 16));
 	record = (struct pt_regs *)ALIGN_DOWN(sp - 16 - sizeof(*record), 16);

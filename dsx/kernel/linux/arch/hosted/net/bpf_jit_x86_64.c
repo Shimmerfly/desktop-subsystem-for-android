@@ -218,6 +218,12 @@ static bool plain_branches(void)
 	return hosted_branches[0] == HOSTED_BRANCHES_PLAIN;
 }
 
+/* Whether a return is the processor's own, as it is in the kernel's functions for the same processor. */
+static bool plain_returns(void)
+{
+	return plain_branches() || hosted_branches[0] == HOSTED_BRANCHES_UNFORESEEN;
+}
+
 /* What follows is in the upper half of a cache line. The code begins where one does. */
 static void to_upper_half(struct jit *jit)
 {
@@ -231,7 +237,24 @@ static void go_far(struct jit *jit, u8 to)
 	push(jit, to);
 	push(jit, to);
 	put(jit, 0x08244c8c, 4);			/* mov %cs, 8(%rsp) */
-	put(jit, 0xcb48, 2);				/* lretq */
+	put(jit, 0xcb48, 2);				/* lretq: selects_here() in kernel/door_x86_64.c knows it */
+	put(jit, 0xcc, 1);				/* int3 */
+}
+
+/* To the address in a register, where that is not to be foreseen: as BRANCH in lib/branches_x86_64.S. */
+static void go_unforeseen(struct jit *jit, u8 to)
+{
+	if (!plain_returns()) {
+		go_far(jit, to);
+		return;
+	}
+	put(jit, 0xe8, 1);				/* call 1f */
+	put(jit, 7, 4);
+	put(jit, 0x90f3, 2);				/* 2: pause */
+	put(jit, 0xe8ae0f, 3);				/* lfence */
+	put(jit, 0xf9eb, 2);				/* jmp 2b */
+	op_mem(jit, 0, true, OP_STORE, to, N_SP, 0);	/* 1: mov to, (%rsp) */
+	put(jit, 0xc3, 1);				/* ret */
 	put(jit, 0xcc, 1);				/* int3 */
 }
 
@@ -271,7 +294,7 @@ static void call(struct jit *jit, u64 function)
 	}
 	over = jump_ahead(jit, -1);
 	far = jit->at;
-	go_far(jit, N_AX);
+	go_unforeseen(jit, N_AX);
 	land(jit, over);
 	put(jit, 0xe8, 1);				/* call */
 	put(jit, far - (jit->at + 4), 4);
@@ -314,7 +337,7 @@ static void put_back(struct jit *jit)
 static void leave(struct jit *jit)
 {
 	put_back(jit);
-	if (!plain_branches()) {
+	if (!plain_returns()) {
 		pop(jit, SPARE);
 		go_far(jit, SPARE);
 		return;
@@ -352,7 +375,7 @@ static void tail_call(struct jit *jit)
 		to_upper_half(jit);
 		put(jit, 0xe3ff41, 3);			/* jmp *%r11 */
 	} else {
-		go_far(jit, SPARE);
+		go_unforeseen(jit, SPARE);
 	}
 	land(jit, outside);
 	land(jit, many);
