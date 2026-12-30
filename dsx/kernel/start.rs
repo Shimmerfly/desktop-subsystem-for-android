@@ -3457,14 +3457,14 @@ fn processor_doing(processor: u64, text: *mut u8, capacity: u64) -> u64 {
     let waits = crate::waits::told(word).map_or_else(String::new, |(process, wait)| {
         format!("it waits for host process {process} to {}, ", wait.says())
     });
-    // The kernel has little room for it, and this is long.
-    #[cfg(windows)]
-    if let Some(stands) = crate::interrupt::stands(index) {
-        eprintln!("hosted: processor {index}'s thread: {stands}");
-    }
     let lock = (locks().and_then(|locks| locks.sleeps_for(index)))
         .map_or_else(String::new, |lock| lock + ", ");
     let mut says = format!("interrupts {waiting:#x} wait; {lock}{waits}{doing}");
+    // The kernel has little room, and its console may leave out what it says of this.
+    #[cfg(windows)]
+    if let Some(stands) = crate::interrupt::stands(index) {
+        eprintln!("hosted: processor {index}'s thread: {stands}; {says}");
+    }
     // The kernel shows letters, and as many as it has room for.
     says.retain(|letter| letter.is_ascii());
     says.truncate(capacity as usize);
