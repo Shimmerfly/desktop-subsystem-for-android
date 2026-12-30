@@ -1,7 +1,7 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// When a guest HAL (composer, Bluetooth, GNSS, power, health) subscribes to dsa-channeld,
+// When a guest HAL (composer, Bluetooth, power) subscribes to dsa-channeld,
 // without binder, so the build machine tests it. Two events move it and nothing else does: the service manager
 // saying the daemon's service is registered (at once if it already is, and again each time init
 // starts the daemon), and the daemon's death. It never wakes on a timer to look for the daemon,

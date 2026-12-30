@@ -1,5 +1,7 @@
-# The guest's power, health and thermal HALs, in one program. The modes and boosts go to the host,
-# which runs the guest's processors to match, and the guest's battery is the host computer's.
+# The guest's power, health, thermal and GNSS HALs, in one program. The modes and boosts go to the
+# host, which runs the guest's processors to match, and the guest's battery is the host computer's.
+# While the framework wants locations, the host's location service runs, and each position it finds
+# becomes the guest's GNSS location.
 service vendor.dsa-power /vendor/bin/hw/dsa-power
     class hal
     user system

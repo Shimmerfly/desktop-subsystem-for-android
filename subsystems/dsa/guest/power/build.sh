@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds dsa-power (the guest's power, health and thermal HALs) and dsa-fingerprint, for x86_64 or arm64 Android (DSA_GUEST_ARCH) with
+# Builds dsa-power (the guest's power, health, thermal and GNSS HALs) and dsa-fingerprint, for x86_64 or arm64 Android (DSA_GUEST_ARCH) with
 # the NDK.
 #
 #   subsystems/dsa/guest/power/build.sh [scratch dir] [output dir]
@@ -66,7 +66,7 @@ fi
 echo "aidl: $aidl"
 
 # The binder code for the power HAL (frozen version 5), the health and thermal HALs (frozen version 3), the
-# packages they import, and the control channel's service.
+# GNSS HAL (frozen version 4), the packages they import, and the control channel's service.
 gen="$out/aidl"
 rm -rf "$gen"
 mkdir -p "$gen/include" "$gen/src"
@@ -74,6 +74,7 @@ api="$scratch/power_interfaces"
 power="$api/power/aidl/aidl_api/android.hardware.power/5"
 health="$api/health/aidl/aidl_api/android.hardware.health/3"
 thermal="$api/thermal/aidl/aidl_api/android.hardware.thermal/3"
+gnss="$api/gnss/aidl/aidl_api/android.hardware.gnss/4"
 hardware_common="$api/common/aidl/aidl_api/android.hardware.common/2"
 fmq="$api/common/fmq/aidl/aidl_api/android.hardware.common.fmq/1"
 fingerprint="$api/biometrics/fingerprint/aidl/aidl_api/android.hardware.biometrics.fingerprint/4"
@@ -107,6 +108,7 @@ generate "$fmq" 1 "$hardware_common"
 generate "$power" 5 "$hardware_common" "$fmq"
 generate "$health" 3
 generate "$thermal" 3
+generate "$gnss" 4
 generate "$keymaster" 4
 generate "$biometrics_common" 4
 generate "$fingerprint" 4 "$biometrics_common" "$keymaster"

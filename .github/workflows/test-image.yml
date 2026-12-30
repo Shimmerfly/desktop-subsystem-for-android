@@ -354,7 +354,7 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
         run: bash subsystems/dsa/guest/power/build.sh .scratch .scratch/build-power
 
-      - name: Verify the power, health and fingerprint HALs link only the platform's C libraries
+      - name: Verify the power, location and fingerprint HALs link only the platform's C libraries
         id: power-verify
         if: ${{ !cancelled() && steps.power.outcome == 'success' }}
         run: |
@@ -362,7 +362,7 @@ jobs:
             readelf -h "$target" | grep -Fq "$GUEST_MACHINE"
             needed=$(readelf -d "$target" | sed -nE 's/.*NEEDED.*\[(.*)\]/\1/p' | sort | xargs)
             echo "$target needs: $needed"
-            test "$needed" = "libbinder_ndk.so libc.so libdl.so liblog.so"
+            test "$needed" = "libbinder_ndk.so libc.so libdl.so liblog.so libm.so"
           done
           # The fingerprint HAL also takes the platform's BoringSSL, which every supported
           # vendor partition carries.
@@ -425,32 +425,6 @@ jobs:
         with:
           name: guest-audio${{ matrix.arch == 'arm64' && '-arm64' || '' }}
           path: .scratch/build-audio/dsa-audio
-          if-no-files-found: error
-
-      # aidl comes from the runner's Android SDK build-tools.
-      - name: Build dsa-gnss for the guest
-        id: gnss
-        if: ${{ !cancelled() }}
-        env:
-          ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash subsystems/dsa/guest/gnss/build.sh .scratch .scratch/build-gnss
-
-      - name: Verify the GNSS HAL links only the platform's C libraries
-        id: gnss-verify
-        if: ${{ !cancelled() && steps.gnss.outcome == 'success' }}
-        run: |
-          target=.scratch/build-gnss/dsa-gnss
-          readelf -h "$target" | grep -Fq "$GUEST_MACHINE"
-          needed=$(readelf -d "$target" | sed -nE 's/.*NEEDED.*\[(.*)\]/\1/p' | sort | xargs)
-          echo "$target needs: $needed"
-          test "$needed" = "libbinder_ndk.so libc.so libdl.so liblog.so libm.so"
-
-      - name: Keep the GNSS HAL
-        if: ${{ !cancelled() && steps.gnss-verify.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: guest-gnss-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
-          path: .scratch/build-gnss/dsa-gnss
           if-no-files-found: error
 
       # aidl comes from the runner's Android SDK build-tools.
@@ -942,21 +916,11 @@ jobs:
         run: |
           uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/audio/dsa-audio .scratch/aosp-inputs/*/*target_files*.zip
 
-      - name: Download the guest GNSS HAL
-        uses: actions/download-artifact@v4
-        with:
-          name: guest-gnss-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
-          path: .scratch/gnss-hal
-
       - name: Download the guest radio HAL
         uses: actions/download-artifact@v4
         with:
           name: guest-radio-hal${{ matrix.arch == 'arm64' && '-arm64' || '' }}
           path: .scratch/radio-hal
-
-      - name: Check the GNSS HAL starts on the image
-        run: |
-          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/gnss-hal/dsa-gnss .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Check the radio HAL starts on the image
         run: |
@@ -1038,7 +1002,6 @@ jobs:
           args+=(--sensors .scratch/sensors/dsa-sensors)
           args+=(--camera .scratch/camera/dsa-camera)
           args+=(--power-hal .scratch/power-hal)
-          args+=(--gnss-hal .scratch/gnss-hal/dsa-gnss)
           args+=(--radio-hal .scratch/radio-hal/dsa-radio)
           args+=(--bluetooth-hal .scratch/bluetooth-hal/dsa-bluetooth)
           args+=(--agent .scratch/agent/DsaAgent.apk)
@@ -1048,7 +1011,7 @@ jobs:
           args+=(${{ steps.translator.outputs.args }})
           printf '%s\n' "${args[@]}" > .scratch/image-args
           programs=(.scratch/guest-graphics .scratch/channeld .scratch/hwcomposer .scratch/codec2 .scratch/audio
-                    .scratch/sensors .scratch/camera .scratch/power-hal .scratch/gnss-hal .scratch/radio-hal
+                    .scratch/sensors .scratch/camera .scratch/power-hal .scratch/radio-hal
                     .scratch/bluetooth-hal .scratch/agent .scratch/framework
                     .scratch/default-apps .scratch/build-tools/aapt2)
           [[ -d .scratch/arm-translation ]] && programs+=(.scratch/arm-translation)

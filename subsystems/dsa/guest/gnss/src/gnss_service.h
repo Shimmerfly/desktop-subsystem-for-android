@@ -1,7 +1,7 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// dsa-gnss's IGnss (android.hardware.gnss, version 4). The framework's GNSS location provider
+// The guest's IGnss (android.hardware.gnss, version 4), which dsa-power serves. The framework's GNSS location provider
 // starts and stops the engine here; between the two, the host's location service runs and
 // each position it finds reaches the framework through gnssLocationCb. The host's position
 // has no satellites, measurements or navigation messages, so those extensions are not

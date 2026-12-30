@@ -2276,7 +2276,7 @@ on early-init
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertNotIn("tell dsa-hwcomposer the daemon is registered", proc.stdout)
-            for program in ["dsa-power", "dsa-gnss", "dsa-radio", "dsa-bluetooth"]:
+            for program in ["dsa-power", "dsa-radio", "dsa-bluetooth"]:
                 self.assertIn(f"does not let servicemanager tell {program} the daemon is registered", proc.stdout)
 
     def test_fr3_the_channel_service_is_labelled_without_vendor_service_contexts(self):
@@ -2900,8 +2900,8 @@ on early-init
                 self.assertNotIn("hardware.thermal", apexkeys)
                 self.assertIn("gatekeeper", apexkeys)
                 self.assertEqual(archive.read("VENDOR/bin/hw/dsa-power"), b"\x7fELF power")
-                # One program serves all three (NFR-1).
-                self.assertFalse([name for name in names if "dsa-health" in name])
+                # One program serves all four (NFR-1).
+                self.assertFalse([name for name in names if "dsa-health" in name or "dsa-gnss" in name])
                 self.assertIn("service vendor.dsa-power /vendor/bin/hw/dsa-power",
                               archive.read("VENDOR/etc/init/dsa-power.rc").decode())
                 fragment = archive.read("VENDOR/etc/vintf/manifest/dsa-power.xml").decode()
@@ -2909,7 +2909,8 @@ on early-init
                                   fragment)
                 self.assertEqual(hals, [("android.hardware.power", "5", "IPower/default"),
                                         ("android.hardware.health", "3", "IHealth/default"),
-                                        ("android.hardware.thermal", "3", "IThermal/default")])
+                                        ("android.hardware.thermal", "3", "IThermal/default"),
+                                        ("android.hardware.gnss", "4", "IGnss/default")])
                 fs_config = archive.read("META/vendor_filesystem_config.txt").decode()
                 self.assertIn("vendor/bin/hw/dsa-power 0 2000 755 capabilities=0x0", fs_config)
                 self.assertIn("vendor/etc/init/dsa-power.rc 0 0 644 capabilities=0x0", fs_config)
@@ -2919,8 +2920,9 @@ on early-init
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn("(allow hal_power_server dsa_channel_service (service_manager (find)))", policy)
                 self.assertIn("(allow dsa_channeld hal_health_server (binder (call transfer)))", policy)
-                # The program's one domain serves the other two HALs.
-                for attribute in ("hal_health", "hal_health_server", "hal_thermal", "hal_thermal_server", "bpfdomain"):
+                # The program's one domain serves the other three HALs, and is not the one a GNSS chip is for.
+                for attribute in ("hal_health", "hal_health_server", "hal_thermal", "hal_thermal_server",
+                                  "hal_gnss", "hal_gnss_server", "bpfdomain"):
                     self.assertIn(f"(typeattributeset {attribute} (hal_power_default))", policy)
                 # Both subscribe when servicemanager calls them back with the daemon's registration.
                 self.assertIn("(allow servicemanager hal_power_server (binder (call transfer)))", policy)
@@ -2970,8 +2972,10 @@ on early-init
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "target-files.zip"
-            gnss = root / "dsa-gnss"
-            gnss.write_bytes(b"\x7fELF gnss")
+            hal = root / "power"
+            hal.mkdir()
+            (hal / "dsa-power").write_bytes(b"\x7fELF power")
+            (hal / "dsa-fingerprint").write_bytes(b"\x7fELF fingerprint")
             channeld = root / "dsa-channeld"
             channeld.write_bytes(b"\x7fELF channeld")
             with zipfile.ZipFile(source, "w") as archive:
@@ -2990,7 +2994,7 @@ on early-init
                 archive.writestr("VENDOR/etc/selinux/vendor_file_contexts", "/vendor/bin/sh u:object_r:vendor_shell_exec:s0\n")
 
             modified = root / "modified.zip"
-            make_image.modify(source, modified, channeld=channeld, gnss_hal=gnss)
+            make_image.modify(source, modified, channeld=channeld, power_hal=hal)
 
             with zipfile.ZipFile(modified) as archive:
                 names = archive.namelist()
@@ -3002,33 +3006,13 @@ on early-init
                 apexkeys = archive.read("META/apexkeys.txt").decode()
                 self.assertNotIn("cf.gnss", apexkeys)
                 self.assertIn("gatekeeper", apexkeys)
-                self.assertEqual(archive.read("VENDOR/bin/hw/dsa-gnss"), b"\x7fELF gnss")
-                self.assertIn("service vendor.dsa-gnss /vendor/bin/hw/dsa-gnss",
-                              archive.read("VENDOR/etc/init/dsa-gnss.rc").decode())
-                manifest = archive.read("VENDOR/etc/vintf/manifest/dsa-gnss.xml").decode()
-                self.assertIn("<name>android.hardware.gnss</name>", manifest)
-                self.assertIn("<version>4</version>", manifest)
-                self.assertIn("<fqname>IGnss/default</fqname>", manifest)
-                fs_config = archive.read("META/vendor_filesystem_config.txt").decode()
-                self.assertIn("vendor/bin/hw/dsa-gnss 0 2000 755 capabilities=0x0", fs_config)
-                self.assertIn("vendor/etc/init/dsa-gnss.rc 0 0 644 capabilities=0x0", fs_config)
-                self.assertIn("vendor/etc/vintf/manifest/dsa-gnss.xml 0 0 644 capabilities=0x0", fs_config)
-                contexts = archive.read("VENDOR/etc/selinux/vendor_file_contexts").decode()
-                self.assertIn("/vendor/bin/hw/dsa-gnss u:object_r:hal_gnss_default_exec:s0", contexts)
+                manifest = archive.read("VENDOR/etc/vintf/manifest/dsa-power.xml").decode()
+                self.assertRegex(manifest, r"<name>android.hardware.gnss</name>\s*<version>4</version>\s*"
+                                           r"<fqname>IGnss/default</fqname>")
+                # It serves the framework, reaches dsa-channeld and hears of its registration in the
+                # one domain of dsa-power. (test_pr4_dsa_power_and_health_hals_replace_cuttlefishs)
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
-                self.assertIn("(allow hal_gnss_server dsa_channel_service (service_manager (find)))", policy)
-                self.assertIn("(allow dsa_channeld hal_gnss_server (binder (call transfer)))", policy)
-                # It subscribes when servicemanager calls it back with the daemon's registration.
-                self.assertIn("(allow servicemanager hal_gnss_server (binder (call transfer)))", policy)
-
-    def test_fr26_the_gnss_hal_needs_the_channel_daemon(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source = root / "target-files.zip"
-            with zipfile.ZipFile(source, "w") as archive:
-                archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
-            with self.assertRaises(ValueError):
-                make_image.modify(source, root / "modified.zip", gnss_hal=root / "dsa-gnss")
+                self.assertIn("(typeattributeset hal_gnss_server (hal_power_default))", policy)
 
     def test_fr26_dsa_bluetooth_hal_is_installed_lazily_with_the_bluetooth_features(self):
         # Apps see the host's Bluetooth through DSA's HAL: it is installed in the place of
@@ -3557,7 +3541,6 @@ on early-init
         fragments = {
             "camera/dsa-camera.xml": "camera",
             "codec2/dsa-codec2.xml": "codec2",
-            "gnss/dsa-gnss.xml": "gnss",
             "hwcomposer/dsa-hwcomposer.xml": "hwcomposer",
             "power/dsa-power.xml": "power",
             "sensors/dsa-sensors.xml": "sensors",
@@ -3725,8 +3708,8 @@ on early-init
             self.assertIn("vendor_service_contexts does not label", proc.stdout)
             # Without the agent the host never learns of a task, so no window opens.
             self.assertIn("SYSTEM_EXT/priv-app/DsaAgent/DsaAgent.apk is missing", proc.stdout)
-            # Without the GNSS HAL the guest never gets the host's location.
-            self.assertIn("VENDOR/bin/hw/dsa-gnss is missing", proc.stdout)
+            # Without it the guest never gets the host's battery and location.
+            self.assertIn("VENDOR/bin/hw/dsa-power is missing", proc.stdout)
 
     def test_fr3_check_image_rejects_an_agent_not_signed_with_the_platform_key(self):
         check_script = Path(__file__).with_name("check-image.py")

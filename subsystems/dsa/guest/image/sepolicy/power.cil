@@ -1,19 +1,23 @@
 ; Desktop Subsystem for Android (DSA)
-; The guest's power, health and thermal HALs are one program (/vendor/bin/hw/dsa-power), which runs
+; The guest's power, health, thermal and GNSS HALs are one program (/vendor/bin/hw/dsa-power), which runs
 ; in the platform's power HAL domain (hal_power_default, which vendor/hal_power_default.te declares
 ; on Android 16 and 17), labelled by vendor_file_contexts. That domain becomes a server of the
-; other two HALs, which gives it what the platform policy grants those: serving
-; IHealth/default and IThermal/default, and being called by their users and calling them back. A
+; other three HALs, which gives it what the platform policy grants those: serving
+; IHealth/default, IThermal/default and IGnss/default, and being called by their users and calling
+; them back. Only the framework's own processes may call any of the four. A phone's GNSS chip
+; (gnss_device) is hal_gnss_default's alone, so this domain does not get it. A
 ; health HAL server may run BPF programs, which the policy allows no domain that is not a bpfdomain.
 (typeattributeset hal_health (hal_power_default))
 (typeattributeset hal_health_server (hal_power_default))
 (typeattributeset hal_thermal (hal_power_default))
 (typeattributeset hal_thermal_server (hal_power_default))
+(typeattributeset hal_gnss (hal_power_default))
+(typeattributeset hal_gnss_server (hal_power_default))
 (typeattributeset bpfdomain (hal_power_default))
 
 ; It reaches the host through dsa-channeld's binder service: the health HAL hears the host's
-; power from it, and the power HAL sends it the framework's power hints. These rules let
-; it find the service and call it, and let the daemon call back its listener.
+; power from it, the power HAL sends it the framework's power hints, and the GNSS HAL sends it the
+; framework's location requests and hears the host's positions. These rules let it find the service and call it, and let the daemon call back its listener.
 
 (allow hal_power_server dsa_channel_service (service_manager (find)))
 (allow hal_power_server dsa_channeld (binder (call transfer)))

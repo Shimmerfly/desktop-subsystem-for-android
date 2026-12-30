@@ -27,7 +27,7 @@ set(PROTOCOL_CPP "${REPO_DIR}/dsx/protocol/cpp/generated")
 # The platform calls a HAL service makes, which the NDK's libbinder_ndk.so leaves out; the
 # hwcomposer's stand-in lists them.
 set(PLATFORM_STUB "${REPO_DIR}/subsystems/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")
-# How the guest HALs reach dsa-channeld, shared with the Bluetooth and GNSS HALs.
+# How the guest HALs reach dsa-channeld, shared with the Bluetooth HAL.
 set(CHANNEL_LINK_DIR "${REPO_DIR}/subsystems/dsa/guest/channel_link")
 set(CHANNEL_LINK "${REPO_DIR}/subsystems/dsa/guest/channel_link/channel_link.cpp")
 set(CHANNEL_CLIENT "${REPO_DIR}/subsystems/dsa/guest/channel_link/channel_client.cpp")
@@ -83,6 +83,7 @@ set_target_properties(crypto_stub PROPERTIES
 file(GLOB_RECURSE POWER_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/android/hardware/power/*.cpp")
 file(GLOB_RECURSE HEALTH_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/android/hardware/health/*.cpp")
 file(GLOB_RECURSE THERMAL_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/android/hardware/thermal/*.cpp")
+file(GLOB_RECURSE GNSS_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/android/hardware/gnss/*.cpp")
 file(GLOB_RECURSE COMMON_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/android/hardware/common/*.cpp")
 file(GLOB_RECURSE CHANNEL_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/io/*.cpp")
 file(GLOB_RECURSE FINGERPRINT_AIDL_SOURCES CONFIGURE_DEPENDS
@@ -100,17 +101,21 @@ add_library(dsa_power_common STATIC
 )
 
 # The channel client logs, so each program builds it with its own log tag.
+set(GNSS_SOURCES ../gnss/src/gnss_service.cpp ../gnss/src/location_messages.cpp ../gnss/src/location_session.cpp)
 add_executable(dsa-power src/power_main.cpp src/power_service.cpp src/health_service.cpp src/thermal_service.cpp
+    ${GNSS_SOURCES} ${GNSS_AIDL_SOURCES}
     ${CHANNEL_CLIENT} ${POWER_AIDL_SOURCES} ${COMMON_AIDL_SOURCES} ${HEALTH_AIDL_SOURCES} ${THERMAL_AIDL_SOURCES})
 add_executable(dsa-fingerprint src/fingerprint_main.cpp src/fingerprint_service.cpp src/fingerprint_core.cpp
     ${CHANNEL_CLIENT} ${FINGERPRINT_AIDL_SOURCES})
 target_compile_definitions(dsa-power PRIVATE LOG_TAG="dsa-power")
+# After its own src, so that a header both folders have is the one beside the file that asks.
+target_include_directories(dsa-power BEFORE PRIVATE src ../gnss/src)
 target_compile_definitions(dsa-fingerprint PRIVATE LOG_TAG="dsa-fingerprint")
 target_include_directories(dsa-fingerprint SYSTEM PRIVATE ${SCRATCH_DIR}/boringssl/src/include)
 
 # DSA's own sources build without warnings; the fetched and generated ones are not ours to fix.
 file(GLOB DSA_POWER_SOURCES CONFIGURE_DEPENDS src/*.cpp)
-list(APPEND DSA_POWER_SOURCES ${CHANNEL_LINK} ${CHANNEL_CLIENT})
+list(APPEND DSA_POWER_SOURCES ${CHANNEL_LINK} ${CHANNEL_CLIENT} ${GNSS_SOURCES})
 set_source_files_properties(${DSA_POWER_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
 foreach(target dsa_power_common dsa-power dsa-fingerprint)

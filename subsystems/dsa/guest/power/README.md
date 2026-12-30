@@ -1,12 +1,13 @@
 # guest/power
 
 `dsa-power` serves the guest's power HAL (`android.hardware.power`, version 5), its health HAL
-(`android.hardware.health`, version 3) and its thermal HAL (`android.hardware.thermal`,
-version 3). They are one program because each process costs the host memory for as long as
+(`android.hardware.health`, version 3), its thermal HAL (`android.hardware.thermal`,
+version 3) and its GNSS HAL (`android.hardware.gnss`, version 4, whose sources and README are in
+`subsystems/dsa/guest/gnss`). They are one program because each process costs the host memory for as long as
 Android runs. `dsa-fingerprint`, built beside it, is the fingerprint HAL
 (`android.hardware.biometrics.fingerprint`, version 4). They replace Cuttlefish's example power
 and thermal HALs and its made-up battery. Both programs reach the host through `dsa-channeld`'s binder service, with
-the client the GNSS and Bluetooth HALs share (`subsystems/dsa/guest/channel_link/`): each subscribes each
+the client the Bluetooth HAL shares (`subsystems/dsa/guest/channel_link/`): each subscribes each
 time the service manager reports the daemon registered, and never looks for it on a timer.
 
 ## Power
@@ -79,15 +80,16 @@ answers with an error until the next boot.
 `make-image.py --power-hal <out>` installs them, with their init scripts, VINTF fragments and
 labels (`hal_power_default`, `dsa_fingerprint`), declares the
 fingerprint feature the image otherwise withdraws, labels `ISharedSecret/fingerprint` a shared
-secret service, and removes Cuttlefish's power, health and thermal APEXes. `sepolicy/power.cil` makes
-`hal_power_default` a server of the health and thermal HALs too, lets both programs reach the daemon, lets the service manager tell them it is registered, makes the
+secret service, and removes Cuttlefish's power, health, thermal and GNSS HALs. `sepolicy/power.cil` makes
+`hal_power_default` a server of the health, thermal and GNSS HALs too, lets both programs reach the daemon, lets the service manager tell them it is registered, makes the
 fingerprint HAL a shared secret server, and keeps its folder to it.
 
 ## Checking on a running guest
 
 - `logcat -s dsa-power` shows `serving android.hardware.health.IHealth/default`,
-  `serving android.hardware.thermal.IThermal/default` and
-  `serving android.hardware.power.IPower/default`, then `subscribed to the control channel`.
+  `serving android.hardware.thermal.IThermal/default`,
+  `serving android.hardware.power.IPower/default` and
+  `serving android.hardware.gnss.IGnss/default`, then `subscribed to the control channel`.
 - `dumpsys battery` shows the host's charge and whether it runs on AC power.
 - The service's log on the host shows each change, with its UTC time and what caused it:
   `power: 2026-11-04T12:14:03.120Z running Android's processors at full speed (the user's
