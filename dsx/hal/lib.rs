@@ -61,6 +61,7 @@ pub mod boundaries;
 pub mod camera;
 pub mod cellular;
 pub mod clipboard;
+pub mod clipboard_formats;
 #[cfg(windows)]
 #[path = "clipboard_window.mingw.rs"]
 pub mod clipboard_window;
