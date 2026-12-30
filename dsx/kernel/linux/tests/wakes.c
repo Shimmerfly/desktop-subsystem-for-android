@@ -12,6 +12,8 @@
  * - One is woken by its time, and not by anybody.
  * - One is looked at by another while it sleeps (/proc/<pid>/syscall).
  * - A program is killed while all of its threads sleep, and another one goes on.
+ * - Two threads hand a word to and fro while many programs sleep and wake on the processor of one of them: no wake
+ *   goes to another program's thread that slept there before.
  *
  * It uses no library (cost.c says how it is built). It powers off when all is as it should be, and ends with
  * status 1 otherwise, at which the kernel panics.
@@ -25,6 +27,8 @@ typedef unsigned long word;
 #define LOOKS 100
 #define KILLS 20
 #define SLEEPERS 4
+#define STRANGERS 24
+#define STIRRED 3000
 #define SECOND 1000000000L
 #define MILLISECOND 1000000L
 #define STACK 65536
@@ -468,6 +472,79 @@ struct shared {
 	volatile int asleep, never;
 };
 
+struct stirred {
+	volatile int turn, over;
+};
+
+/* A program whose thread sleeps on the second processor, each time after others did. */
+static void stranger(struct stirred *stirred)
+{
+	int turn;
+
+	runs_on(0, 2);
+	for (;;) {
+		turn = __atomic_load_n(&stirred->turn, __ATOMIC_SEQ_CST);
+		if (__atomic_load_n(&stirred->over, __ATOMIC_SEQ_CST))
+			break;
+		sleeps(&stirred->turn, turn, 0);
+	}
+	call(EXIT_ALL, 0, 0, 0, 0, 0, 0);
+}
+
+/* Wakes them all, again and again. */
+static void stirs(long at)
+{
+	struct stirred *stirred = (struct stirred *)at;
+
+	runs_on(0, 4);
+	while (!__atomic_load_n(&stirred->over, __ATOMIC_SEQ_CST)) {
+		says(&stirred->turn, stirred->turn + 1);
+		sleeps(&stirred->over, 0, MILLISECOND / 2);
+	}
+	says(&stirred->turn, stirred->turn + 1);
+	says(&gone, 1);
+	ends();
+}
+
+static void among_strangers(void)
+{
+	struct stirred *stirred = memory(4096, SHARED);
+	long children[STRANGERS], began, took, longest = 0, all = 0;
+	int one, round;
+
+	for (one = 0; one < STRANGERS; one++) {
+		children[one] = starts(SIGCHLD, 0);
+		if (children[one] < 0)
+			fail("no program");
+		if (!children[one])
+			stranger(stirred);
+	}
+	runs_on(0, 1);
+	thread(stirs, (long)stirred);
+	thread(answers, 2);
+	for (round = 0; round < STIRRED; round++) {
+		began = now();
+		says(&ball, 2 * round + 1);
+		until(&ball, 2 * round + 2);
+		took = now() - began;
+		all += took;
+		if (took > longest)
+			longest = took;
+	}
+	over();
+	says(&stirred->over, 1);
+	until(&gone, 1);
+	gone = 0;
+	for (one = 0; one < STRANGERS; one++)
+		if (call(WAIT, children[one], 0, 0, 0, 0, 0) != children[one])
+			fail("a program did not end");
+	say_number("wakes: a round among programs that sleep takes ", all / STIRRED, " ns");
+	say_number(", and the longest one ", longest / 1000, " us\n");
+	/* A wake that nobody has is found by chance, and by nobody if nothing else goes on. */
+	if (longest > SECOND)
+		fail("a wake went to another thread");
+}
+
 static void sleeps_for_good(long at)
 {
 	struct shared *shared = (struct shared *)at;
@@ -513,6 +590,7 @@ void begin(void)
 	moved();
 	times_out();
 	looked_at();
+	among_strangers();
 	killed();
 	/* The same once more: what the ones before left does not count. */
 	to_and_fro();
