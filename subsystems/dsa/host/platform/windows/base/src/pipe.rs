@@ -21,7 +21,7 @@ use dsx_process::contain::Container;
 
 use crate::stop_event::{StopEvent, Woken};
 pub use dsx_base::user::current_user_sid;
-pub use dsx_base::user::{token_user_sid, OwnedHandle};
+pub use dsx_base::user::{process_user_sid as process_sid, token_user_sid, OwnedHandle};
 use windows_sys::Win32::Foundation::{
     DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_BROKEN_PIPE, ERROR_CANNOT_IMPERSONATE,
     ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
@@ -404,22 +404,6 @@ fn process_is_administrator(pid: u32) -> bool {
 /// Whether this process runs as an administrator, as the service would see it as a client.
 pub fn current_process_is_administrator() -> bool {
     process_is_administrator(std::process::id())
-}
-
-/// The user SID of the process `pid`.
-pub fn process_sid(pid: u32) -> io::Result<String> {
-    // SAFETY: opened for query only, closed by OwnedHandle.
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if process.is_null() {
-        return Err(last_error());
-    }
-    let process = OwnedHandle(process);
-    let mut token: HANDLE = std::ptr::null_mut();
-    // SAFETY: a process handle with query access.
-    if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut token) } == 0 {
-        return Err(last_error());
-    }
-    token_user_sid(&OwnedHandle(token))
 }
 
 /// The server end: creates one pipe instance at a time and hands each client over.

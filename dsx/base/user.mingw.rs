@@ -19,7 +19,9 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTSActive, WTSConnected, WTSDisconnected, WTSEnumerateSessionsW, WTSFreeMemory,
     WTSQueryUserToken, WTS_SESSION_INFOW,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 #[path = "ordinary_token.mingw.rs"]
 mod ordinary_token;
@@ -70,6 +72,22 @@ pub fn has_profile(sid: &str) -> bool {
         opened
     };
     opened != ERROR_FILE_NOT_FOUND
+}
+
+/// The user SID of the process `id`, as an `S-1-...` string.
+pub fn process_user_sid(id: u32) -> io::Result<String> {
+    // SAFETY: opened for query only, closed by OwnedHandle.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id) };
+    if process.is_null() {
+        return Err(last_error());
+    }
+    let process = OwnedHandle(process);
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: a process handle with query access.
+    if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut token) } == 0 {
+        return Err(last_error());
+    }
+    token_user_sid(&OwnedHandle(token))
 }
 
 /// The user SID in `token`, as an `S-1-...` string.

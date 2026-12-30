@@ -36,4 +36,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     # The small service.
     "Win32_System_Services",
+    # The ends of the processes of an app's windows.
+    "Win32_System_Threading",
 ] }

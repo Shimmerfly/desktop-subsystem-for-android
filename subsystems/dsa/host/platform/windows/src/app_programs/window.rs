@@ -14,6 +14,7 @@ use dsa_host_core::compositor::window_hosts::{is_valid_package, PACKAGE_ARGUMENT
 use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::tasks::AppInfo;
 use dsa_transport::Connector;
+use dsx_apps::groups::{start_alone, start_window};
 use dsx_process::above::Above;
 use dsx_process::child::Child;
 
@@ -235,7 +236,7 @@ impl HostLauncher<AppInfo> for ProgramLauncher {
                 say(format!(
                     "{package} opens in DSA's own window program: {why}"
                 ));
-                spawn(&self.window_host, &arguments)?;
+                start_alone(&self.window_host, &arguments)?;
                 self.window_host.clone()
             }
         };
@@ -251,35 +252,6 @@ impl HostLauncher<AppInfo> for ProgramLauncher {
     fn ended(&mut self, _package: &str, _app: Option<&AppInfo>) {}
 
     fn exited(&mut self, _package: &str) {}
-}
-
-/// Starts `program` with `arguments` as a child of the process `parent`. Without one, or where it
-/// ended meanwhile, the window is shown by itself, which `note` is told.
-fn start_window(
-    program: &Path,
-    arguments: &[&str],
-    parent: Result<u32, &str>,
-    note: &dyn Fn(String),
-) -> Result<Child, String> {
-    let below = parent.map_err(str::to_owned).and_then(|parent| {
-        let above = Above::open(parent).map_err(|why| why.to_string())?;
-        (above.start(program, arguments)).map_err(|why| why.to_string())
-    });
-    below.or_else(|why| {
-        note(format!(
-            "{} is no child of its app's process: {why}",
-            program.display()
-        ));
-        spawn(program, arguments)
-    })
-}
-
-/// Runs `program` with `arguments`, none of which has a space or a quote.
-fn spawn(program: &Path, arguments: &[&str]) -> Result<Child, String> {
-    // Started by a program, not by the user, so the pointer does not turn busy while it starts:
-    // the task's window shows once it is ready.
-    Child::in_background(program, arguments)
-        .map_err(|why| format!("could not run {}: {why}", program.display()))
 }
 
 /// In an app's program that the user started with `args`: whether another process shows the app in

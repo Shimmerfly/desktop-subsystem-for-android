@@ -53,10 +53,10 @@ use dsa_protocol::host_api::types::GuestProgram;
 
 use groups::Groups;
 
+pub use dsx_apps::groups;
 pub use dsx_apps::programs::*;
 
 pub mod earlier;
-pub mod groups;
 pub mod names;
 pub mod window;
 
