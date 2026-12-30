@@ -59,6 +59,7 @@ uv run subsystems/dsa/guest/framework/test_client_target_patches.py
 uv run subsystems/dsa/guest/framework/test_image_apps_code_patches.py
 uv run subsystems/dsa/guest/framework/test_doze_wake_patches.py
 uv run subsystems/dsa/guest/framework/test_free_heap_patches.py
+uv run subsystems/dsa/guest/framework/test_collect_before_rest_patches.py
 uv run subsystems/dsa/guest/framework/test_home_picture_patches.py
 uv run subsystems/dsa/guest/framework/test_lock_owner_patches.py
 uv run subsystems/dsa/guest/framework/test_servicemanager_patches.py
