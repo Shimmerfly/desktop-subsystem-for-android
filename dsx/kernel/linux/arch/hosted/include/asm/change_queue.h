@@ -60,6 +60,9 @@
  * lock without its being free between. Only who has the lock does that. So a processor with a place that A others
  * are before is passed by (A + 1) * HOSTED_LOCK_PASSES times at most.
  *
+ * Bit 15 is taken away by the last one that has a place, as it has the lock. One that set it and has the lock
+ * before it got a place looks as well whether anybody has one. So it is gone once nobody waits.
+ *
  * Bit 14 is set only beside bit 15, by one that waits awake. Whoever takes the lock takes it away, and who set it
  * does before it sleeps. It may be gone too early, and somebody is woken for nothing then. While it is there
  * somebody is awake who takes it away. Should the host keep that one from running just as the lock is free,
@@ -332,10 +335,8 @@ HOSTED_INLINE unsigned int hosted_lock_seen(const unsigned int *word)
  */
 #define hosted_lock_me	((unsigned int)HOSTED_THIS_CPU + 1)
 
-/*
- * One that is free while others wait is not taken here: they come first, or who waits with them.
- */
-HOSTED_INLINE int hosted_lock_try(unsigned int *word, unsigned int me)
+/* One that is free while others wait is not taken here. */
+HOSTED_INLINE int hosted_lock_try_first(unsigned int *word, unsigned int me)
 {
 	unsigned int had;
 
@@ -347,12 +348,27 @@ HOSTED_INLINE int hosted_lock_try(unsigned int *word, unsigned int me)
 
 /* The lock is another processor's, or others wait for it. */
 void hosted_spin_lock_slow(unsigned int *word);
+/* Others wait for the lock, or did: whether this processor has it now. */
+int hosted_spin_try_slow(unsigned int *word);
 /* Letting go of the lock found `had` in its word, which is more than that this processor has it. */
 void hosted_spin_unlock_slow(unsigned int *word, unsigned int had);
 
+/*
+ * It takes any lock that nobody has. Some of the kernel's code only ever tries, again and again, and one that others
+ * sleep for may be free for as long as it takes the host to wake them.
+ */
+HOSTED_INLINE int hosted_lock_try(unsigned int *word, unsigned int me)
+{
+	unsigned int seen = hosted_lock_seen(word);
+
+	if (seen & HOSTED_LOCK_OWNER)
+		return 0;
+	return __builtin_expect(!seen, 1) ? hosted_lock_try_first(word, me) : hosted_spin_try_slow(word);
+}
+
 HOSTED_INLINE void hosted_lock_take(unsigned int *word, unsigned int me)
 {
-	if (__builtin_expect(!hosted_lock_try(word, me), 0))
+	if (__builtin_expect(!hosted_lock_try_first(word, me), 0))
 		hosted_spin_lock_slow(word);
 }
 
@@ -436,13 +452,46 @@ HOSTED_STATIC void HOSTED_LOCK_CODE hosted_lock_settle(unsigned int *word, bool 
 		hosted_lock_sleeps(word);
 }
 
+/*
+ * Takes the lock, which was free as its word was `seen`, with `place` where this processor has one. `asked` says that
+ * it set the bit that somebody waits. False where another one was faster.
+ */
+HOSTED_STATIC bool HOSTED_LOCK_CODE hosted_lock_takes_free(unsigned int *word, unsigned int seen, bool place,
+							   bool asked)
+{
+	unsigned int sleeps = place ? HOSTED_LOCK_SLEEPS : seen & HOSTED_LOCK_SLEEPS;
+	unsigned int passed = hosted_lock_passed(seen) + 1, me = hosted_lock_me, new = me | sleeps, had;
+
+	if (passed > HOSTED_LOCK_PASSES)
+		passed = HOSTED_LOCK_PASSES;
+	if (sleeps)
+		new |= HOSTED_LOCK_COUNTS | passed << HOSTED_LOCK_NEXT;
+	had = hosted_lock_exchange(word, seen, new);
+	if (had != seen && (had & HOSTED_LOCK_OWNER) != me)
+		return 0;
+	if (sleeps && (place || asked || passed == HOSTED_LOCK_PASSES))
+		hosted_lock_settle(word, 0);
+	return 1;
+}
+
+int HOSTED_LOCK_CODE hosted_spin_try_slow(unsigned int *word)
+{
+	unsigned int seen;
+
+	/* Those that wait may change what else the word says at any time. */
+	while (!((seen = hosted_lock_seen(word)) & HOSTED_LOCK_OWNER))
+		if (hosted_lock_takes_free(word, seen, 0, 0))
+			return 1;
+	return 0;
+}
+
 void HOSTED_LOCK_CODE hosted_spin_lock_slow(unsigned int *word)
 {
 	unsigned int me = hosted_lock_me, same = 0, looks = 0, last = 0;
-	bool place = 0, mine = 0;
+	bool place = 0, mine = 0, asked = 0;
 
 	for (;;) {
-		unsigned int seen = hosted_lock_seen(word), had;
+		unsigned int seen = hosted_lock_seen(word);
 		unsigned int owner = seen & HOSTED_LOCK_OWNER;
 
 		/* It was given to this processor. Without a place it had the lock before, and waits. */
@@ -452,19 +501,9 @@ void HOSTED_LOCK_CODE hosted_spin_lock_slow(unsigned int *word)
 			return;
 		}
 		if (!owner) {
-			unsigned int sleeps = place ? HOSTED_LOCK_SLEEPS : seen & HOSTED_LOCK_SLEEPS;
-			unsigned int passed = hosted_lock_passed(seen) + 1, new = me | sleeps;
-
-			if (passed > HOSTED_LOCK_PASSES)
-				passed = HOSTED_LOCK_PASSES;
-			if (sleeps)
-				new |= HOSTED_LOCK_COUNTS | passed << HOSTED_LOCK_NEXT;
-			had = hosted_lock_exchange(word, seen, new);
-			if (had != seen && (had & HOSTED_LOCK_OWNER) != me)
-				continue;
-			if (sleeps && (place || passed == HOSTED_LOCK_PASSES))
-				hosted_lock_settle(word, 0);
-			return;
+			if (hosted_lock_takes_free(word, seen, place, asked))
+				return;
+			continue;
 		}
 		if (owner != last) {
 			last = owner;
@@ -487,6 +526,7 @@ void HOSTED_LOCK_CODE hosted_spin_lock_slow(unsigned int *word)
 			continue;
 		}
 		if (!(seen & HOSTED_LOCK_SLEEPS)) {
+			asked = 1;
 			hosted_lock_sleeps(word);
 			continue;
 		}
