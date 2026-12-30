@@ -63,6 +63,9 @@ class DeviceGoneTrimTests(unittest.TestCase):
     def test_nfr1_the_process_heap_is_compacted_on_each_host(self):
         windows = read(HOST / "dsx_gfx_heap_trim.mingw.cpp")
         self.assertIn("HeapCompact(GetProcessHeap(), 0);", windows)
+        # What the heap keeps of each size is among the free pages by then.
+        keeps = windows.index("HeapSetInformation(GetProcessHeap(), HeapOptimizeResources,")
+        self.assertLess(keeps, windows.index("HeapCompact(GetProcessHeap(), 0);"))
         # A driver's heap may have no lock, and another thread may be in it.
         self.assertEqual(windows.count("HeapCompact("), 1)
         self.assertNotIn("GetProcessHeaps(", windows)
