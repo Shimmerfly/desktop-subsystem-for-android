@@ -1,0 +1,113 @@
+diff --git a/src/gfxstream/guest/vulkan_enc/VkEncoder.cpp.inl b/src/gfxstream/guest/vulkan_enc/VkEncoder.cpp.inl
+index babfb1e..4a303bf 100644
+--- a/src/gfxstream/guest/vulkan_enc/VkEncoder.cpp.inl
++++ b/src/gfxstream/guest/vulkan_enc/VkEncoder.cpp.inl
+@@ -97,3 +97,37 @@ std::string VkEncoder::getPacketContents(const uint8_t* ptr, size_t len) {
+     }
+     return result;
+ }
++
++bool VkEncoder::getFormatProperties(VkPhysicalDevice physicalDevice, uint32_t first, uint32_t count,
++                                    VkFormatProperties* properties) {
++    const bool sequenced = sFeatureBits & VULKAN_STREAM_FEATURE_QUEUE_SUBMIT_WITH_COMMANDS_BIT;
++    if (!sequenced) this->lock();
++    auto stream = mImpl->stream();
++    // Each is the packet of vkGetPhysicalDeviceFormatProperties: the host reads and answers them
++    // in order, and its answers wait in the stream until they are read.
++    const uint32_t opcode = OP_vkGetPhysicalDeviceFormatProperties;
++    const uint32_t size = 4 + 4 + (sequenced ? 4 : 0) + 8 + 4 + sizeof(VkFormatProperties);
++    const uint64_t device = get_host_u64_VkPhysicalDevice(physicalDevice);
++    for (uint32_t format = first; format < first + count; ++format) {
++        uint8_t* packet = stream->reserve(size);
++        const auto put = [&packet](const void* bytes, size_t length) {
++            memcpy(packet, bytes, length);
++            packet += length;
++        };
++        put(&opcode, 4);
++        put(&size, 4);
++        if (sequenced) {
++            const uint32_t seqno = stream->isLost() ? 0 : ResourceTracker::nextSeqno();
++            put(&seqno, 4);
++        }
++        put(&device, 8);
++        put(&format, 4);
++        memset(packet, 0, sizeof(VkFormatProperties));
++    }
++    static_assert(sizeof(VkFormatProperties) == 3 * sizeof(VkFormatFeatureFlags),
++                  "the answers are the structures themselves, one after another");
++    stream->read(properties, count * sizeof(VkFormatProperties));
++    const bool answered = !stream->isLost();
++    if (!sequenced) this->unlock();
++    return answered;
++}
+diff --git a/src/gfxstream/guest/vulkan_enc/VkEncoder.h.inl b/src/gfxstream/guest/vulkan_enc/VkEncoder.h.inl
+index 560d046..3abc9b9 100644
+--- a/src/gfxstream/guest/vulkan_enc/VkEncoder.h.inl
++++ b/src/gfxstream/guest/vulkan_enc/VkEncoder.h.inl
+@@ -12,6 +12,10 @@
+     // (VulkanStreamGuest).
+     bool streamLost();
+     uint32_t streamGeneration();
++    // Asks for the properties of `count` formats from `first` on, all in one way to the host and
++    // back. False when the stream ended: then nothing in `properties` is an answer.
++    bool getFormatProperties(VkPhysicalDevice physicalDevice, uint32_t first, uint32_t count,
++                             VkFormatProperties* properties);
+     uint32_t refCount = 1;
+     #define POOL_CLEAR_INTERVAL 10
+     uint32_t encodeCount = 0;
+diff --git a/src/gfxstream/guest/vulkan_enc/func_table.cpp b/src/gfxstream/guest/vulkan_enc/func_table.cpp
+index a15bc17..d5a4f5e 100644
+--- a/src/gfxstream/guest/vulkan_enc/func_table.cpp
++++ b/src/gfxstream/guest/vulkan_enc/func_table.cpp
+@@ -30,6 +30,7 @@
+ //
+ 
+ #include <cstring>
++#include <mutex>
+ 
+ #include "ResourceTracker.h"
+ #include "VkEncoder.h"
+@@ -63,6 +64,25 @@ void gfxstream_vk_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDev
+     VK_FROM_HANDLE(gfxstream_vk_physical_device, gfxstream_physicalDevice, physicalDevice);
+     {
+         auto vkEnc = gfxstream::vk::ResourceTracker::getThreadLocalEncoder();
++        // An undefined format, or one of an extension, is asked for alone.
++        const uint32_t index = static_cast<uint32_t>(format) - 1;
++        if (index < VK_FORMAT_ASTC_12x12_SRGB_BLOCK) {
++            bool* known = &gfxstream_physicalDevice->format_properties_known;
++            if (!__atomic_load_n(known, __ATOMIC_ACQUIRE)) {
++                static std::mutex asking;
++                std::lock_guard<std::mutex> lock(asking);
++                if (!__atomic_load_n(known, __ATOMIC_RELAXED) &&
++                    vkEnc->getFormatProperties(gfxstream_physicalDevice->internal_object, 1,
++                                               VK_FORMAT_ASTC_12x12_SRGB_BLOCK,
++                                               gfxstream_physicalDevice->format_properties)) {
++                    __atomic_store_n(known, true, __ATOMIC_RELEASE);
++                }
++            }
++            if (__atomic_load_n(known, __ATOMIC_ACQUIRE)) {
++                *pFormatProperties = gfxstream_physicalDevice->format_properties[index];
++                return;
++            }
++        }
+         vkEnc->vkGetPhysicalDeviceFormatProperties(gfxstream_physicalDevice->internal_object,
+                                                    format, pFormatProperties, true /* do lock */);
+     }
+diff --git a/src/gfxstream/guest/vulkan_enc/gfxstream_vk_private.h b/src/gfxstream/guest/vulkan_enc/gfxstream_vk_private.h
+index 8fede63..2c87374 100644
+--- a/src/gfxstream/guest/vulkan_enc/gfxstream_vk_private.h
++++ b/src/gfxstream/guest/vulkan_enc/gfxstream_vk_private.h
+@@ -73,6 +73,13 @@ struct gfxstream_vk_physical_device {
+     const struct vk_sync_type* sync_types[2];
+     struct gfxstream_vk_instance* instance;
+     VkPhysicalDevice internal_object;
++
++    // What the host said of Vulkan 1.0's formats, from VK_FORMAT_R4G4_UNORM_PACK8 on. OpenGL ES
++    // over Vulkan asks for most of them in every process, before its first frame, and each
++    // question alone is a way to the host and back.
++    VkFormatProperties format_properties[VK_FORMAT_ASTC_12x12_SRGB_BLOCK];
++    // Written last, with the answers before it.
++    bool format_properties_known;
+ };
+ 
+ struct gfxstream_vk_device {
