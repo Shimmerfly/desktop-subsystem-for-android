@@ -1,0 +1,28 @@
+Subject: servicemanager: start cameraserver when somebody may use a camera, not with the screen
+
+The screen goes on for every app that is opened after a rest, and cameraserver and its HAL started with each,
+whatever the app was. They took 0.6 to 0.9 s of a processor on a PC in the 1.3 to 2 s in which the clock opens, which has no
+use for a camera.
+
+They no longer start with the screen. Whoever asks for the camera has them started, as with the screen off
+before, and the system server asks as an app that may use a camera is opened (frameworks/base 0076), so
+that such an app finds them on their way as early as it did.
+
+They end as before: when the device rests and nobody holds them.
+
+Applies to frameworks/native at fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103 (Android 16), after 0060.
+---
+--- a/cmds/servicemanager/ServiceManager.cpp
++++ b/cmds/servicemanager/ServiceManager.cpp
+@@ -373,8 +373,9 @@ static constexpr OnCallService kOnCallServices[] = {
+          "android.security.identity", false},
+         {"android.hardware.boot.IBootControl/default", "vendor.boot-default", nullptr, false},
+         {"android.service.gatekeeper.IGateKeeperService", "gatekeeperd", nullptr, true},
+-        // The HAL starts with cameraserver, which has it start.
+-        {"media.camera", "cameraserver", nullptr, true},
++        // Asked for as an app that may use a camera is opened. The HAL starts with cameraserver, which
++        // has it start.
++        {"media.camera", "cameraserver", nullptr, false},
+         {"android.hardware.camera.provider.ICameraProvider/internal/0", "vendor.dsa-camera",
+          "media.camera", false},
+         {"android.hardware.drm.IDrmFactory/clearkey", "vendor.drm-clearkey-service", nullptr, false},

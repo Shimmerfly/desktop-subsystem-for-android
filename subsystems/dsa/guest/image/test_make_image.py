@@ -10394,6 +10394,64 @@ on early-init
         with self.assertRaises(ValueError):
             make_image.with_early_flags_waited(self.WAITED_17)
 
+    # system/core's rootdir/init.zygote64.rc, the same in Android 16 and 17.
+    ZYGOTE64_RC = """\
+service zygote /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server --socket-name=zygote
+    class main
+    priority -20
+    user root
+    group root readproc reserved_disk
+    socket zygote stream 660 root system
+    socket usap_pool_primary stream 660 root system
+    onrestart exec_background - system system -- /system/bin/vdc volume abort_fuse
+    onrestart write /sys/power/state on
+    # NOTE: If the wakelock name here is changed, then also
+    # update it in SystemSuspend.cpp
+    onrestart write /sys/power/wake_lock zygote_kwl
+    onrestart restart audioserver
+    onrestart restart cameraserver
+    onrestart restart media
+    onrestart restart --only-if-running media.tuner
+    onrestart restart netd
+    onrestart restart wificond
+    task_profiles ProcessCapacityHigh MaxPerformance
+    critical window=${zygote.critical_window.minute:-off} target=zygote-fatal
+"""
+
+    def test_nfr4_the_command_line_chooses_the_script_of_the_zygotes(self):
+        init_rc = make_image.ZYGOTE_IMPORT + "\nimport /system/etc/init/hw/init.usb.rc\n"
+        chosen = make_image.with_zygotes_chosen(init_rc)
+        # Without the switch it is the published build's own script.
+        self.assertEqual(chosen, "import /system/etc/init/hw/init.${ro.boot.hardware.dsa_zygotes:-zygote64}.rc\n"
+                                 "import /system/etc/init/hw/init.usb.rc\n")
+        self.assertEqual(make_image.TWO_ZYGOTES_RC, "SYSTEM/etc/init/hw/init.dsa_zygotes.rc")
+        with self.assertRaisesRegex(ValueError, "zygote's script"):
+            make_image.with_zygotes_chosen("on boot\n")
+
+    def test_nfr4_two_zygotes_share_the_work_of_the_one(self):
+        one = dict(make_image.rc_sections(self.ZYGOTE64_RC))
+        two = dict(make_image.rc_sections(make_image.two_zygotes_rc(self.ZYGOTE64_RC)))
+        program = "/system/bin/app_process64 -Xzygote /system/bin --zygote"
+        system = f"service zygote {program} --start-system-server --socket-name=zygote_secondary --enable-lazy-preload"
+        apps = f"service zygote_secondary {program} --socket-name=zygote"
+        self.assertEqual(list(two), [system, apps])
+        # All of the one's own lines stay with the one that starts system_server, but its sockets.
+        lines, = one.values()
+        self.assertEqual([line for line in lines if line not in two[system]],
+                         ["socket zygote stream 660 root system", "socket usap_pool_primary stream 660 root system"])
+        self.assertEqual([line for line in two[system] if line not in lines],
+                         ["socket zygote_secondary stream 660 root system",
+                          "socket usap_pool_secondary stream 660 root system",
+                          "onrestart restart zygote_secondary"])
+        # An app asked for while its zygote still preloads waits: init listens before the zygote does.
+        self.assertIn("socket zygote stream+listen 660 root system", two[apps])
+        self.assertIn("socket usap_pool_primary stream 660 root system", two[apps])
+        for line in ("class main", "priority -20", "user root", "group root readproc reserved_disk"):
+            self.assertIn(line, two[apps])
+            self.assertIn(line, lines)
+        with self.assertRaisesRegex(ValueError, "not the known one"):
+            make_image.two_zygotes_rc(self.ZYGOTE64_RC.replace(" --start-system-server", ""))
+
     def test_nfr4_an_image_is_made_whose_flags_script_comes_before_init_rc_or_after(self):
         # A member that was copied into the new archive cannot be read from the old one any more, and what
         # init.rc waits for depends on the other script. The whole way from one archive to the other, therefore.
@@ -11388,6 +11446,7 @@ class FrameworkImageTests(unittest.TestCase):
                                                        "SYSTEM/lib64/libEGL.so", "SYSTEM/bin/servicemanager",
                                                        "SYSTEM/lib64/libcamera2ndk.so",
                                                        "SYSTEM/lib64/libandroid_runtime.so",
+                                                       "SYSTEM/lib64/libfs_mgr.so",
                                                        "SYSTEM/lib64/libinputflinger.so"]))
             modified = root / "modified.zip"
             make_image.modify(self._source(root), modified, framework=payloads)
@@ -11421,7 +11480,7 @@ class FrameworkImageTests(unittest.TestCase):
             source = self._source(root, names=["SYSTEM/bin/surfaceflinger"])
             with self.assertRaisesRegex(ValueError, "SYSTEM/bin/servicemanager, SYSTEM/lib64/"
                                                     "libEGL.so, SYSTEM/lib64/libandroid_runtime.so, "
-                                                    "SYSTEM/lib64/libcamera2ndk.so, "
+                                                    "SYSTEM/lib64/libcamera2ndk.so, SYSTEM/lib64/libfs_mgr.so, "
                                                     "SYSTEM/lib64/libhwui.so, SYSTEM/lib64/libinputflinger.so, "
                                                     "which the patched"):
                 make_image.modify(source, root / "modified.zip", framework=payloads)

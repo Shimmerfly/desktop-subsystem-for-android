@@ -1,6 +1,6 @@
 """Tests for the framework patches that start services beside system_server's main thread.
 
-One patch holds the way to do it (ServicesBeside), which these tests also compile by itself and
+One patch holds the way to do it (ServicesBeside), to which a later one adds a step's place, and which these tests also compile by itself and
 run: what runs beside what, in which order the services end up, and what a failure does. The other
 says which services start so; the tests hold it to the steps Android has, so none is dropped."""
 
@@ -133,6 +133,45 @@ public class Beside {
         check(services.equals(List.of("m0", "a1", "b1", "m1", "a2", "m2", "c1")), services.toString());
     }
 
+    /** A step that starts before its turn is given the place of its turn, whether it has ended or not. */
+    static void aStepStartedAheadHasThePlaceOfItsTurn() {
+        for (boolean ended : new boolean[] {true, false}) {
+            ServicesBeside beside = new ServicesBeside();
+            CountDownLatch placed = new CountDownLatch(1);
+            CountDownLatch done = new CountDownLatch(1);
+            List<String> services = new ArrayList<>(List.of("m0"));
+            beside.add("a", "ahead", 1, () -> {
+                if (!ended) {
+                    await(placed);
+                }
+                beside.startedHere().add(new SystemService("ahead"));
+                done.countDown();
+            });
+            beside.add("b", "b1", 1, () -> beside.startedHere().add(new SystemService("b1")));
+            beside.start();
+            services.addAll(List.of("m1", "m2"));
+            if (ended) {
+                await(done);
+            }
+            beside.place("ahead", services.size());
+            placed.countDown();
+            services.add("m3");
+            List<ServicesBeside.Step> steps = beside.join();
+            for (int i = steps.size() - 1; i >= 0; i--) {
+                List<String> names = new ArrayList<>();
+                steps.get(i).started.forEach(service -> names.add(service.name));
+                services.addAll(steps.get(i).place, names);
+            }
+            check(services.equals(List.of("m0", "b1", "m1", "m2", "ahead", "m3")), services.toString());
+            try {
+                beside.place("none", 0);
+            } catch (IllegalStateException e) {
+                continue;
+            }
+            check(false, "a step that is not there was placed");
+        }
+    }
+
     static void aFailureFailsTheStart() {
         ServicesBeside beside = new ServicesBeside();
         List<String> after = new ArrayList<>();
@@ -155,7 +194,46 @@ public class Beside {
         groupsRunBesideEachOtherAndInOrder();
         aStepMayTakeAnyLock();
         theServicesKeepTheirPlaces();
+        aStepStartedAheadHasThePlaceOfItsTurn();
         aFailureFailsTheStart();
+        System.out.println("all held");
+    }
+}
+"""
+
+
+# The manager's own wait, in as much of the manager as it uses.
+SEALED = """
+package com.android.server;
+
+import com.android.server.utils.TimingsTraceAndSlog;
+import java.util.*;
+
+public class Sealed {
+    List<SystemService> mServices = new ArrayList<>();
+    Set<String> mServiceClassnames = new HashSet<>();
+    volatile ServicesBeside mBeside;
+
+    %s
+
+    public static void main(String[] args) {
+        Sealed manager = new Sealed();
+        manager.mServices.add(new SystemService("m0"));
+        manager.mBeside = new ServicesBeside();
+        manager.mBeside.add("a", "a1", 1,
+                () -> manager.mBeside.startedHere().add(new SystemService("a1")));
+        manager.mBeside.start();
+        manager.waitForThoseBeside(new TimingsTraceAndSlog());
+        Beside.check(manager.mServices.size() == 2, "the service is not there");
+        // Android lets nobody add a service once all have started, and boot phases come after that.
+        manager.mServices = Collections.unmodifiableList(manager.mServices);
+        manager.mServiceClassnames = Collections.unmodifiableSet(manager.mServiceClassnames);
+        boolean[] ran = {false};
+        manager.mBeside = new ServicesBeside();
+        manager.mBeside.add("b", "phase", 2, () -> ran[0] = true);
+        manager.mBeside.start();
+        manager.waitForThoseBeside(new TimingsTraceAndSlog());
+        Beside.check(ran[0] && manager.mBeside == null, "the phase did not end");
         System.out.println("all held");
     }
 }
@@ -179,6 +257,28 @@ def changes(text):
     return files
 
 
+def after(android, path, numbers):
+    """The lines of `path` that the patches `numbers` leave, one run of lines for each place they touch,
+    from the patches alone. A later patch changes the runs of the earlier."""
+    runs = []
+    for number in numbers:
+        for part in re.split(r"^diff --git ", patch(android, number), flags=re.M)[1:]:
+            if re.search(r"^\+\+\+ b/(\S+)$", part, re.M)[1] != path:
+                continue
+            for hunk in re.split(r"^@@ .*\n", part, flags=re.M)[1:]:
+                lines = hunk.rstrip("\n").split("\n")
+                old = [line[1:] for line in lines if line[:1] != "+"]
+                new = [line[1:] for line in lines if line[:1] != "-"]
+                for run in runs:
+                    at = [i for i in range(len(run)) if run[i:i + len(old)] == old]
+                    if at:
+                        run[at[0]:at[0] + len(old)] = new
+                        break
+                else:
+                    runs.append(new)
+    return ["\n".join(run) + "\n" for run in runs]
+
+
 class ServicesBesidePatchTests(unittest.TestCase):
     def test_nfr4_the_way_itself_is_the_same_in_both_versions(self):
         both = [changes(patch(android, "0051")) for android in ANDROIDS]
@@ -189,7 +289,7 @@ class ServicesBesidePatchTests(unittest.TestCase):
 
     def test_nfr4_nothing_waits_for_a_time(self):
         for android in ANDROIDS:
-            for number in ("0051", "0052"):
+            for number in ("0051", "0052", "0075"):
                 for added, _ in changes(patch(android, number)).values():
                     self.assertNotRegex(added, r"sleep\(|postDelayed|wait\(\w|Timer|schedule\(")
 
@@ -235,6 +335,45 @@ class ServicesBesidePatchTests(unittest.TestCase):
         wait = text.index("+        mSystemServiceManager.waitForThoseBeside(t);")
         self.assertGreater(wait, text.rindex("startThoseBeside"))
         self.assertIn("propagate to the runnable below", text[wait:])
+
+    def test_nfr4_the_sound_starts_with_the_network_and_keeps_its_place(self):
+        for android in ANDROIDS:
+            with self.subTest(android=android):
+                files = changes(patch(android, "0075"))
+                self.assertEqual(set(files), {SERVER, MANAGER, BESIDE})
+                added, removed = files[SERVER]
+                step = re.compile(r'startBeside\("sound", "StartAudioService", \(\) ->\n'
+                                  r" +mSystemServiceManager\.startService\(AudioService\.Lifecycle\.class\)\);")
+                self.assertRegex(added, step)
+                self.assertRegex(removed, step)
+                # A device that brings its own sound service starts it on the main thread, as before.
+                self.assertRegex(added, r"if \(!isArc\) \{\n +mSystemServiceManager\." + step.pattern)
+                text = patch(android, "0075")
+                # It is among the groups of the network's turn, and its own turn gives it only the place.
+                start = text.index('+                mSystemServiceManager.startBeside("sound"')
+                together = text.index("             mSystemServiceManager.startThoseBeside();\n", start)
+                place = text.index('+                mSystemServiceManager.placeBeside("StartAudioService");')
+                self.assertTrue(start < together < place)
+                self.assertNotIn("startThoseBeside", added)
+                self.assertEqual(removed.count("startThoseBeside"), 1)
+
+    def test_nfr4_the_sound_is_there_before_the_media_session_asks_for_it(self):
+        """The media session and media router services register with the sound as they start."""
+        for android in ANDROIDS:
+            with self.subTest(android=android):
+                # No later patch takes the wait away or moves it: it stays right before adb's step, and
+                # Android starts the media session and router after that.
+                wait = re.compile(r"mSystemServiceManager\.waitForThoseBeside\(t\);\n(?:.*\n){0,4}?"
+                                  r' +t\.traceBegin\("StartAdbService"\);')
+                numbers = [found.name[:4] for found in sorted((BASE / android).glob("*.patch"))
+                           if SERVER in changes(found.read_text(encoding="utf-8")) and found.name[:4] >= "0052"]
+                self.assertIn("0075", numbers)
+                self.assertEqual(len(wait.findall("".join(after(android, SERVER, numbers)))), 1)
+                for number in numbers:
+                    removed = changes(patch(android, number))[SERVER][1]
+                    self.assertNotIn("waitForThoseBeside", removed)
+                    for later in ("StartMediaSessionService", "StartMediaRouterService", "StartAdbService"):
+                        self.assertNotIn(later, removed)
 
     def test_nfr4_three_services_do_their_long_phase_beside_the_others(self):
         both = [changes(patch(android, "0054")) for android in ANDROIDS]
@@ -282,20 +421,26 @@ class ServicesBesidePatchTests(unittest.TestCase):
     def test_nfr4_a_start_beside_the_main_thread_leaves_what_the_main_thread_would(self):
         if shutil.which("javac") is None and not os.environ.get("CI"):
             self.skipTest("there is no JDK here")
-        source = changes(patch("android17", "0051"))[BESIDE][0]
+        way = changes(patch("android17", "0051"))
+        wait = re.search(r"    void waitForThoseBeside\(.*?\n    }\n", way[MANAGER][0], re.S)[0]
+        wait = wait.replace("@NonNull ", "")
+        self.assertEqual(changes(patch("android16", "0075"))[BESIDE], changes(patch("android17", "0075"))[BESIDE])
+        [source] = after("android17", BESIDE, ("0051", "0075"))
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             files = {**STUBS, "com/android/server/ServicesBeside.java": source,
-                     "com/android/server/Beside.java": PROGRAM}
+                     "com/android/server/Beside.java": PROGRAM,
+                     "com/android/server/Sealed.java": SEALED % wait}
             for name, text in files.items():
                 (tmp / name).parent.mkdir(parents=True, exist_ok=True)
                 (tmp / name).write_text(text, encoding="utf-8")
             subprocess.run(["javac", "-encoding", "UTF-8", "-d", str(tmp / "out"),
                             *(str(tmp / name) for name in files)], check=True)
-            # A wait that never ends is a failure too.
-            ran = subprocess.run(["java", "-ea", "-cp", str(tmp / "out"), "com.android.server.Beside"],
-                                 capture_output=True, text=True, timeout=60)
-            self.assertEqual((ran.returncode, ran.stdout.strip()), (0, "all held"), ran.stderr)
+            for program in ("Beside", "Sealed"):
+                # A wait that never ends is a failure too.
+                ran = subprocess.run(["java", "-ea", "-cp", str(tmp / "out"), "com.android.server." + program],
+                                     capture_output=True, text=True, timeout=60)
+                self.assertEqual((ran.returncode, ran.stdout.strip()), (0, "all held"), ran.stderr)
 
 
 if __name__ == "__main__":

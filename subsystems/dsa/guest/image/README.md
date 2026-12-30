@@ -359,13 +359,20 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   read how many clients each service has; this one does so only while a service that ends with its
   last client has one. It also has init end `credstore`, the identity HAL and the boot HAL when
   the device rests (the screen has gone off, or a wake in Doze has ended) and nobody holds them,
-  and start each again when somebody asks for it; the ClearKey HAL is one more. `gatekeeperd`,
-  `cameraserver`, the camera HAL, `mediaserver`, `media.swcodec` and `dsa-codec2` run with the
-  screen in the same way: they start when the screen goes on. A service that somebody still holds
+  and start each again when somebody asks for it; the ClearKey HAL is one more. `mediaserver`,
+  `media.swcodec` and `dsa-codec2` run with the
+  screen in the same way: they start when the screen goes on. `gatekeeperd` starts when a credential is
+  checked, and the system server asks for it as the user is asked to confirm who they are. `cameraserver` and the camera HAL start
+  when somebody asks for the camera, and the system server asks for them as it opens an app that may
+  use one: an app with the camera permission, or the dialog that asks the user for it. A service that somebody still holds
   as the device rests ends when the holder's process does. The build's `libcamera2ndk` waits for
   `cameraserver` when it does not run. `sepolicy/on-call.cil` lets it. `servicemanager` says in
   the log which of them run on while the device rests, and how many hold each
   (`logcat -d -s servicemanager`).
+- The build's `libfs_mgr` looks at the start of `/data`'s partition before init asks vold to put back what an
+  update that was cut had changed. Without the marks of such an update there is nothing to put back, and
+  init does not run and wait for `vdc`. The init that loads it is the published one, so the build compares the
+  library with the published one's symbols.
 - The framework's `services.jar` starts Settings for a change of the battery's level only when the
   battery is charged, the one level its receiver does anything for.
 - The framework's `services.jar` lets go of `android.ext.services` when the device rests: the

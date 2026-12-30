@@ -16,10 +16,12 @@
       "rust": "1.88.0",
       "published": {
         "x86_64": {
-          "SYSTEM/lib64/libinputflinger.so": "b24ac68ad54df8326a5356aadfb9be1565470f52305fd6a3ce8a8c30ab630482"
+          "SYSTEM/lib64/libinputflinger.so": "b24ac68ad54df8326a5356aadfb9be1565470f52305fd6a3ce8a8c30ab630482",
+          "SYSTEM/lib64/libfs_mgr.so": "8f16a22f2a8a85c0674542622b0e611b6c07a16d6c73367c8ce1624e5f2f52b4"
         },
         "arm64": {
-          "SYSTEM/lib64/libinputflinger.so": "7c06627eddf2c513d571e438834d5053fc45bd98d815a72a6b0ffe32f5c6371b"
+          "SYSTEM/lib64/libinputflinger.so": "7c06627eddf2c513d571e438834d5053fc45bd98d815a72a6b0ffe32f5c6371b",
+          "SYSTEM/lib64/libfs_mgr.so": "6723ece90ab2013a43c645ec67b9f15e57b1f93340676bd906c762ba15cd4be7"
         }
       },
       "projects": [
@@ -159,6 +161,11 @@
           "commit": "1a2b3aeae89d8d89155305e22cec96fc1028081c"
         },
         {
+          "path": "external/avb",
+          "url": "https://android.googlesource.com/platform/external/avb",
+          "commit": "c92ce4cb9a1b6d20a1bc11b7e5864af9f78615bb"
+        },
+        {
           "path": "external/bcc",
           "url": "https://android.googlesource.com/platform/external/bcc",
           "commit": "01210563170460a86cea38b6f3ad3a68c36f1d66"
@@ -210,6 +217,14 @@
           ]
         },
         {
+          "path": "external/e2fsprogs",
+          "url": "https://android.googlesource.com/platform/external/e2fsprogs",
+          "commit": "3016036da669bb54ea591e00cfd22a56e3b22a83",
+          "cone": [
+            "lib"
+          ]
+        },
+        {
           "path": "external/eigen",
           "url": "https://android.googlesource.com/platform/external/eigen",
           "commit": "8e0a65994b692428dfc363f7b30f643374c4d144"
@@ -233,6 +248,11 @@
             "expat/lib",
             "lib"
           ]
+        },
+        {
+          "path": "external/fec",
+          "url": "https://android.googlesource.com/platform/external/fec",
+          "commit": "90857deb7973c0ca24c79b9c1809fc9667f32c4f"
         },
         {
           "path": "external/fft2d",
@@ -841,6 +861,14 @@
           ]
         },
         {
+          "path": "external/squashfs-tools",
+          "url": "https://android.googlesource.com/platform/external/squashfs-tools",
+          "commit": "0f1afb009e699504301b3c670fe00a679c5192ad",
+          "cone": [
+            "squashfs-tools"
+          ]
+        },
+        {
           "path": "external/starlark-go",
           "url": "https://android.googlesource.com/platform/external/starlark-go",
           "commit": "4947cdc739c985f6d86941e22894f5cefe7c9e9a"
@@ -1300,8 +1328,10 @@
           "cone": [
             "debuggerd",
             "debuggerd/include",
+            "fs_mgr",
             "include",
             "libappfuse",
+            "libcrypto_utils",
             "libcutils",
             "libgrallocusage",
             "libpackagelistparser",
@@ -1319,6 +1349,22 @@
             "property_service/libpropertyinfoserializer",
             "toolbox"
           ]
+        },
+        {
+          "path": "system/extras",
+          "url": "https://android.googlesource.com/platform/system/extras",
+          "commit": "3f52a5ab49ba53bc463de658db1d112e001c0280",
+          "cone": [
+            "ext4_utils",
+            "libfec",
+            "libfscrypt",
+            "squashfs_utils"
+          ]
+        },
+        {
+          "path": "system/gsid",
+          "url": "https://android.googlesource.com/platform/system/gsid",
+          "commit": "c3bb36a46918c3cd6667857bc84367597c455a52"
         },
         {
           "path": "system/hardware/interfaces",
@@ -1565,10 +1611,12 @@
       "rust": "1.93.1",
       "published": {
         "x86_64": {
-          "SYSTEM/lib64/libinputflinger.so": "9dd16a3c28d0a9606830c0702a47e12f9a9845a03fb5d394fa1d250504c2bfba"
+          "SYSTEM/lib64/libinputflinger.so": "9dd16a3c28d0a9606830c0702a47e12f9a9845a03fb5d394fa1d250504c2bfba",
+          "SYSTEM/lib64/libfs_mgr.so": "f0beb7a4d8e2cb01bc8da526a1c3c315a31d42a092800d32f35d1d9bbd9815c0"
         },
         "arm64": {
-          "SYSTEM/lib64/libinputflinger.so": "b2b645f64fe182aea94f8bb82ddc85b6ba23f0872a5f1d893c067144cf030a6c"
+          "SYSTEM/lib64/libinputflinger.so": "b2b645f64fe182aea94f8bb82ddc85b6ba23f0872a5f1d893c067144cf030a6c",
+          "SYSTEM/lib64/libfs_mgr.so": "857610faf029ab3bd91ffd09132c9bf29f1c57bdf84d261c7c0101a91a398a0a"
         }
       },
       "projects": [
@@ -1708,6 +1756,11 @@
           "commit": "498b3de1a06e8cd87b2f9d49d1d8a23ebba5cc5a"
         },
         {
+          "path": "external/avb",
+          "url": "https://android.googlesource.com/platform/external/avb",
+          "commit": "ba2dec4b035b0a3b61c5f8f8a74d86bcd450b1ee"
+        },
+        {
           "path": "external/bcc",
           "url": "https://android.googlesource.com/platform/external/bcc",
           "commit": "79791945c2f1db4a6b2a1443524f3f5d19338609"
@@ -1760,6 +1813,14 @@
           ]
         },
         {
+          "path": "external/e2fsprogs",
+          "url": "https://android.googlesource.com/platform/external/e2fsprogs",
+          "commit": "3eb17241db7cd4408cc1bce9d25b602465ace8ff",
+          "cone": [
+            "lib"
+          ]
+        },
+        {
           "path": "external/eigen",
           "url": "https://android.googlesource.com/platform/external/eigen",
           "commit": "711c7cdce03a5e52d73f6f85bbe198324bfccc0b"
@@ -1783,6 +1844,11 @@
             "expat/lib",
             "lib"
           ]
+        },
+        {
+          "path": "external/fec",
+          "url": "https://android.googlesource.com/platform/external/fec",
+          "commit": "90857deb7973c0ca24c79b9c1809fc9667f32c4f"
         },
         {
           "path": "external/fft2d",
@@ -2448,6 +2514,14 @@
           ]
         },
         {
+          "path": "external/squashfs-tools",
+          "url": "https://android.googlesource.com/platform/external/squashfs-tools",
+          "commit": "0f1afb009e699504301b3c670fe00a679c5192ad",
+          "cone": [
+            "squashfs-tools"
+          ]
+        },
+        {
           "path": "external/starlark-go",
           "url": "https://android.googlesource.com/platform/external/starlark-go",
           "commit": "4947cdc739c985f6d86941e22894f5cefe7c9e9a"
@@ -2917,6 +2991,7 @@
             "debuggerd/include",
             "include",
             "libappfuse",
+            "libcrypto_utils",
             "libcutils",
             "libgrallocusage",
             "libpackagelistparser",
@@ -2934,6 +3009,27 @@
             "property_service/libpropertyinfoserializer",
             "toolbox"
           ]
+        },
+        {
+          "path": "system/extras",
+          "url": "https://android.googlesource.com/platform/system/extras",
+          "commit": "1289e9b3f282909eec6e80414e14dcc207bda439",
+          "cone": [
+            "ext4_utils",
+            "libfec",
+            "libfscrypt",
+            "squashfs_utils"
+          ]
+        },
+        {
+          "path": "system/fs/fs_mgr",
+          "url": "https://android.googlesource.com/platform/system/fs/fs_mgr",
+          "commit": "157112fcbaa00b6e84c63146cfde249c56cd652c"
+        },
+        {
+          "path": "system/gsid",
+          "url": "https://android.googlesource.com/platform/system/gsid",
+          "commit": "35a92d40f529b605fad8ff622691e76901044cc8"
         },
         {
           "path": "system/hardware/interfaces",

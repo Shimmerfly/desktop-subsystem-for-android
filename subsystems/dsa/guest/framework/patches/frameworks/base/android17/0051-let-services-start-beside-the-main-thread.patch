@@ -328,7 +328,7 @@ diff --git a/services/core/java/com/android/server/SystemServiceManager.java b/s
 +        final List<ServicesBeside.Step> steps = beside.join();
 +        for (int i = steps.size() - 1; i >= 0; i--) {
 +            final ServicesBeside.Step step = steps.get(i);
-+            mServices.addAll(step.place, step.started);
++            if (!step.started.isEmpty()) mServices.addAll(step.place, step.started);
 +            for (SystemService service : step.started) {
 +                mServiceClassnames.add(service.getClass().getName());
 +            }
