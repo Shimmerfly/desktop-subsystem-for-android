@@ -281,7 +281,10 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   anchor it has looked up, so the agent (`network/HostCertificates.kt`) sends
   `KeyChain.ACTION_TRUST_STORE_CHANGED`. The activity manager then has every process reset its
   network security config and TrustManager, and a root the host took away stops being trusted
-  at once. It is a protected broadcast, which the agent may send as a persistent app.
+  at once. It is a protected broadcast, which the agent may send as a persistent app. The daemon
+  hands the agent the host's word only when it changed the certificates under running processes:
+  each process that is told makes a TrustManager with three threads that never end, whether or
+  not it ever opens a secure connection.
 - **Host sleep.** When the host wakes from sleep it sends `HostSleep` with its wall clock, and
   the agent sets the guest's time to it with `AlarmManager.setTime` (the privileged
   `SET_TIME` permission), since the guest's clock stood still or drifted while the host slept.

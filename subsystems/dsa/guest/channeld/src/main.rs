@@ -587,9 +587,11 @@ mod daemon {
 
     /// Makes Android's system certificates hold the root certificates the host added, and no
     /// other of the host's: in the tmpfs folders `dsa-cacerts.rc` binds over Android's, so
-    /// every app sees the change at once.
+    /// every app sees the change at once. Says what changed.
     #[cfg(target_os = "android")]
-    fn install_host_certificates(certificates: &dsa_protocol::control::HostCertificates) {
+    fn install_host_certificates(
+        certificates: &dsa_protocol::control::HostCertificates,
+    ) -> dsa_guest_channeld::cacerts::Report {
         use dsa_guest_channeld::cacerts::Installer;
         let wanted = if certificates.enabled {
             certificates.certificates.clone()
@@ -607,11 +609,16 @@ mod daemon {
         for problem in &report.problems {
             say!("the host's root certificates: {problem}");
         }
+        report
     }
 
     /// Off Android there are no system certificate folders to add to.
     #[cfg(not(target_os = "android"))]
-    fn install_host_certificates(_certificates: &dsa_protocol::control::HostCertificates) {}
+    fn install_host_certificates(
+        _certificates: &dsa_protocol::control::HostCertificates,
+    ) -> dsa_guest_channeld::cacerts::Report {
+        Default::default()
+    }
 
     /// This process's user, groups and SELinux context, as the kernel reports them, for a
     /// message about a file it could not read.
