@@ -6317,6 +6317,61 @@ def early_flags_problems(flags_rc, init_rc):
     return problems
 
 
+# For measuring: a start with two zygotes, androidboot.hardware.dsa_zygotes=dsa_zygotes on the kernel
+# command line. One forks system_server as soon as ART runs and preloads nothing for the apps; the
+# other preloads and starts the apps, as today's one does after its preload. init reads the script
+# of the zygotes by name, so one image makes both starts.
+ZYGOTE_RC = "SYSTEM/etc/init/hw/init.zygote64.rc"
+TWO_ZYGOTES_RC = "SYSTEM/etc/init/hw/init.dsa_zygotes.rc"
+ZYGOTE_IMPORT = "import /system/etc/init/hw/init.${ro.zygote}.rc"
+ZYGOTES_IMPORT = "import /system/etc/init/hw/init.${ro.boot.hardware.dsa_zygotes:-zygote64}.rc"
+
+
+def with_zygotes_chosen(init_rc):
+    """The system's init.rc with the script of the zygotes chosen by the kernel command line."""
+    lines = init_rc.splitlines()
+    if lines.count(ZYGOTE_IMPORT) != 1:
+        raise ValueError("init.rc does not import the zygote's script by its name")
+    lines[lines.index(ZYGOTE_IMPORT)] = ZYGOTES_IMPORT
+    return "\n".join(lines) + "\n"
+
+
+def two_zygotes_rc(rc):
+    """The published build's script of its one zygote, made one of two. The zygote that starts
+    system_server keeps the service's name and all it restarts, so a dead system_server still
+    ends it and starts everything again, the other zygote too. The other one has the socket that
+    apps are asked for on. init listens on it from the start: whoever asks before the zygote has
+    preloaded waits for it rather than being refused."""
+    text, line = [], ""
+    for line in rc.splitlines():
+        if line.startswith("service zygote "):
+            if not line.endswith(" --zygote --start-system-server --socket-name=zygote"):
+                raise ValueError(f"the zygote's service is not the known one: {line}")
+            other = line.replace(" --start-system-server", "", 1).replace("service zygote ", "service zygote_secondary ", 1)
+            line = line[:-len("zygote")] + "zygote_secondary --enable-lazy-preload"
+        line = line.replace("socket zygote stream ", "socket zygote_secondary stream ")
+        line = line.replace("socket usap_pool_primary ", "socket usap_pool_secondary ")
+        text.append(line)
+        if line.strip() == "onrestart restart audioserver":
+            text.append("    onrestart restart zygote_secondary")
+    made = "\n".join(text)
+    for part in ("--socket-name=zygote_secondary --enable-lazy-preload", "socket zygote_secondary stream 660",
+                 "socket usap_pool_secondary stream 660", "onrestart restart zygote_secondary"):
+        if part not in made:
+            raise ValueError(f"the zygote's service has no place for {part}")
+    return made + f"""
+
+{other}
+    class main
+    priority -20
+    user root
+    group root readproc reserved_disk
+    socket zygote stream+listen 660 root system
+    socket usap_pool_primary stream 660 root system
+    task_profiles ProcessCapacityHigh MaxPerformance
+"""
+
+
 def zygote_first_problems(names, read):
     """What an image that loads the network's BPF programs after it starts the zygote lacks for
     system_server to wait for them."""
@@ -9097,6 +9152,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         widevine_hal = needs_widevine_hal_policy(
             zin.read(vendor_policy_name).decode(errors="replace") if vendor_policy_name in names else None)
         added_fs_config = {}
+        if ZYGOTE_RC in names:
+            added_fs_config[SYSTEM_FS_CONFIG] = [f"{fs_config_path(TWO_ZYGOTES_RC)} 0 0 644 capabilities=0x0"]
         if reach:
             for config, rules in ARM_TRANSLATION_REACH_FS_CONFIG.items():
                 added_fs_config.setdefault(config, []).extend(rules)
@@ -9525,6 +9582,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 # framework's system_server waits for them.
                 data = with_zygote_first(
                     data, waits_for_network_programs((framework or {}).get(ANDROID_RUNTIME)))
+                if ZYGOTE_RC in names:
+                    data = with_zygotes_chosen(data)
                 if channeld_payload is not None:
                     data = with_cacerts_early(with_boot_told_first(data))
                 data = data.encode()
@@ -9573,6 +9632,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         for target, source_file in GAPPS_PROPS.items():
             zout.writestr(target, source_file.read_bytes())
         zout.writestr(GAPPS_COMPILE_SCRIPT, (HERE / "gapps-compile.sh").read_bytes())
+        if ZYGOTE_RC in names:
+            zout.writestr(TWO_ZYGOTES_RC, two_zygotes_rc(zin.read(ZYGOTE_RC).decode()))
         zout.writestr(APP_MEMORY_RC, (HERE / "dsa-app-memory.rc").read_bytes())
         zout.writestr(APP_COMPILE_SCRIPT, (HERE / "app-compile.sh").read_bytes())
         zout.writestr(DATA_RC, (HERE / "dsa-data.rc").read_bytes())
