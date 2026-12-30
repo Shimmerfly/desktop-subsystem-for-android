@@ -471,6 +471,10 @@ that is updated is drawn again. The files of an app go once the list no longer h
 and icon of an app's window (`AppInfo`) are kept the same way. When they are not there yet they
 are read on a thread of their own, and the task is reported before them.
 
+The threads that read apps and memory end 30 seconds after their last read. The last one to end
+collects the agent's garbage and has its native heap give back what is free
+(`memory/FreeHeap.kt`), so what a read had used for a moment does not stay with the agent.
+
 An app that only turns a receiver or a service of its own on or off, as libraries do when they
 start, does not have the list read again: nothing of the list can change by it.
 

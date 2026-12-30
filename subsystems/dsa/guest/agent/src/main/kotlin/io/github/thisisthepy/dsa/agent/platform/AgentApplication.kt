@@ -6,6 +6,7 @@ import android.os.Process
 import io.github.thisisthepy.dsa.agent.Agent
 import io.github.thisisthepy.dsa.agent.OnFirstUse
 import io.github.thisisthepy.dsa.agent.R
+import io.github.thisisthepy.dsa.agent.memory.FreeHeap
 import io.github.thisisthepy.dsa.agent.tasks.KeptDrawings
 import io.github.thisisthepy.dsa.agent.tasks.TaskTokens
 import io.github.thisisthepy.dsa.agent.trace.FrameStatsTrace
@@ -51,13 +52,15 @@ class AgentApplication : Application() {
         } else {
             null
         }
+        // What the two below read takes memory for a moment, which goes back as the last of them ends.
+        val freeHeap = FreeHeap(log, AndroidFreeHeap::letGo)
         val slowReads = java.util.concurrent.ThreadPoolExecutor(
             0,
             1,
             SLOW_READS_IDLE_SECONDS,
             java.util.concurrent.TimeUnit.SECONDS,
             java.util.concurrent.LinkedBlockingQueue(),
-        ) { work -> Thread(work, "dsa-agent-reads") }
+        ) { work -> Thread(freeHeap.after(work), "dsa-agent-reads") }
         // The name and icon an app's window waits for are read on another, so they wait behind none
         // of those. It ends the same way.
         val appInfoReads = java.util.concurrent.ThreadPoolExecutor(
@@ -67,9 +70,10 @@ class AgentApplication : Application() {
             java.util.concurrent.TimeUnit.SECONDS,
             java.util.concurrent.LinkedBlockingQueue(),
         ) { work ->
+            val reads = freeHeap.after(work)
             Thread({
                 Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
-                work.run()
+                reads.run()
             }, "dsa-app-info")
         }
         // The icons as the windows have them, and as the list of installed apps has them.
