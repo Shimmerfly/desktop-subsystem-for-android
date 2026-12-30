@@ -5959,6 +5959,11 @@ SIGNING_ENDS = ["wait_for_prop odsign.key.done 1", "setprop keystore.boot_level 
 # need them after that is the keystore, which late-fs starts.
 FLAGS_RC = "SYSTEM/etc/init/aconfigd.rc"
 FLAGS_SERVICE = "system_aconfigd_platform_init"
+# Android 17's own run for them at early-init, and the first program that could ask for a flag after it: init.rc
+# starts the log before any other service. What early-init and init do until then is init's own work, and BoringSSL's
+# self tests, which ask for none.
+EARLY_FLAGS_SERVICE = "early_system_aconfigd_platform_init"
+FIRST_SERVICE = ("on init", "start logd")
 # What runs from an APEX that can be updated. None starts before the keystore gave KeyMint the hashes of the
 # modules: code of a module could otherwise say something else there of what the device runs.
 MODULE_HASH = "wait_for_prop keystore.module_hash.sent true"
@@ -5988,16 +5993,45 @@ def with_self_tests_beside(rc):
     return "\n".join(lines) + "\n"
 
 
-def with_flags_beside(flags_rc):
-    """The flags' script with init going on beside the program it waited for at post-fs. One that does not run it
-    there is returned as it is."""
+def early_flags_go_beside(flags_rc, init_rc):
+    """Whether init can go on beside the flags' program of early-init: it runs one there, and init.rc says where
+    the first service starts, which is where it has to be waited for."""
+    section, command = FIRST_SERVICE
+    return (any(trigger == "on early-init" and
+                {f"exec_start {EARLY_FLAGS_SERVICE}", f"start {EARLY_FLAGS_SERVICE}"} & set(commands)
+                for trigger, commands in rc_sections(flags_rc)) and
+            any(trigger == section and command in commands for trigger, commands in rc_sections(init_rc)))
+
+
+def with_early_flags_waited(init_rc):
+    """The system's init.rc with a wait for the flags' program of early-init right before the first service. One
+    that has it is returned as it is."""
+    wait = f"    wait_for_prop init.svc.{EARLY_FLAGS_SERVICE} stopped"
+    lines = init_rc.splitlines()
+    if wait in lines:
+        return init_rc
+    section = None
+    for at, line in enumerate(lines):
+        if line.startswith(("on ", "service ", "import ")):
+            section = line.strip()
+        elif (section, line.strip()) == FIRST_SERVICE:
+            lines.insert(at, wait)
+            return "\n".join(lines) + "\n"
+    raise ValueError(f'init.rc has no "{FIRST_SERVICE[1]}" to wait for the early flags before')
+
+
+def with_flags_beside(flags_rc, early=False):
+    """The flags' script with init going on beside the program it waited for at post-fs, and with `early` beside the
+    one it waited for at early-init. One that does not run them there is returned as it is."""
+    beside = {"on post-fs": FLAGS_SERVICE, **({"on early-init": EARLY_FLAGS_SERVICE} if early else {})}
     lines = []
     section = None
     for line in flags_rc.splitlines():
         if line.startswith(("on ", "service ", "import ")):
             section = line.strip()
-        if section == "on post-fs" and line.strip() == f"exec_start {FLAGS_SERVICE}":
-            lines += [f"    setprop init.svc.{FLAGS_SERVICE} stopped", f"    start {FLAGS_SERVICE}"]
+        service = beside.get(section)
+        if service and line.strip() == f"exec_start {service}":
+            lines += [f"    setprop init.svc.{service} stopped", f"    start {service}"]
         else:
             lines.append(line)
     return "\n".join(lines) + "\n"
@@ -6196,8 +6230,9 @@ def work_beside_problems(names, read):
         problems += endless_waits(INIT_RC, sections, CLASS_PATH)
         problems += module_code_problems(late)
         if FLAGS_RC in names:
-            problems += flags_problems(rc_sections(read(FLAGS_RC).decode(errors="replace")),
-                                       commands.get("on late-fs", []))
+            flags = read(FLAGS_RC).decode(errors="replace")
+            problems += flags_problems(rc_sections(flags), commands.get("on late-fs", []))
+            problems += early_flags_problems(flags, read(INIT_RC).decode(errors="replace"))
     return problems
 
 
@@ -6232,6 +6267,28 @@ def flags_problems(flags, late_fs):
                         "whose flags they read")
     if not starts and wait in late_fs:
         problems.append(f"init.rc waits for {FLAGS_SERVICE}, which nothing starts, for ever")
+    return problems
+
+
+def early_flags_problems(flags_rc, init_rc):
+    """What is wrong with how init waits for the flags' program of early-init."""
+    early = [command for trigger, commands in rc_sections(flags_rc) if trigger == "on early-init" for command in commands]
+    section, first = FIRST_SERVICE
+    init = [command for trigger, commands in rc_sections(init_rc) if trigger == section for command in commands]
+    ahead = init[:init.index(first)] if first in init else []
+    starts, wait = f"start {EARLY_FLAGS_SERVICE}", f"wait_for_prop init.svc.{EARLY_FLAGS_SERVICE} stopped"
+    problems = []
+    if f"exec_start {EARLY_FLAGS_SERVICE}" in early and early_flags_go_beside(flags_rc, init_rc):
+        problems.append(f"{FLAGS_RC} waits for {EARLY_FLAGS_SERVICE} in place")
+    if starts in early:
+        if f"setprop init.svc.{EARLY_FLAGS_SERVICE} stopped" not in early[:early.index(starts)]:
+            problems.append(f"{FLAGS_RC} does not say that {EARLY_FLAGS_SERVICE} is stopped before its start, so one "
+                            "init cannot start holds the boot for ever")
+        if wait not in ahead:
+            problems.append(f"init.rc starts its first service without waiting for {EARLY_FLAGS_SERVICE}, whose "
+                            "flags a service may read")
+    elif wait in init:
+        problems.append(f"init.rc waits for {EARLY_FLAGS_SERVICE}, which nothing starts, for ever")
     return problems
 
 
@@ -9180,6 +9237,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     and cellular_app_member(apk) is None}
         # Read here for the same reason: init.rc is changed by it, and is copied after it.
         flags_rc = zin.read(FLAGS_RC).decode() if FLAGS_RC in names else ""
+        early_flags = INIT_RC in names and early_flags_go_beside(flags_rc, zin.read(INIT_RC).decode())
         # The apps of a boot with the computer's SIM, from where the build has them to where only
         # such a boot finds them.
         cellular_members = {name: target for name in sorted(names) if (target := cellular_app_member(name))}
@@ -9428,6 +9486,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 # The Widevine module's image, laid over /vendor/apex before apexd-bootstrap.
                 data = with_work_beside(with_self_tests_beside(with_widevine_early(data.decode())),
                                         flags_go_beside(flags_rc))
+                if early_flags:
+                    data = with_early_flags_waited(data)
                 # The zygote starts before the network's BPF programs are loaded, where the
                 # framework's system_server waits for them.
                 data = with_zygote_first(
@@ -9436,7 +9496,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = with_cacerts_early(with_boot_told_first(data))
                 data = data.encode()
             elif name == FLAGS_RC:
-                data = with_flags_beside(data.decode()).encode()
+                data = with_flags_beside(data.decode(), early_flags).encode()
             elif SELF_TEST_RC.match(name):
                 data = with_self_tests_beside(data.decode()).encode()
             info.compress_type = zipfile.ZIP_STORED

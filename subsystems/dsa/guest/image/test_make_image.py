@@ -10257,7 +10257,7 @@ on early-init
                 self.assertEqual(dict(sections)["on post-fs"], [
                     "mkdir /metadata/aconfig/boot 0775 root system",
                     "setprop init.svc.system_aconfigd_platform_init stopped", "start system_aconfigd_platform_init"])
-                # Android 17 has the flags there for the programs of early-init, which init goes on waiting for.
+                # What Android 17 runs at early-init has a test of its own.
                 self.assertEqual("on early-init" in dict(sections), android == "17")
                 self.assertEqual([s for s in sections if s[0] != "on post-fs"],
                                  [s for s in make_image.rc_sections(flags_rc) if s[0] != "on post-fs"])
@@ -10285,11 +10285,45 @@ on early-init
         self.assertFalse(make_image.flags_go_beside(""))
         self.assertEqual(make_image.with_flags_beside(other), other)
 
+    def test_nfr4_the_early_flags_are_there_before_the_first_service_starts(self):
+        first = "\non init\n    chmod 0660 /sys/power/state\n    start logd\n    start lmkd\n"
+        init = make_image.with_self_tests_beside(make_image.with_work_beside(self.WAITED_17 + first, True))
+        self.assertTrue(make_image.early_flags_go_beside(self.FLAGS_17, init))
+        flags = make_image.with_flags_beside(self.FLAGS_17, True)
+        self.assertEqual(make_image.with_flags_beside(flags, True), flags)
+        self.assertEqual(dict(make_image.rc_sections(flags))["on early-init"], [
+            "mkdir /metadata/aconfig/boot 0775 root system",
+            "setprop init.svc.early_system_aconfigd_platform_init stopped",
+            "start early_system_aconfigd_platform_init"])
+        waited = make_image.with_early_flags_waited(init)
+        self.assertEqual(make_image.with_early_flags_waited(waited), waited)
+        self.assertEqual(dict(make_image.rc_sections(waited))["on init"], [
+            "chmod 0660 /sys/power/state", "wait_for_prop init.svc.early_system_aconfigd_platform_init stopped",
+            "start logd", "start lmkd"])
+
+        def problems(init, flags):
+            files = {make_image.INIT_RC: init.encode(), make_image.FLAGS_RC: flags.encode()}
+            return make_image.work_beside_problems(list(files), files.__getitem__)
+
+        self.assertEqual(problems(waited, flags), [])
+        self.assertIn("without waiting", problems(init, flags)[0])
+        self.assertIn("in place", problems(init, make_image.with_flags_beside(self.FLAGS_17))[0])
+        self.assertIn("for ever", problems(waited, make_image.with_flags_beside(self.FLAGS_16))[0])
+        unsaid = flags.replace("    setprop init.svc.early_system_aconfigd_platform_init stopped\n", "")
+        self.assertIn("for ever", problems(waited, unsaid)[0])
+        # Android 16 runs none that early, and an init.rc that does not say where its first service starts is waited
+        # with as before.
+        self.assertFalse(make_image.early_flags_go_beside(self.FLAGS_16, init))
+        self.assertFalse(make_image.early_flags_go_beside(self.FLAGS_17, self.WAITED_17))
+        with self.assertRaises(ValueError):
+            make_image.with_early_flags_waited(self.WAITED_17)
+
     def test_nfr4_an_image_is_made_whose_flags_script_comes_before_init_rc_or_after(self):
         # A member that was copied into the new archive cannot be read from the old one any more, and what
         # init.rc waits for depends on the other script. The whole way from one archive to the other, therefore.
         for android, flags_rc, waited in [("16", self.FLAGS_16, self.WAITED_16), ("17", self.FLAGS_17, self.WAITED_17)]:
-            scripts = {make_image.FLAGS_RC: flags_rc, make_image.INIT_RC: waited + self.ANDROID_17_INIT_RC}
+            first = "\non init\n    start logd\n"
+            scripts = {make_image.FLAGS_RC: flags_rc, make_image.INIT_RC: waited + self.ANDROID_17_INIT_RC + first}
             for names in (list(scripts), list(reversed(scripts))):
                 with self.subTest(android=android, first=names[0]), tempfile.TemporaryDirectory() as tmp:
                     source, modified = Path(tmp) / "target-files.zip", Path(tmp) / "modified.zip"
@@ -10306,11 +10340,14 @@ on early-init
                     make_image.modify(source, modified, channeld=daemon)
                     with zipfile.ZipFile(modified) as archive:
                         self.assertEqual(archive.read(make_image.FLAGS_RC).decode(),
-                                         make_image.with_flags_beside(flags_rc))
+                                         make_image.with_flags_beside(flags_rc, android == "17"))
                         sections = make_image.rc_sections(archive.read(make_image.INIT_RC).decode())
                         late = next(commands for trigger, commands in sections if trigger == "on late-fs")
                         self.assertIn("wait_for_prop init.svc.system_aconfigd_platform_init stopped",
                                       late[:late.index("class_start early_hal")])
+                        self.assertEqual("wait_for_prop init.svc.early_system_aconfigd_platform_init stopped" in
+                                         [command for _, commands in sections for command in commands],
+                                         android == "17")
                         self.assertEqual(archive.read(make_image.DATA_DISK_RC),
                                          Path(make_image.__file__).with_name("dsa-data-disk.rc").read_bytes())
                         self.assertIn("system/etc/init/dsa-data-disk.rc 0 0 644 capabilities=0x0",
