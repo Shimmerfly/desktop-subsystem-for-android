@@ -330,32 +330,120 @@ static bool __init finds_the_holder(void)
  *
  * Whoever only looks at a processor finds it running each time, and who does nothing but wait for it does
  * so until it has looked long enough, and then again from the start.
+ *
+ * The processor looked at is the test's own: what another one does meanwhile would count for it.
  */
 static bool __init gives_up(void)
 {
-	unsigned int looks, tries;
-	bool only_looks = true, waits = false;
+	unsigned int looks, times;
+	bool only_looks = true, waits = true;
+	unsigned long flags;
+	int cpu;
 
-	/* An interrupt may look for itself meanwhile, so it is tried a few times. */
-	for (tries = 0; tries < 5 && !waits; tries++) {
-		preempt_disable();
-		cpu_relax();
-		cpu_relax();
-		for (looks = 0; looks < 2 * HOSTED_OWNER_LOOKS; looks++)
-			only_looks &= !vcpu_is_preempted(0);
-		cpu_relax();
-		cpu_relax();
-		for (looks = 1; !vcpu_is_preempted(0) && looks < 4 * HOSTED_OWNER_LOOKS; looks++)
+	/* An interrupt may look for itself. */
+	local_irq_save(flags);
+	cpu = raw_smp_processor_id();
+	cpu_relax();
+	cpu_relax();
+	for (looks = 0; looks < 2 * HOSTED_OWNER_LOOKS; looks++)
+		only_looks &= !vcpu_is_preempted(cpu);
+	cpu_relax();
+	cpu_relax();
+	for (times = 0; times < 2; times++) {
+		for (looks = 1; !vcpu_is_preempted(cpu) && looks < 4 * HOSTED_OWNER_LOOKS; looks++)
 			cpu_relax();
-		waits = looks == HOSTED_OWNER_LOOKS;
-		preempt_enable();
+		waits &= looks == HOSTED_OWNER_LOOKS;
+		cpu_relax();
 	}
+	local_irq_restore(flags);
 	return only_looks && waits;
+}
+
+/*
+ * nfr4_who_stands_in_a_row_waits_awake_while_the_one_before_does
+ *
+ * Another processor waits awake itself. Who waits behind it does so for as long as that one does, and no longer.
+ *
+ * The host may keep the other one from running at any time, and the kernel may have it run another task: to give up is
+ * right then. So nothing here goes by how long anything takes. The other one counts how often it looked, and this one
+ * reads that around each wait: it may not give up where the other one looked in between, and has to where it did not.
+ */
+static int looks_on(void *unused)
+{
+	while (!kthread_should_stop()) {
+		/* It never waits for this one: nobody but this task looks at it. */
+		(void)vcpu_is_preempted(raw_smp_processor_id());
+		cpu_relax();
+		cond_resched();
+	}
+	return 0;
+}
+
+static const char *__init waits_in_a_row(void)
+{
+	unsigned int cpu, looks, before, after_first, before_last, after, stayed = 0;
+	const char *wrong = NULL;
+	struct task_struct *other;
+	unsigned long flags;
+	bool gives_up;
+
+	/* The test may have only one processor: there is no row then. */
+	cpu = cpumask_any_but(cpu_online_mask, raw_smp_processor_id());
+	if (cpu >= nr_cpu_ids)
+		return NULL;
+	other = kthread_create_on_cpu(looks_on, NULL, cpu, "hosted_looks/%u");
+	if (IS_ERR(other))
+		return "no task to wait behind";
+	wake_up_process(other);
+	/* Until it was seen to look in the middle of a wait, however long it takes to run. */
+	while (!wrong && stayed < 16) {
+		cond_resched();
+		local_irq_save(flags);
+		/* This task may have come to that processor itself. */
+		if (raw_smp_processor_id() == cpu) {
+			local_irq_restore(flags);
+			schedule_timeout_uninterruptible(1);
+			continue;
+		}
+		/* More than one pause: a wait begins. */
+		cpu_relax();
+		cpu_relax();
+		before = hosted_test_looks(cpu);
+		gives_up = vcpu_is_preempted(cpu);
+		after_first = hosted_test_looks(cpu);
+		for (looks = 1; looks < HOSTED_OWNER_LOOKS - 1 && !gives_up; looks++) {
+			cpu_relax();
+			gives_up = vcpu_is_preempted(cpu);
+		}
+		if (gives_up) {
+			local_irq_restore(flags);
+			wrong = "who waits behind another gives up before it looked long enough";
+			break;
+		}
+		before_last = hosted_test_looks(cpu);
+		cpu_relax();
+		gives_up = vcpu_is_preempted(cpu);
+		after = hosted_test_looks(cpu);
+		local_irq_restore(flags);
+		if (gives_up && after_first != before_last)
+			wrong = "who waits behind one that waits awake goes to sleep all the same";
+		else if (!gives_up && before == after)
+			wrong = "who waits behind one that does nothing does not go to sleep";
+		else if (!gives_up)
+			stayed++;
+	}
+	kthread_stop(other);
+	return wrong;
 }
 #else
 static bool __init gives_up(void)
 {
 	return true;
+}
+
+static const char *__init waits_in_a_row(void)
+{
+	return NULL;
 }
 #endif
 
@@ -403,6 +491,8 @@ static int __init lock_wait_test(void)
 		wrong = tries();
 	else if (!gives_up())
 		wrong = "who waits awake for a holder gives up at once, or never";
+	else
+		wrong = waits_in_a_row();
 	cost();
 	pr_info("hosted_locks: the longest wait took %llu ns and was passed by %lu times, and %lu waits took more than 1 ms; a processor that waited for nothing stood still for %llu ns at most\n",
 		longest, longest_passed, slow, (u64)atomic64_read(&stood));
