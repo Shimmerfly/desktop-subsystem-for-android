@@ -453,7 +453,7 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         for client in ["system_app", "platform_app", "hal_graphics_composer_server"]:
             if f"(allow {client} dsa_channel_service (service_manager (find)))" not in plat_sepolicy:
                 problems.append(f"plat_sepolicy.cil does not let {client} find the daemon's binder service")
-        # The hwcomposer and the power, health, GNSS and Bluetooth HALs subscribe when
+        # The hwcomposer, dsa-power and the Bluetooth HAL subscribe when
         # servicemanager calls them back with the daemon's registration. The image's own policy
         # names each one's domain: the platform's names neither the composer's nor the power
         # HAL's, and lets the others only through its macros.
@@ -648,9 +648,10 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
                 if entry.get("MaxActivationDepth") != make_image.MEMORY_CGROUP_DEPTH:
                     problems.append(f"{name} has the kernel make a memory control group for each process")
 
-    # DSA's power, health and thermal HALs, one program: without it the host never hears the guest's
-    # power hints, and the guest has no battery.
-    for name, instances in [("dsa-power", ["IPower/default", "IHealth/default", "IThermal/default"])]:
+    # DSA's power, health, thermal and GNSS HALs, one program: without it the host never hears the
+    # guest's power hints, and the guest has no battery and no location of the host's.
+    for name, instances in [("dsa-power", ["IPower/default", "IHealth/default", "IThermal/default",
+                                           "IGnss/default"])]:
         if f"VENDOR/bin/hw/{name}" not in names:
             problems.append(f"VENDOR/bin/hw/{name} is missing from the image")
         if f"VENDOR/etc/init/{name}.rc" not in names:
@@ -664,26 +665,10 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
                          if f"<fqname>{what}</fqname>" not in declared]
         if "META/file_contexts.bin" in names and f"/vendor/bin/hw/{name}".encode() not in z.read("META/file_contexts.bin"):
             problems.append(f"META/file_contexts.bin does not label {name}, so init refuses to start it")
-    for apex in ["com.android.hardware.power", "com.google.cf.health", "com.android.hardware.thermal"]:
+    for apex in ["com.android.hardware.power", "com.google.cf.health", "com.android.hardware.thermal",
+                 "com.google.cf.gnss", "com.android.hardware.gnss"]:
         if f"VENDOR/apex/{apex}.apex" in names:
             problems.append(f"{apex} is still in the image and would serve its HAL too")
-
-    # DSA's GNSS HAL: without it the guest's location is Cuttlefish's made-up one, not the
-    # host's.
-    if "VENDOR/bin/hw/dsa-gnss" not in names:
-        problems.append("VENDOR/bin/hw/dsa-gnss is missing from the image")
-    if "VENDOR/etc/init/dsa-gnss.rc" not in names:
-        problems.append("VENDOR/etc/init/dsa-gnss.rc is missing, so init never starts dsa-gnss")
-    gnss_manifest = "VENDOR/etc/vintf/manifest/dsa-gnss.xml"
-    if gnss_manifest not in names:
-        problems.append(f"{gnss_manifest} is missing, so the GNSS HAL is not declared")
-    elif "<fqname>IGnss/default</fqname>" not in z.read(gnss_manifest).decode():
-        problems.append("dsa-gnss.xml does not declare IGnss/default")
-    if "META/file_contexts.bin" in names and b"/vendor/bin/hw/dsa-gnss" not in z.read("META/file_contexts.bin"):
-        problems.append("META/file_contexts.bin does not label dsa-gnss, so init refuses to start it")
-    for apex in ["com.google.cf.gnss", "com.android.hardware.gnss"]:
-        if f"VENDOR/apex/{apex}.apex" in names:
-            problems.append(f"{apex} is still in the image and would serve the GNSS HAL too")
 
     # DSA's radio HAL, which only a boot with the computer's SIM starts.
     problems += make_image.radio_problems(names, z.read)

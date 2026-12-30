@@ -16,7 +16,7 @@ client="$here/channel_client.cpp"
 failed=0
 
 # The programs that reach the daemon, each by its folder under subsystems/dsa/guest.
-users=(hwcomposer bluetooth gnss power)
+users=(hwcomposer bluetooth power)
 
 # Every channel client in the guest: the shared one, and any a program still keeps of its own,
 # so a copy left behind fails the checks below as well as the one that forbids it.

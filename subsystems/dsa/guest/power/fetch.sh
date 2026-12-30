@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Fetches what the DSA power and health HALs build against, at pinned revisions, into
+# Fetches what the DSA power, health, thermal, GNSS and fingerprint HALs build against, at pinned revisions, into
 # .scratch/:
 #
 # - the frozen AIDL definitions of the HALs they serve (power version 5, health version 3,
-#   fingerprint version 4 and shared secret version 1, the versions the compatibility matrix of
+#   thermal version 3, GNSS version 4, fingerprint version 4 and shared secret version 1, the versions the compatibility matrix of
 #   every supported image accepts) and the packages they import;
 # - BoringSSL's headers, for the platform's libcrypto, which the fingerprint HAL links for
 #   KeyMint's shared HMAC key;
@@ -32,6 +32,7 @@ git -C "$interfaces_dir" sparse-checkout set --no-cone \
     'power/aidl/aidl_api/android.hardware.power/5/' \
     'health/aidl/aidl_api/android.hardware.health/3/' \
     'thermal/aidl/aidl_api/android.hardware.thermal/3/' \
+    'gnss/aidl/aidl_api/android.hardware.gnss/4/' \
     'common/aidl/aidl_api/android.hardware.common/2/' \
     'common/fmq/aidl/aidl_api/android.hardware.common.fmq/1/' \
     'biometrics/fingerprint/aidl/aidl_api/android.hardware.biometrics.fingerprint/4/' \
