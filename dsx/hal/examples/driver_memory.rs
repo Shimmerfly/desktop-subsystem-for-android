@@ -104,8 +104,12 @@ mod windows_only {
     /// What a program that draws gives a queue at a time, and a large one.
     const FEW: usize = 4;
     const MANY: usize = 64;
-    /// How many times each command buffer binds its pipeline and runs it.
-    const RUNS: usize = 2000;
+    /// How many times each command buffer binds its pipeline and runs it: as a frame of an app has them, and
+    /// very many. What a buffer keeps grows with it.
+    const SMALL: usize = 20;
+    const LARGE: usize = 2000;
+    /// How many pools of two buffers each device gets beside: gfxstream makes one for each window buffer.
+    const POOLS: usize = 8;
 
     #[repr(C)]
     struct Application {
@@ -386,8 +390,8 @@ mod windows_only {
         heap: HANDLE,
         callbacks: Option<Box<Callbacks>>,
         made: [Handle; 4],
-        /// The pool its command buffers are from, or 0.
-        pool: Handle,
+        /// The pools its command buffers are from. The last one, 0 until it is made, gives the next ones.
+        pools: Vec<Handle>,
     }
 
     impl Device {
@@ -397,7 +401,7 @@ mod windows_only {
     }
 
     /// What is done with a pool of command buffers.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq)]
     enum Ends {
         Reset,
         Trimmed,
@@ -486,12 +490,18 @@ mod windows_only {
                     .iter_mut()
                     .for_each(|device| vulkan.use_device(device));
                 step(&format!("round {round}: each with a pipeline"), began);
-                for count in [FEW, MANY] {
+                let began = Instant::now();
+                for device in &mut devices {
+                    for _ in 0..POOLS {
+                        device.pools.push(0);
+                        vulkan.submits(device, 2, 1);
+                    }
+                }
+                step(&format!("round {round}: {POOLS} pools of 2 each"), began);
+                for (count, runs) in [(FEW, SMALL), (MANY, SMALL), (FEW, LARGE), (MANY, LARGE)] {
                     let began = Instant::now();
-                    devices
-                        .iter_mut()
-                        .for_each(|device| vulkan.submits(device, count));
-                    step(&format!("round {round}: each ran {count} buffers"), began);
+                    (devices.iter_mut()).for_each(|device| vulkan.submits(device, count, runs));
+                    step(&format!("round {round}: {count} ran {runs} each"), began);
                 }
                 for (name, ends) in [
                     ("reset", Ends::Reset),
@@ -615,7 +625,7 @@ mod windows_only {
                     heap,
                     callbacks,
                     made: [0; 4],
-                    pool: 0,
+                    pools: Vec::new(),
                 };
                 let code = call!(
                     self.get,
@@ -733,12 +743,14 @@ mod windows_only {
             }
         }
 
-        /// Runs `count` command buffers on the device's queue, from a pool that stays, and waits for them.
-        unsafe fn submits(&self, made: &mut Device, count: usize) {
+        /// Runs `count` command buffers that run the pipeline `runs` times each on the device's queue, from a pool that stays, and waits for them.
+        unsafe fn submits(&self, made: &mut Device, count: usize, runs: usize) {
             let (get, device, calls) = (self.device_function, made.device, made.callbacks());
             // SAFETY: the structures live across the calls, and the queue is done before this returns.
             unsafe {
-                if made.pool == 0 {
+                if made.pools.last().is_none_or(|&pool| pool == 0) {
+                    made.pools.pop();
+                    let mut pool = 0;
                     // Each buffer may be begun again, as those of the guest's programs.
                     let make = MakePool {
                         kind: POOL,
@@ -754,14 +766,15 @@ mod windows_only {
                         device,
                         &make,
                         calls,
-                        &mut made.pool
+                        &mut pool
                     );
                     ok("vkCreateCommandPool", code);
+                    made.pools.push(pool);
                 }
                 let make = MakeBuffers {
                     kind: BUFFERS,
                     next: null(),
-                    pool: made.pool,
+                    pool: made.pools[made.pools.len() - 1],
                     level: 0,
                     count: count as u32,
                 };
@@ -792,7 +805,7 @@ mod windows_only {
                         &begin
                     );
                     ok("vkBeginCommandBuffer", code);
-                    for _ in 0..RUNS {
+                    for _ in 0..runs {
                         call!(
                             get,
                             device,
@@ -859,44 +872,48 @@ mod windows_only {
             let (get, device, calls) = (self.device_function, made.device, made.callbacks());
             // SAFETY: the queue is done with every buffer of the pool.
             unsafe {
-                match ends {
-                    // The pool keeps what it has for the next buffers.
-                    Ends::Reset => {
-                        let code = call!(
-                            get,
-                            device,
-                            c"vkResetCommandPool",
-                            (Handle, Handle, u32),
-                            device,
-                            made.pool,
-                            0
-                        );
-                        ok("vkResetCommandPool", code);
-                    }
-                    Ends::Trimmed => {
-                        call!(
-                            get,
-                            device,
-                            c"vkTrimCommandPool",
-                            (Handle, Handle, u32),
-                            device,
-                            made.pool,
-                            0
-                        );
-                    }
-                    Ends::Destroyed => {
-                        call!(
-                            get,
-                            device,
-                            c"vkDestroyCommandPool",
-                            (Handle, Handle, *const Callbacks),
-                            device,
-                            made.pool,
-                            calls
-                        );
-                        made.pool = 0;
+                for &pool in &made.pools {
+                    match ends {
+                        // The pool keeps what it has for the next buffers.
+                        Ends::Reset => {
+                            let code = call!(
+                                get,
+                                device,
+                                c"vkResetCommandPool",
+                                (Handle, Handle, u32),
+                                device,
+                                pool,
+                                0
+                            );
+                            ok("vkResetCommandPool", code);
+                        }
+                        Ends::Trimmed => {
+                            call!(
+                                get,
+                                device,
+                                c"vkTrimCommandPool",
+                                (Handle, Handle, u32),
+                                device,
+                                pool,
+                                0
+                            );
+                        }
+                        Ends::Destroyed => {
+                            call!(
+                                get,
+                                device,
+                                c"vkDestroyCommandPool",
+                                (Handle, Handle, *const Callbacks),
+                                device,
+                                pool,
+                                calls
+                            );
+                        }
                     }
                 }
+            }
+            if ends == Ends::Destroyed {
+                made.pools.clear();
             }
         }
 
