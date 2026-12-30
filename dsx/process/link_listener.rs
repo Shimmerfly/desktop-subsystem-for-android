@@ -21,6 +21,8 @@ mod host;
 pub use dsx_kernel::links::Keeper;
 #[cfg(not(windows))]
 pub use host::peer_process;
+#[cfg(unix)]
+pub use host::take_memory;
 #[cfg(windows)]
 pub use host::{accept_any, handed};
 pub use host::{connect, connect_passing, LinkListener};
