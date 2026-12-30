@@ -554,6 +554,21 @@ enum shared {
 	SHARED_NONE,
 };
 
+#ifdef CONFIG_USERFAULTFD
+/*
+ * The table for the entry of `address`, which is made where there is none: a step of a walk goes over several. NULL
+ * when there is no memory for it.
+ */
+static pmd_t *table_for(struct mm_struct *mm, unsigned long address)
+{
+	p4d_t *p4d = p4d_alloc(mm, pgd_offset(mm, address), address);
+	pud_t *pud = p4d ? pud_alloc(mm, p4d, address) : NULL;
+	pmd_t *pmd = pud ? pmd_alloc(mm, pud, address) : NULL;
+
+	return pmd && !pte_alloc(mm, pmd) ? pmd : NULL;
+}
+#endif
+
 /*
  * Has the process have the page at `at` of the shared memory of `vma`, a new one if it has none yet. After
  * one that was new only another new one comes: the walk may give back what it brought, and only that.
@@ -577,7 +592,7 @@ static enum shared comes_shared(struct vm_area_struct *vma, unsigned long at, st
 	}
 	if (!run->left && !hosted_run_takes_shared(run, (run->to - at) >> PAGE_SHIFT))
 		return SHARED_NONE;
-	pmd = mm_find_pmd(vma->vm_mm, at);
+	pmd = table_for(vma->vm_mm, at);
 	if (!pmd)
 		return SHARED_NONE;
 	/* It is the memory's, or is let go of when another process was there just before. */

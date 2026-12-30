@@ -235,6 +235,16 @@ static void has(const char *pages, word from, word to, int written, const char *
 	}
 }
 
+static void fails_at(const char *what, word used, word is)
+{
+	say("walks: ");
+	say_number(used);
+	say(" pages were written in order, and ");
+	say_number(is);
+	say(" are there\n");
+	fail(what);
+}
+
 static void in_order(void)
 {
 	word all = 32 * MIB / PAGE, written, unused = 0;
@@ -787,7 +797,7 @@ static void goes_on(char *pages, const char *what)
 		if (used++ < all / 2 + 100)
 			writes(pages, used - 1, used);
 		else
-			fail("a walk brought too little before a rest");
+			fails_at("a walk brought too little before a rest", used, there(pages, all));
 	/* These are there already: the kernel does not hear of them. */
 	writes(pages, used, used + 30);
 	used += 30;
@@ -798,7 +808,7 @@ static void goes_on(char *pages, const char *what)
 		if (more < 100)
 			writes(pages, used, used + 1);
 		else
-			fail(what);
+			fails_at(what, used, there(pages, all));
 	has(pages, 0, used, 1, "a walk that went on after a rest lost some");
 	unmap(pages, all);
 }
@@ -844,7 +854,7 @@ static void shared(void)
 		if (used++ < all / 2 + 300)
 			writes(pages, used - 1, used);
 		else
-			fail("a walk through shared memory brought too little");
+			fails_at("a walk through shared memory brought too little", used, there(pages, all));
 	/* A Linux host answers it, by what it has given memory to: walks.sh asks for none there. */
 	say("walks: of 60 pages of shared memory that came and that nobody touched ");
 	say_number(in_memory(pages + (used + 2) * PAGE, 60));
