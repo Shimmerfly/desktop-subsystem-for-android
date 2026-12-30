@@ -5,9 +5,12 @@
  * Four tasks for each processor want one lock, and hold it long enough at times that the others sleep.
  * Meanwhile a task on each of some processors takes and lets go of it without a pause, until all the
  * others had it as often as they are to: had one of those to wait for ever, the test would not end.
- * It says how often a waiter was passed by at most.
+ * It says how often a waiter was passed by at most, from before it asked for the lock. The limit that
+ * asm/change_queue.h names begins later, when the waiter has a place: what came while it still waited awake, and
+ * while an interrupt or the host kept it from asking, is counted here too.
  *
- * Then what a lock costs that nobody else wants, beside the generic one, in the same loop.
+ * Then what a lock costs that nobody else wants, beside the generic one, in the same loop and without what a test
+ * kernel looks at beside a lock (hosted_test_one(), hosted_test_lists()).
  *
  * xfr33_who_sleeps_for_a_lock_of_tasks_finds_who_has_it
  *
@@ -42,10 +45,14 @@ static DECLARE_COMPLETION(done);
 
 static void take_turn(bool waits)
 {
-	unsigned long before = READ_ONCE(turns), passed;
+	unsigned long before, passed;
 	int seen;
 
+	/* Another task of the processor may run for long otherwise before this one asks. */
+	preempt_disable();
+	before = READ_ONCE(turns);
 	spin_lock(&one);
+	preempt_enable();
 	if (inside++)
 		atomic_inc(&wrongs);
 	passed = turns++ - before;
@@ -107,8 +114,8 @@ static void __init cost(void)
 	preempt_disable();
 	began = ktime_get_ns();
 	for (i = 0; i < PAIRS; i++) {
-		arch_spin_lock(&own);
-		arch_spin_unlock(&own);
+		hosted_lock_take(hosted_lock_word(&own), hosted_lock_me);
+		hosted_lock_let_go(hosted_lock_word(&own), hosted_lock_me);
 	}
 	ours = ktime_get_ns() - began;
 	began = ktime_get_ns();
