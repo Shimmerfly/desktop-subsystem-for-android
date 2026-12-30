@@ -345,6 +345,31 @@ impl Seats {
         }
     }
 
+    /// The lock that `processor` sleeps for, and who has it as its word says, for a report of one that stands
+    /// still. `None` when it sleeps for none.
+    pub(crate) fn sleeps_for(&self, processor: usize) -> Option<String> {
+        // A lock that somebody sleeps for stays, but one that was got just now may go: only a place says that
+        // somebody waits still, and `got` waits until this is over.
+        let Ok(places) = self.places.try_lock() else {
+            return Some("somebody has the list of those that sleep for locks".to_owned());
+        };
+        let at = (self.seats.get()?.get(processor)?.word).load(Ordering::SeqCst);
+        if !(places.iter()).any(|place| place.word == at && place.index == processor) {
+            return (at != 0).then(|| format!("it sleeps for the word at {at:#x}, with no place"));
+        }
+        // SAFETY: as above.
+        let word = unsafe { &*(at as *const AtomicU32) }.load(Ordering::SeqCst);
+        let who = match word & OWNER {
+            0 => "nobody".to_owned(),
+            owner if owner as usize == processor + 1 => "itself".to_owned(),
+            owner if owner as usize <= self.processors => format!("processor {}", owner - 1),
+            owner => format!("thread {} that is no processor", owner - 1),
+        };
+        Some(format!(
+            "it sleeps for the lock at {at:#x}, whose word is {word:#x}: {who} has it"
+        ))
+    }
+
     /// A task sleeps for what the thread that is inside for `processor` has, and no word here is waited
     /// for. Whether the host kept the thread from running: it is run from here on, until it comes out.
     /// One that nothing keeps back is left as it is, since such a lock may be wanted often.
@@ -441,7 +466,7 @@ impl Seats {
     /// Whoever has the number `me` takes the lock that `word` is, as the kernel's
     /// `hosted_spin_lock_slow()` does. `sleep` is its sleep while the word has a value, for an owner.
     fn take(&self, word: &AtomicU32, me: u32, mut sleep: impl FnMut(u32, u64)) {
-        let (mut place, mut mine) = (false, false);
+        let (mut place, mut mine, mut asked) = (false, false, false);
         let (mut same, mut looks, mut last) = (0, 0, 0);
         loop {
             let seen = word.load(Ordering::SeqCst);
@@ -459,7 +484,8 @@ impl Seats {
                 if !put(word, seen, me | sleeps | count) {
                     continue;
                 }
-                if sleeps != 0 && (place || passed == PASSES) {
+                // One that said that somebody waits, and had no place yet, sees to it that it is so.
+                if sleeps != 0 && (place || asked || passed == PASSES) {
                     self.settle(word, me, false);
                 }
                 return;
@@ -481,6 +507,7 @@ impl Seats {
                 continue;
             }
             if seen & SLEEPS == 0 {
+                asked = true;
                 word.fetch_or(SLEEPS, Ordering::SeqCst);
                 continue;
             }
@@ -664,6 +691,35 @@ mod tests {
         seats.let_go(word, processor as u32 + 1);
     }
 
+    /// A report of a processor that stands still says which lock it sleeps for and who has that, also when it has
+    /// it itself, which is the one case where nobody ever lets it go.
+    #[test]
+    fn nfr5_a_processor_that_sleeps_for_a_lock_says_who_has_it() {
+        for (owner, who) in [
+            (3, "processor 2"),
+            (1, "itself"),
+            (4, "thread 3 that is no processor"),
+        ] {
+            // A processor has one thread for good, so each round has processors of its own.
+            let seats = seats(3);
+            let had = owner | SLEEPS;
+            let lock = AtomicU32::new(had);
+            assert_eq!(seats.sleeps_for(0), None);
+            let says = std::thread::scope(|scope| {
+                scope.spawn(|| seats.wait(0, (&lock, had), 0, None, true));
+                sleeps(&seats, 0, &lock);
+                let says = seats.sleeps_for(0);
+                lock.store(1, Ordering::SeqCst);
+                seats.kick(&lock, ALL);
+                says
+            });
+            let says = says.expect("it sleeps for the lock");
+            assert!(says.ends_with(&format!("{had:#x}: {who} has it")), "{says}");
+            seats.got(0, &lock);
+            assert_eq!(seats.sleeps_for(0), None);
+        }
+    }
+
     #[test]
     fn xfr33_more_waiters_than_processors_each_get_a_lock_that_others_take_without_a_pause() {
         const ROUNDS: usize = 200;
@@ -696,6 +752,45 @@ mod tests {
             }
         });
         assert_eq!(lock.load(Ordering::SeqCst), 0);
+    }
+
+    /// One lets go of the lock just as the other one said that it is about to sleep. Whichever of the two is
+    /// faster, once nobody waits any more the word says nothing: who only tries a lock looks for that.
+    #[test]
+    fn xfr33_a_lock_that_nobody_waits_for_says_so() {
+        const ROUNDS: usize = 20_000;
+        let seats = seats(2);
+        let lock = AtomicU32::new(0);
+        let both = std::sync::Barrier::new(2);
+        // Told at the end: the other one would wait for ever for one that gave up between.
+        let mut left = None;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..ROUNDS {
+                    both.wait();
+                    take(&seats, &lock, 1);
+                    let_go(&seats, &lock, 1);
+                    both.wait();
+                }
+            });
+            for round in 0..ROUNDS {
+                take(&seats, &lock, 0);
+                both.wait();
+                while lock.load(Ordering::SeqCst) & SLEEPS == 0 {
+                    std::hint::spin_loop();
+                }
+                let_go(&seats, &lock, 0);
+                both.wait();
+                let word = lock.swap(0, Ordering::SeqCst);
+                if word != 0 {
+                    left.get_or_insert((round, word));
+                }
+            }
+        });
+        assert_eq!(
+            left, None,
+            "the first round that left something in the word, and what"
+        );
     }
 
     /// Processor 0 waits for a lock that two others take again and again, and an interrupt comes to it

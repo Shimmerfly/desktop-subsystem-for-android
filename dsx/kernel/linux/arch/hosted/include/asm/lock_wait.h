@@ -77,7 +77,8 @@ static __always_inline void arch_spin_unlock(arch_spinlock_t *lock)
 
 static __always_inline int arch_spin_value_unlocked(arch_spinlock_t lock)
 {
-	return !lock.val.counter;
+	/* Who changes what is beside a lock without it leaves what the word says of those that wait. */
+	return !(lock.val.counter & HOSTED_LOCK_OWNER);
 }
 
 static __always_inline int arch_spin_is_locked(arch_spinlock_t *lock)

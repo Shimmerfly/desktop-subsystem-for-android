@@ -48,6 +48,11 @@ impl ThisHost {
     }
 }
 
+/// The variable of the kernel's process that has the kernel branch as on another processor, by the numbers of
+/// `dsx_syscall::defences::Branches`: a test has the code of all of them run on one computer.
+#[cfg(target_arch = "x86_64")]
+const BRANCHES: &str = "DSX_BRANCHES";
+
 impl Host for ThisHost {
     type Process = Guest;
 
@@ -109,7 +114,14 @@ impl Host for ThisHost {
     /// An ARM64 processor's branches are the same in every image: what it needs is on the way into the kernel.
     fn branches(&self) -> u32 {
         #[cfg(target_arch = "x86_64")]
-        return dsx_syscall::compartment::defences().branches as u32;
+        {
+            let own = dsx_syscall::compartment::defences().branches;
+            let used = own.or_asked(std::env::var(BRANCHES).ok().as_deref());
+            if used != own {
+                eprintln!("the kernel branches as on another processor: {used:?}");
+            }
+            used as u32
+        }
         #[cfg(not(target_arch = "x86_64"))]
         0
     }
