@@ -13,6 +13,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * first goes only to holders of RECEIVE_BOOT_COMPLETED.
  */
 class AndroidUserStorage(private val context: Context) : UserStorage {
+    // Without the service there is no user to wait for.
+    override val open: Boolean
+        get() = context.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
+
     override fun whenBooted(done: () -> Unit) {
         once(Intent.ACTION_LOCKED_BOOT_COMPLETED, already = { false }, done)
     }

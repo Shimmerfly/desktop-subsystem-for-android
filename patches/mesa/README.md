@@ -47,6 +47,8 @@ device, as a desktop embedder of the renderer does.
   thread ends, after everything else of the thread
 - gfxstream: Answer the Android loader's core command lookups and list
   only the device extensions vkCreateDevice takes
+- gfxstream: Ask for the properties of every format at once, since OpenGL
+  ES over Vulkan asks for most of them before its first frame
 - gfxstream: Export a fence as a sync file signalled when the host
   finishes it
 - gfxstream: Name the image that a hardware buffer's or a dma-buf's

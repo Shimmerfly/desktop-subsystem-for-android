@@ -34,6 +34,7 @@ use super::data::{pipe, OfferTypes};
 use super::dropped_files::{paths, URI_LIST};
 use super::looks::Picture;
 use super::{desktop_names, drag_files, task_of, Event, State, Wake};
+pub use crate::drag::DropAction;
 use crate::program_names::names;
 use crate::window_words::PointerImage;
 
@@ -46,17 +47,6 @@ pub enum OfferKind {
     /// What the user selected last, which the middle button pastes.
     Primary,
     Drag,
-}
-
-/// What a drop does, or did.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum DropAction {
-    #[default]
-    None,
-    Copy,
-    Move,
-    /// The app asks its user.
-    Ask,
 }
 
 /// What a subsystem hears of the desktop's offers.

@@ -164,3 +164,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 # notifications the Mac's devices are followed by.
 objc2 = "0.6"
 block2 = "0.6"
+
+[target.'cfg(windows)'.dev-dependencies]
+# What a process holds, for examples/driver_memory.rs.
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus"] }

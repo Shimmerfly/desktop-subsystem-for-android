@@ -5737,6 +5737,9 @@ WIDEVINE_POINT = "/mnt/vendor/dsa-widevine"
 WIDEVINE_DISK_POINT = "/mnt/vendor/dsa-widevine-disk"
 VOLD_KEEPS_MOUNTS_UNDER = ("/mnt/vendor", "/mnt/product", "/mnt/installer", "/mnt/androidwritable")
 WIDEVINE_OVERLAY = f"mount overlay overlay /vendor/apex ro nodev noexec lowerdir={WIDEVINE_POINT}:/vendor/apex"
+# The kernel mounts no erofs from a file that an overlay shows, and with the module every file of
+# /vendor/apex is one. apexd then mounts the APEXes through loop devices, as it does without this.
+WIDEVINE_THROUGH_LOOPS = "setprop apexd.config.erofs_file_backed_mount false"
 # Where the module's image is mounted from: its file on the add-on disk, or its own partition in
 # the host's direct-mapped mode.
 WIDEVINE_IMAGES = {
@@ -5947,6 +5950,11 @@ WAITS_LATER = [("on post-fs-data", "wait_for_prop ro.casefolding.adjusted 1", "i
 SIGNING_FIRST = ("on post-fs-data", "wait_for_prop init.svc.mainline_aconfigd_init stopped", "start odsign")
 SIGNING_FOLDERS = ["/data/system/environ", "/data/misc/odsign", "/data/misc/odrefresh",
                    "/data/misc/apexdata/com.android.art"]
+# The class path and ART's properties are made beside the modules' flag files and SDK versions, not after them.
+# derive_classpath reads the lists in the APEXes and the platform's version, and art_boot copies properties:
+# neither asks a flag, nor a module's SDK version. odsign needs all four, and is what waits for them.
+CLASS_PATH = "derive_classpath"
+ART_PROPERTIES = ["setprop init.svc.art_boot stopped", "start art_boot"]
 USER_STORAGE = "init_user0"
 SNAPSHOTS_START = ["setprop init.svc.apexd-snapshotde stopped", "start apexd-snapshotde"]
 # odsign's key is used no more once this level is set, and the zygote is the first that must find it
@@ -6099,10 +6107,17 @@ def with_signing_first(lines, find):
     span = lines[begin:end + 1]
     snapshots = [line for line in span if line.strip() in SNAPSHOTS_START]
     span = [line for line in span if line not in snapshots]
+    ahead = [line for line in span if line.strip() in ART_PROPERTIES]
+    span = [line for line in span if line not in ahead]
+    made = next((i for i, line in enumerate(span) if line.strip() == f"exec_start {CLASS_PATH}"), None)
+    if made is None:
+        raise ValueError(f'init.rc does not run {CLASS_PATH} before "{last}"')
+    span[made] = f"    wait_for_prop init.svc.{CLASS_PATH} stopped"
+    ahead += [f"    setprop init.svc.{CLASS_PATH} stopped", f"    start {CLASS_PATH}"]
     lines[begin:end + 1] = snapshots
     while storage > 0 and (lines[storage - 1].strip() in waits or lines[storage - 1].lstrip().startswith("#")):
         storage -= 1
-    lines[storage:storage] = [f"    restorecon_recursive {folder}" for folder in SIGNING_FOLDERS] + span
+    lines[storage:storage] = [f"    restorecon_recursive {folder}" for folder in SIGNING_FOLDERS] + ahead + span
     return lines + ["", f"on {BEFORE_ZYGOTE}"] + [f"    {command}" for command in SIGNING_ENDS]
 
 
@@ -6182,6 +6197,9 @@ def work_beside_problems(names, read):
         if SIGNING_FIRST[2] in late and before[:2] != SIGNING_ENDS:
             problems.append("init.rc does not wait for odsign to be done with its key, and lock it, before the "
                             "zygote starts")
+        if f"exec_start {CLASS_PATH}" in late:
+            problems.append(f"init.rc waits for {CLASS_PATH} in place")
+        problems += endless_waits(INIT_RC, sections, CLASS_PATH)
         problems += module_code_problems(late)
         if FLAGS_RC in names:
             problems += flags_problems(rc_sections(read(FLAGS_RC).decode(errors="replace")),
@@ -6297,6 +6315,10 @@ def widevine_problems(names, read):
         problems.append("init.rc does not lay the module's image over /vendor/apex in its early-init before "
                         f"apexd-bootstrap once the host says it is installed ({WIDEVINE_OVERLAY}), so apexd "
                         "never activates it and its HAL never registers")
+    if not any(WIDEVINE_THROUGH_LOOPS in commands[:commands.index(WIDEVINE_OVERLAY)]
+               for trigger, commands in early if trigger == WIDEVINE_TRIGGER and WIDEVINE_OVERLAY in commands):
+        problems.append("init.rc does not have apexd use loop devices before it lays the module's image over "
+                        f"/vendor/apex ({WIDEVINE_THROUGH_LOOPS}), so no vendor APEX can be mounted from there")
     for kind, image in WIDEVINE_IMAGES.items():
         trigger = f"{WIDEVINE_TRIGGER} && property:ro.boot.dsa.widevine_image={kind}"
         if not any(c.startswith(f"mount erofs {image} {WIDEVINE_POINT} ")
@@ -8998,6 +9020,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
 
     with zipfile.ZipFile(source) as zin, zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED, allowZip64=True) as zout:
         names = set(zin.namelist())
+        presigned = presigned_apexes(zin.read(APEX_KEYS).decode()) if APEX_KEYS in names else set()
         # Where a translation package is bound (x86_64 only), and the folders the Google apps
         # are laid over that the build lacks: both added empty, with their file modes.
         reach = (arch or DEFAULT_ARCH) == "x86_64"
@@ -9424,7 +9447,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 elif name == VENDOR_PROPERTY_CONTEXTS:
                     data = update_vendor_property_contexts(data.decode()).encode()
             if name.split("/", 1)[0] in PARTITION_DIRS and name.endswith((".apex", ".capex")):
-                data = with_ext4_payload(data, name, otatools, Path(dest).parent)
+                data = with_host_paged_payload(data, name, names, otatools, Path(dest).parent, presigned)
             if name == INIT_RC:
                 # The Widevine module's image, laid over /vendor/apex before apexd-bootstrap.
                 data = with_work_beside(with_self_tests_beside(with_widevine_early(data.decode())),
@@ -11225,6 +11248,22 @@ APEX_REPACK_KEY = "external/avb/test/data/testkey_rsa4096.pem"
 APEX_REPACK_META = ["apex_manifest.pb", "apex_build_info.pb", "apex_manifest.json"]
 # The field of apex_build_info.pb (ApexBuildInfo) that names the payload's file system.
 APEX_PAYLOAD_FS_TYPE = 10
+# Its fields that name the labels and the owners of the payload's files.
+APEX_FILE_CONTEXTS = 2
+APEX_CANNED_FS_CONFIG = 3
+# Its fields that say how the files of an erofs are compressed.
+APEX_EROFS_COMPRESSOR = 11
+APEX_EROFS_COMPRESS_HINTS = 12
+APEX_EROFS_PCLUSTER_SIZE = 13
+# How an erofs keeps what a file holds: in blocks, in blocks with the last bytes beside the inode, or
+# in pieces that are blocks as well. The other ways are compressed.
+EROFS_FLAT_PLAIN = 0
+EROFS_FLAT_INLINE = 2
+EROFS_CHUNK_BASED = 4
+# The file apexd mounts once to see whether the kernel mounts an erofs from a file.
+APEXD_TRIES_MOUNT = "SYSTEM/etc/apexd/empty_erofs.img"
+# Which key each APEX is signed with.
+APEX_KEYS = "META/apexkeys.txt"
 
 
 def apex_tool_path(otatools):
@@ -11277,10 +11316,21 @@ def apex_payload_is_erofs(data):
             return int.from_bytes(payload.read(1028)[1024:], "little") == EROFS_MAGIC
 
 
-def build_info_for_ext4(info):
-    """An APEX's apex_build_info.pb that has apexer make the payload an ext4, which it also is
-    for an APEX that names no file system. Everything else in it stays as it is."""
-    out, at = b"", 0
+def build_info_for(info, filesystem):
+    """An APEX's apex_build_info.pb that has apexer make the payload a `filesystem`: an ext4, which
+    it also is for an APEX that names no file system, or an erofs whose files are not compressed.
+    Everything else in it stays as it is."""
+    replaced = {APEX_PAYLOAD_FS_TYPE}
+    added = bytes([APEX_PAYLOAD_FS_TYPE << 3 | 2, len(filesystem)]) + filesystem.encode()
+    if filesystem == "erofs":
+        replaced |= {APEX_EROFS_COMPRESSOR, APEX_EROFS_COMPRESS_HINTS, APEX_EROFS_PCLUSTER_SIZE}
+        added += bytes([APEX_EROFS_COMPRESSOR << 3 | 2, 4]) + b"none"
+    return b"".join(field for number, field in apex_build_info_fields(info) if number not in replaced) + added
+
+
+def apex_build_info_fields(info):
+    """The fields of an apex_build_info.pb in their order, each as (its number, its bytes)."""
+    fields, at = [], 0
     while at < len(info):
         start = at
         key, at = _varint(info, at)
@@ -11293,38 +11343,170 @@ def build_info_for_ext4(info):
             raise ValueError(f"apex_build_info.pb has a field of the unknown kind {key & 7}")
         if at > len(info):
             raise ValueError("apex_build_info.pb ends inside a field")
-        if key >> 3 != APEX_PAYLOAD_FS_TYPE:
-            out += info[start:at]
-    return out + bytes([APEX_PAYLOAD_FS_TYPE << 3 | 2, 4]) + b"ext4"
+        fields.append((key >> 3, info[start:at]))
+    return fields
 
 
-def with_ext4_payload(data, name, otatools, work):
-    """The APEX `data` with its payload packed as an ext4, as the other APEXes have theirs, when
-    it is an erofs (Android 17's virt APEX). apexer compresses an erofs, and the host has no
-    pages of what compressed files hold: the guest would keep what it reads of them in memory
-    beside the file itself."""
-    if not apex_payload_is_erofs(data):
+def erofs_files_without_host_pages(image):
+    """The files of the erofs `image` (its bytes) that the guest keeps in memory a second time:
+    those that are compressed, and those whose last bytes are beside the inode and not in a page of
+    their own. The kernel uses the host's pages only for a file that has whole pages of the image."""
+    block = 1 << image[1024 + 12]
+    root, = struct.unpack_from("<H", image, 1024 + 14)
+    meta, = struct.unpack_from("<I", image, 1024 + 40)
+
+    def inode(nid):
+        at = meta * block + nid * 32
+        form, xattrs, mode = struct.unpack_from("<HHH", image, at)
+        size, = struct.unpack_from("<Q" if form & 1 else "<I", image, at + 8)
+        first, = struct.unpack_from("<I", image, at + 16)
+        # What is kept beside the inode follows it and its extended attributes.
+        beside = at + (64 if form & 1 else 32) + (12 + (xattrs - 1) * 4 if xattrs else 0)
+        return form >> 1 & 7, mode, size, first, beside
+
+    found, seen, folders = [], set(), [("", root)]
+    while folders:
+        path, nid = folders.pop()
+        if nid in seen:
+            continue
+        seen.add(nid)
+        layout, _, size, first, beside = inode(nid)
+        if layout not in (EROFS_FLAT_PLAIN, EROFS_FLAT_INLINE):
+            raise ValueError(f"the folder /{path} of an erofs is kept in the unknown way {layout}")
+        for start in range(0, size, block):
+            length = min(block, size - start)
+            last_beside = layout == EROFS_FLAT_INLINE and start + length == size and length < block
+            at = beside if last_beside else first * block + start
+            entries = image[at:at + length]
+            count = struct.unpack_from("<H", entries, 8)[0] // 12
+            names = [struct.unpack_from("<QHB", entries, i * 12) for i in range(count)]
+            for i, (child, offset, _) in enumerate(names):
+                end = names[i + 1][1] if i + 1 < count else length
+                name = entries[offset:end].split(b"\0", 1)[0].decode()
+                if name in (".", ".."):
+                    continue
+                child_layout, mode, *_ = inode(child)
+                if stat.S_ISDIR(mode):
+                    folders.append((f"{path}{name}/", child))
+                elif stat.S_ISREG(mode) and child_layout not in (EROFS_FLAT_PLAIN, EROFS_CHUNK_BASED):
+                    found.append(path + name)
+    return sorted(found)
+
+
+def apex_mounted_from_its_file(name, names):
+    """Whether Android mounts the APEX `name` of an image that holds `names` from its file, without
+    a loop device. apexd does so for an erofs in an APEX that is on a partition as it is, from
+    Android 17 on, whose image has a file for apexd to try it with. One that is compressed is
+    unpacked into /data and checked by a disk of its own."""
+    return APEXD_TRIES_MOUNT in names and name.endswith(".apex")
+
+
+def presigned_apexes(apexkeys):
+    """The file names of the APEXes that keep the signature they come with, in the text of
+    META/apexkeys.txt. Signing leaves them as they are, so nothing in them may change."""
+    fields = [dict(re.findall(r'(\w+)="([^"]*)"', line)) for line in apexkeys.splitlines()]
+    return {apex["name"] for apex in fields if apex.get("private_key") == "PRESIGNED"}
+
+
+def apex_names_its_files(data):
+    """Whether apexer can pack the payload of an APEX again: whether its build information has the
+    owners and the labels of its files."""
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        return False
+    with zipfile.ZipFile(io.BytesIO(data)) as apex:
+        if not {"apex_payload.img", "apex_build_info.pb", "apex_manifest.pb"} <= set(apex.namelist()):
+            return False
+        numbers = {number for number, _ in apex_build_info_fields(apex.read("apex_build_info.pb"))}
+    return {APEX_FILE_CONTEXTS, APEX_CANNED_FS_CONFIG} <= numbers
+
+
+def apex_erofs_files_without_host_pages(data):
+    """erofs_files_without_host_pages() of the payload of the APEX `data`."""
+    with zipfile.ZipFile(io.BytesIO(data)) as apex:
+        return erofs_files_without_host_pages(apex.read("apex_payload.img"))
+
+
+def with_host_paged_payload(data, name, names, otatools, work, presigned=()):
+    """The APEX `data` with its payload packed as the file system that costs the guest the least
+    memory in an image that holds `names`.
+
+    Where Android mounts an erofs from the APEX's file (apex_mounted_from_its_file()), an erofs with
+    each file in pages of its own: the mount needs no loop device, whose disk and queue the kernel
+    keeps in memory for as long as the APEX is mounted. Everywhere else an ext4, which is what an
+    APEX has unless it says otherwise (Android 17's virt APEX is an erofs). apexer compresses an
+    erofs, and the host has no pages of what compressed files hold: the guest would keep what it
+    reads of them in memory beside the file itself. One of `presigned` (presigned_apexes()) stays as
+    it is."""
+    if name.rsplit("/", 1)[-1] in presigned:
+        return data
+    erofs = apex_payload_is_erofs(data)
+    if apex_mounted_from_its_file(name, names) and apex_names_its_files(data):
+        if erofs and not apex_erofs_files_without_host_pages(data):
+            return data
+        filesystem = "erofs"
+    elif erofs:
+        filesystem = "ext4"
+    else:
         return data
     if otatools is None:
-        print(f"not packing {name} as an ext4: there is no otatools to do it", flush=True)
+        print(f"not packing {name} as an {filesystem}: there is no otatools to do it", flush=True)
         return data
-    print(f"packing the payload of {name} as an ext4", flush=True)
-    return edit_apex_apks(data, name, lambda apk, _: apk, otatools, work, ext4=True)
+    print(f"packing the payload of {name} as an {filesystem}", flush=True)
+    return edit_apex_apks(data, name, lambda apk, _: apk, otatools, work, filesystem=filesystem)
 
 
-def erofs_payload_problems(signed):
-    """The APEXes of a signed target_files whose payload is still an erofs."""
+def payload_problems(signed):
+    """The APEXes of a signed target_files whose payload costs the guest memory it need not:
+    with_host_paged_payload() says which payload each has."""
+    problems = []
     with zipfile.ZipFile(signed) as z:
-        return [f"the payload of {name} is an erofs, whose files the guest keeps in memory a second time"
-                for name in sorted(z.namelist())
-                if name.split("/", 1)[0] in PARTITION_DIRS and name.endswith((".apex", ".capex"))
-                and apex_payload_is_erofs(z.read(name))]
+        names = set(z.namelist())
+        presigned = presigned_apexes(z.read(APEX_KEYS).decode()) if APEX_KEYS in names else set()
+        for name in sorted(names):
+            if name.split("/", 1)[0] not in PARTITION_DIRS or not name.endswith((".apex", ".capex")):
+                continue
+            data = z.read(name)
+            erofs = apex_payload_is_erofs(data)
+            if apex_mounted_from_its_file(name, names) and apex_names_its_files(data):
+                if not erofs and name.rsplit("/", 1)[-1] in presigned:
+                    continue
+                if not erofs:
+                    problems.append(f"the payload of {name} is not an erofs, so the guest keeps a loop device for it")
+                    continue
+                twice = apex_erofs_files_without_host_pages(data)
+                if twice:
+                    problems.append(f"the guest keeps {len(twice)} files of the payload of {name} in memory a "
+                                    f"second time, {twice[0]} among them")
+            elif erofs:
+                problems.append(f"the payload of {name} is an erofs, whose files the guest keeps in memory a second time")
+    return problems
 
 
-def edit_apex_apks(data, name, edit, otatools, work, ext4=False):
+# apexer has no option for mkfs.erofs to keep the last bytes of a file in a page and not beside its
+# inode, so the otatools' mkfs.erofs gets it here, for an APEX's payload alone: the partition images
+# are made as the build says.
+MKFS_EROFS_FOR_APEXES = """#!/bin/sh
+# Every file of an APEX's payload in pages of its own, which the host then shares with the guest.
+case " $* " in
+*"/apex_payload.img "*) set -- -Enoinline_data "$@" ;;
+esac
+exec "$(dirname "$0")/mkfs.erofs.real" "$@"
+"""
+
+
+def give_apexes_whole_pages(otatools):
+    """Puts MKFS_EROFS_FOR_APEXES in front of the mkfs.erofs of `otatools`, which both this script
+    and signing pack an APEX with."""
+    tool = Path(otatools) / "bin/mkfs.erofs"
+    tool.rename(tool.with_name("mkfs.erofs.real"))
+    tool.write_text(MKFS_EROFS_FOR_APEXES, encoding="utf-8", newline="\n")
+    tool.chmod(0o755)
+
+
+def edit_apex_apks(data, name, edit, otatools, work, filesystem=None):
     """An APEX (or a compressed APEX), `data`, with each APK in its payload replaced by
-    edit(apk, its name), packed again by repack_apex. Returns `data` when no APK changed and `ext4`
-    is not asked for."""
+    edit(apk, its name), packed again by repack_apex. Returns `data` when no APK changed and no
+    `filesystem` is asked for."""
     def change(payload):
         changed = False
         for apk in sorted(payload.rglob("*.apk")):
@@ -11335,7 +11517,7 @@ def edit_apex_apks(data, name, edit, otatools, work, ext4=False):
                 changed = True
         return changed
 
-    return repack_apex(data, name, change, otatools, work, ext4)
+    return repack_apex(data, name, change, otatools, work, filesystem)
 
 
 def edit_apex_jars(data, name, jars, otatools, work):
@@ -11361,18 +11543,18 @@ def edit_apex_jars(data, name, jars, otatools, work):
     return repack_apex(data, name, change, otatools, work)
 
 
-def repack_apex(data, name, change, otatools, work, ext4=False):
+def repack_apex(data, name, change, otatools, work, filesystem=None):
     """An APEX (or a compressed APEX), `data`, with its payload changed by change(its folder),
     which says whether it changed anything, packed again as sign_target_files_apks packs one: the
     payload image by apexer with the APEX's own manifest and build information, put back in the
     APEX, and compressed again when it was. Signing then signs the apps in it, the payload and the
-    container with the image's keys, as for every APEX. With `ext4` the payload becomes an ext4.
-    Returns `data` when nothing changed and `ext4` is not asked for."""
+    container with the image's keys, as for every APEX. With `filesystem` the payload
+    becomes one of that kind. Returns `data` when nothing changed and none is asked for."""
     otatools = Path(otatools).resolve()
     env = dict(os.environ, PATH=apex_tool_path(otatools))
     folder = Path(work).resolve() / f"apex-{Path(name).stem}"
     apex, payload = apex_payload(data, name, otatools, folder, env)
-    if not change(payload) and not ext4:
+    if not change(payload) and not filesystem:
         shutil.rmtree(folder, ignore_errors=True)
         return data
     meta = folder / "meta"
@@ -11382,8 +11564,8 @@ def repack_apex(data, name, change, otatools, work, ext4=False):
             if member in z.namelist():
                 (meta / member).write_bytes(z.read(member))
     build_info = meta / "apex_build_info.pb"
-    if ext4:
-        build_info.write_bytes(build_info_for_ext4(build_info.read_bytes()))
+    if filesystem:
+        build_info.write_bytes(build_info_for(build_info.read_bytes(), filesystem))
     # apexer writes the manifest into the payload itself, as signing's repack does.
     for leftover in ("apex_manifest.pb", "apex_manifest.json"):
         (payload / leftover).unlink(missing_ok=True)
@@ -12401,6 +12583,7 @@ def main():
         z.extractall(otatools)
     for f in (otatools / "bin").iterdir():
         f.chmod(0o755)
+    give_apexes_whole_pages(otatools)
     # The tools unpack gigabytes into their temporary folder; keep it inside the work folder.
     temp = work / "tmp"
     temp.mkdir()
@@ -12471,7 +12654,7 @@ def main():
     # Nothing boots the arm64 image before a release, so a file for the wrong processor has to
     # stop the image here.
     problems += processor_problems(signed, args.arch, otatools, work, env)
-    problems += erofs_payload_problems(signed)
+    problems += payload_problems(signed)
     if problems:
         raise ValueError("; ".join(problems))
     compile_apps(signed, inputs / spec["files"]["dexpreopt_tools"]["name"], otatools, work, env,

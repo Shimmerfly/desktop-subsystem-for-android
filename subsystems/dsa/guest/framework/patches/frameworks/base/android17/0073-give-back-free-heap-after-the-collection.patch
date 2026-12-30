@@ -1,0 +1,96 @@
+Subject: ActivityThread: give back free heap after the collection, not before it
+
+The activity manager asks a process that goes to the background, and with 0039 every process as the
+screen goes off, to collect its garbage and give back what its heaps have free. The process did it in
+the wrong order. BinderInternal.forceGc only asks for a collection (VMRuntime.requestConcurrentGC), and
+the heap's thread does it later. The purge of the native heap ran right after the request, before
+anything was collected, and nothing asked for another one. What the collection then freed stayed:
+pictures, and all that Java objects hold in the native heap.
+
+One thread does the three steps in order now: it collects, waits until the finalizers and cleaners of
+what was collected have run, and purges. It begins when the main thread is idle, as before, and the main
+thread waits for none of it. It ends with the purge. Where there is no room for a thread, it is done as
+it was. The thread runs at the priority of ART's own thread that collects (nice 4), which did the
+collection before.
+
+A process that is told to drop its caches as well (0064) was asked for a collection there and for
+another one here. It leaves out the first when the second is waiting already. The second then collects
+also when the heap was collected less than five seconds ago, as the first did.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/core/java/android/app/ActivityThread.java b/core/java/android/app/ActivityThread.java
+--- a/core/java/android/app/ActivityThread.java
++++ b/core/java/android/app/ActivityThread.java
+@@ -3127,8 +3127,7 @@ public final class ActivityThread extends ClientTransactionHandler
+         @Override
+         @RavenwoodIgnore
+         public final boolean queueIdle() {
+-            doGcIfNeeded();
+-            purgePendingResources();
++            dsaLetGoOfFreeHeap();
+             return false;
+         }
+     }
+@@ -3659,6 +3658,44 @@ public final class ActivityThread extends ClientTransactionHandler
+         doGcIfNeeded("bg");
+     }
+ 
++    /**
++     * DSA: whether the caches were dropped since the last collection that was asked for here. They
++     * are collected then, however short ago the heap was. Only the main thread touches it.
++     */
++    private boolean mDsaDroppedCaches;
++
++    /**
++     * DSA: collects the garbage and then gives back what the heaps have free, in that order.
++     * {@link #doGcIfNeeded} only asks for a collection, which another thread does later, so a purge
++     * right after it came before anything was freed. What an object holds in the native heap is
++     * freed by the finalizers and cleaners that run after the collection. A thread that ends with
++     * it waits for each step, and the main thread for none.
++     */
++    private void dsaLetGoOfFreeHeap() {
++        mGcIdlerScheduled = false;
++        final boolean collects = mDsaDroppedCaches
++                || BinderInternal.getLastGcTime() + MIN_TIME_BETWEEN_GCS
++                        < SystemClock.uptimeMillis();
++        mDsaDroppedCaches = false;
++        try {
++            new Thread(() -> {
++                // As ART's own thread that collects. Every process does this as the screen goes
++                // off, and an app that somebody opens then goes before them.
++                Process.setThreadPriority(
++                        Process.THREAD_PRIORITY_DEFAULT + 4 * Process.THREAD_PRIORITY_LESS_FAVORABLE);
++                if (collects) {
++                    Runtime.getRuntime().gc();
++                }
++                System.runFinalization();
++                purgePendingResources();
++            }, "DsaFreeHeap").start();
++        } catch (OutOfMemoryError e) {
++            // There is no room for a thread. It is done as it was.
++            doGcIfNeeded();
++            purgePendingResources();
++        }
++    }
++
+     void doGcIfNeeded(String reason) {
+         mGcIdlerScheduled = false;
+         final long now = SystemClock.uptimeMillis();
+@@ -7933,7 +7970,13 @@ public final class ActivityThread extends ClientTransactionHandler
+         // Ask text layout engine to free also as much as possible
+         Canvas.freeTextLayoutCaches();
+ 
+-        BinderInternal.forceGc("mem");
++        // DSA: the activity manager may have asked for a collection right behind this. One is enough,
++        // but that one leaves a heap alone that was collected a moment ago.
++        if (mH.hasMessages(H.GC_WHEN_IDLE)) {
++            mDsaDroppedCaches = true;
++        } else {
++            BinderInternal.forceGc("mem");
++        }
+     }
+ 
+     private void handleTrimMemory(int level) {
