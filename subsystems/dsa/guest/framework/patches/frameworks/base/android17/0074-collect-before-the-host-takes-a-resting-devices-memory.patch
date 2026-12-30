@@ -1,0 +1,105 @@
+Subject: PowerManagerService: collect the system server's garbage before the host takes a resting device's memory
+
+When a wake in Doze has ended, the agent tells the host (0029), which takes back what Android's
+processes hold and do not use. The system server's garbage of that wake was still there, and ART
+collected it soon after. A collection touches every object, so it brings the heap back.
+
+In seven starts on the PC the host took the memory about 193 s after the screen had gone off, and it
+was measured 19 s later. In three of them a collection came within about a second after the host took
+it, and the system server held 38 to 39 MiB of its own in RAM. In the other four the last one had come
+20 s before it or earlier, and it held 5 to 11 MiB. This does not show that the collection alone makes
+the difference: the three were also other builds of the kernel than the four, and only in them did the
+wake start android.process.media. It has to be measured with this change.
+
+The garbage is collected first now, and the host is told after it. It is left out when less than 1 MiB
+is new since the last collection, as after a short alarm: ART collects by itself at about 2 MiB, so
+the next collection is not near then. The services that end while the device rests (0038) are let go of
+before both, so what that frees is collected with it. Whoever lets the last wake lock go waits for
+none of it.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17), after 0060.
+
+---
+diff --git a/services/core/java/com/android/server/DsaOnCallServices.java b/services/core/java/com/android/server/DsaOnCallServices.java
+--- a/services/core/java/com/android/server/DsaOnCallServices.java
++++ b/services/core/java/com/android/server/DsaOnCallServices.java
+@@ -49,8 +49,15 @@ public final class DsaOnCallServices {
+     // next time the device rests.
+     private static final long REFERENCES_TIMEOUT_MILLIS = 10_000;
+ 
++    // From this much new in the heap on it is collected before the host takes the memory of a device
++    // that rests. ART collects by itself once about 2 MiB are new (dalvik.vm.heapmaxfree).
++    private static final long WORTH_COLLECTING_BYTES = 1 << 20;
++
+     private static final List<BooleanSupplier> sHolders = new ArrayList<>();
+ 
++    // What the heap held after a collection, as last seen. Only the background thread touches it.
++    private static long sHeldBytes;
++
+     // Whether the device rests, as servicemanager was last told.
+     private static volatile boolean sResting;
+ 
+@@ -90,6 +97,29 @@ public final class DsaOnCallServices {
+         });
+     }
+ 
++    /**
++     * Runs {@code then} on the background thread, after this process's garbage is collected if there
++     * is much of it. A collection touches every object, so one that follows soon after the host took
++     * this process's memory brings all of the heap back. With this one before it, the next is due
++     * only after as much new work again.
++     */
++    public static void onceCollected(Runnable then) {
++        BackgroundThread.getHandler().post(() -> {
++            // ART may have collected since the last time.
++            sHeldBytes = Math.min(sHeldBytes, usedBytes());
++            if (usedBytes() - sHeldBytes >= WORTH_COLLECTING_BYTES) {
++                Runtime.getRuntime().gc();
++                sHeldBytes = usedBytes();
++            }
++            then.run();
++        });
++    }
++
++    private static long usedBytes() {
++        final Runtime runtime = Runtime.getRuntime();
++        return runtime.totalMemory() - runtime.freeMemory();
++    }
++
+     /** The screen has gone on. */
+     public static void screenOn() {
+         sResting = false;
+diff --git a/services/core/java/com/android/server/power/PowerManagerService.java b/services/core/java/com/android/server/power/PowerManagerService.java
+--- a/services/core/java/com/android/server/power/PowerManagerService.java
++++ b/services/core/java/com/android/server/power/PowerManagerService.java
+@@ -4311,8 +4311,8 @@ public final class PowerManagerService extends SystemService
+             mWakeLockSuspendBlocker.release();
+             mHoldingWakeLockSuspendBlocker = false;
+             if (mDsaWakeBeganInDoze && mDeviceIdleMode) {
+-                dsaTellAgentDozeWakeEnded();
+                 DsaOnCallServices.deviceRests();
++                dsaTellAgentDozeWakeEnded();
+             }
+         }
+         if (!needDisplaySuspendBlocker && mHoldingDisplaySuspendBlocker) {
+@@ -4346,7 +4346,7 @@ public final class PowerManagerService extends SystemService
+      *
+      * Only the agent hears it: the broadcast names its package, goes to registered receivers
+      * only, and needs a receiver holding DEVICE_POWER, which no app is granted. It is sent from
+-     * this service's handler with this service's own identity, so the caller of the release
++     * the background thread with this service's own identity, so the caller of the release
+      * waits on nothing. Sending it takes no wake lock (the broadcast queue holds none), so it
+      * cannot start another wake.
+      */
+@@ -4355,7 +4355,9 @@ public final class PowerManagerService extends SystemService
+                 .setPackage(DSA_AGENT_PACKAGE)
+                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND
+                         | Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+-        mHandler.post(() -> {
++        // What the wake left behind is collected first. The next collection would else come right after
++        // the host took the memory, and touch the whole heap again.
++        DsaOnCallServices.onceCollected(() -> {
+             final long ident = Binder.clearCallingIdentity();
+             try {
+                 mContext.sendBroadcastAsUser(intent, UserHandle.ALL,
