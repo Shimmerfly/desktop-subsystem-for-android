@@ -162,6 +162,44 @@ public class Beside {
 """
 
 
+# The manager's own wait, in as much of the manager as it uses.
+SEALED = """
+package com.android.server;
+
+import com.android.server.utils.TimingsTraceAndSlog;
+import java.util.*;
+
+public class Sealed {
+    List<SystemService> mServices = new ArrayList<>();
+    Set<String> mServiceClassnames = new HashSet<>();
+    volatile ServicesBeside mBeside;
+
+    %s
+
+    public static void main(String[] args) {
+        Sealed manager = new Sealed();
+        manager.mServices.add(new SystemService("m0"));
+        manager.mBeside = new ServicesBeside();
+        manager.mBeside.add("a", "a1", 1,
+                () -> manager.mBeside.startedHere().add(new SystemService("a1")));
+        manager.mBeside.start();
+        manager.waitForThoseBeside(new TimingsTraceAndSlog());
+        Beside.check(manager.mServices.size() == 2, "the service is not there");
+        // Android lets nobody add a service once all have started, and boot phases come after that.
+        manager.mServices = Collections.unmodifiableList(manager.mServices);
+        manager.mServiceClassnames = Collections.unmodifiableSet(manager.mServiceClassnames);
+        boolean[] ran = {false};
+        manager.mBeside = new ServicesBeside();
+        manager.mBeside.add("b", "phase", 2, () -> ran[0] = true);
+        manager.mBeside.start();
+        manager.waitForThoseBeside(new TimingsTraceAndSlog());
+        Beside.check(ran[0] && manager.mBeside == null, "the phase did not end");
+        System.out.println("all held");
+    }
+}
+"""
+
+
 def patch(android, number):
     found = list((BASE / android).glob(f"{number}-*.patch"))
     assert len(found) == 1, (android, number, found)
@@ -282,20 +320,25 @@ class ServicesBesidePatchTests(unittest.TestCase):
     def test_nfr4_a_start_beside_the_main_thread_leaves_what_the_main_thread_would(self):
         if shutil.which("javac") is None and not os.environ.get("CI"):
             self.skipTest("there is no JDK here")
-        source = changes(patch("android17", "0051"))[BESIDE][0]
+        way = changes(patch("android17", "0051"))
+        source = way[BESIDE][0]
+        wait = re.search(r"    void waitForThoseBeside\(.*?\n    }\n", way[MANAGER][0], re.S)[0]
+        wait = wait.replace("@NonNull ", "")
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             files = {**STUBS, "com/android/server/ServicesBeside.java": source,
-                     "com/android/server/Beside.java": PROGRAM}
+                     "com/android/server/Beside.java": PROGRAM,
+                     "com/android/server/Sealed.java": SEALED % wait}
             for name, text in files.items():
                 (tmp / name).parent.mkdir(parents=True, exist_ok=True)
                 (tmp / name).write_text(text, encoding="utf-8")
             subprocess.run(["javac", "-encoding", "UTF-8", "-d", str(tmp / "out"),
                             *(str(tmp / name) for name in files)], check=True)
-            # A wait that never ends is a failure too.
-            ran = subprocess.run(["java", "-ea", "-cp", str(tmp / "out"), "com.android.server.Beside"],
-                                 capture_output=True, text=True, timeout=60)
-            self.assertEqual((ran.returncode, ran.stdout.strip()), (0, "all held"), ran.stderr)
+            for program in ("Beside", "Sealed"):
+                # A wait that never ends is a failure too.
+                ran = subprocess.run(["java", "-ea", "-cp", str(tmp / "out"), "com.android.server." + program],
+                                     capture_output=True, text=True, timeout=60)
+                self.assertEqual((ran.returncode, ran.stdout.strip()), (0, "all held"), ran.stderr)
 
 
 if __name__ == "__main__":
