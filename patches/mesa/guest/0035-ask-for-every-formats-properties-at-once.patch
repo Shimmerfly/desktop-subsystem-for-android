@@ -11,7 +11,7 @@ index babfb1e..4a303bf 100644
 +                                    VkFormatProperties* properties) {
 +    const bool sequenced = sFeatureBits & VULKAN_STREAM_FEATURE_QUEUE_SUBMIT_WITH_COMMANDS_BIT;
 +    if (!sequenced) this->lock();
-+    auto stream = mImpl->stream();
++    auto stream = mImpl->stream(physicalDevice);
 +    // Each is the packet of vkGetPhysicalDeviceFormatProperties: the host reads and answers them
 +    // in order, and its answers wait in the stream until they are read.
 +    const uint32_t opcode = OP_vkGetPhysicalDeviceFormatProperties;
@@ -26,7 +26,7 @@ index babfb1e..4a303bf 100644
 +        put(&opcode, 4);
 +        put(&size, 4);
 +        if (sequenced) {
-+            const uint32_t seqno = stream->isLost() ? 0 : ResourceTracker::nextSeqno();
++            const uint32_t seqno = stream->nextSeqno();
 +            put(&seqno, 4);
 +        }
 +        put(&device, 8);
