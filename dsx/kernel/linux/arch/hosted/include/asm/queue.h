@@ -26,8 +26,12 @@ unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long guest, unsign
  * In the compartment of `mm`: has its process write nothing in the `pages` pages from `guest` any more.
  * False when the host is to be told. `holds` says whether that is so for every thread of it already, or is
  * waited for. With mm->context.lock held.
+ *
+ * With `files` there may be pages of a file of the host's among them. The process has such a page anew then, from a
+ * mapping of the file that nobody writes to, and changes its entry for that: so the kernel's code changes none.
  */
-bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages, bool *holds);
+bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages, bool files,
+			    bool *holds);
 /*
  * In the compartment of `mm`: has its process have nothing in the `pages` pages from `guest` any more, for a
  * call that takes them away there (door.takes_from). False when the host is to be told: it knows
@@ -60,7 +64,7 @@ static inline unsigned long hosted_queue_own(struct mm_struct *mm, unsigned long
 	return 0;
 }
 static inline bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest,
-					  unsigned long pages, bool *holds)
+					  unsigned long pages, bool files, bool *holds)
 {
 	return false;
 }

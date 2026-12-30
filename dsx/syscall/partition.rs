@@ -1097,6 +1097,7 @@ impl<H: Hypervisor> Compartment<H> {
     /// kernel's code writes no entry meanwhile, and what it wrote is noted.
     pub fn tidy(&self) {
         let mut ways = self.ways();
+        self.show(&mut ways);
         ways.stale |= ways.tables.tidy();
     }
 

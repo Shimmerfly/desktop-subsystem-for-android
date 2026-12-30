@@ -106,6 +106,9 @@
 #define HOSTED_LOCK_SAME	(2 * HOSTED_LOCK_LOOKS)
 #define HOSTED_LOCK_MOST	(8 * HOSTED_LOCK_LOOKS)
 
+/* The most pages whose entries the kernel's code changes at once, with the lock of the queue held. */
+#define HOSTED_QUEUE_ENTRIES	512
+
 /*
  * The queue of what a program's process is to change in its memory. The host's part of the kernel's
  * process writes it, and the kernel's code in the program's compartment writes the simplest changes
@@ -765,9 +768,6 @@ HOSTED_INLINE bool hosted_queue_range(struct hosted_queue *queue, unsigned long 
 	hosted_lock_let_go(&queue->turn, hosted_lock_me);
 	return done;
 }
-
-/* The most pages whose entries the kernel's code changes at once, with the lock of the queue held. */
-#define HOSTED_QUEUE_ENTRIES	512
 
 /*
  * Whether no thread is in the compartment but this one. One that begins to run after this looked finds what was
