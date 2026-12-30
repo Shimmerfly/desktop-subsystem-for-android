@@ -41,38 +41,52 @@
  * user suspends the process, or it has a low priority on a busy computer. So a lock says which
  * processor has it, a waiter has the host run that one, and sleeps until the lock is let go of.
  *
- * Its word, 0 when it is free:
+ * Its word, 0 when it is free and nobody sleeps for it:
  *
  *   bits 0 to 13   the processor that has it, plus 1
- *   bit 15         somebody has a place among those that wait: who lets go of it wakes
- *   bits 16 to 29  the processor that gets it next, plus 1
+ *   bit 14         somebody waits awake, and takes it as soon as it is free: who lets go of it wakes nobody
+ *   bit 15         somebody has a place among those that wait
+ *   bits 16 to 29  the processor that gets it next, plus 1, or with bit 31 how often it was taken since the one
+ *                  that has waited longest is that
  *
- * One that begins to sleep has a place on the host, which it keeps until it has the lock, also while
- * an interrupt has it awake. A lock that is let go of goes to the processor that gets it next, without
- * being free between. Otherwise it is free, the bit that somebody waits stays, and the one of those
- * that sleep which has waited longest is woken. Another one may be faster. But whoever takes a lock
- * that was free while somebody has a place makes the one that has waited longest the next, asleep or
- * not. Only who has the lock does that, or takes the bit away, so nobody else is in its way.
+ * To wake a thread takes a hundred times as long as most locks are held for. So a lock that is let go of is free
+ * for whoever comes first, and one that waits awake is as a rule the first. Were it given to one that sleeps,
+ * everybody would wait for that one to wake, come to sleep meanwhile, and be woken in turn each: with many
+ * threads on one lock nobody would ever wait awake again.
  *
- * So of two that get the lock one after the other, one had waited longest. A processor with a place,
- * and with the bit in the word, that A others are before is passed by 2 * A + 1 times at most: by each
- * of the A and by one that was faster before it, and by one that is faster before its own turn. One
- * that is the next already is among the A. Each other processor is before it once at most, as its next
- * place is behind.
+ * One that begins to sleep has a place on the host, which it keeps until it has the lock, also while an interrupt
+ * has it awake. The one that has waited longest is woken where nobody waits awake, and once as the lock was taken
+ * HOSTED_LOCK_WAKES times since. After HOSTED_LOCK_PASSES times it is made the next, asleep or not, and gets the
+ * lock without its being free between. Only who has the lock does that. So a processor with a place that A others
+ * are before is passed by (A + 1) * HOSTED_LOCK_PASSES times at most.
+ *
+ * Bit 14 is set only beside bit 15, by one that waits awake. Whoever takes the lock takes it away, and who set it
+ * does before it sleeps. It may be gone too early, and somebody is woken for nothing then. While it is there
+ * somebody is awake who takes it away. Should the host keep that one from running just as the lock is free,
+ * whoever comes takes the lock, and one that sleeps looks again at the next interrupt.
  *
  * Both changes of the word, taking it and letting go of it, may be done twice by the same processor
  * with nothing lost, as the process whose thread did the first may end before it knew. One that was
  * seen free and has this processor's number was taken by it. One that has another number, or none,
  * was let go of. A lock that this processor had already is seen taken, and is never taken twice. The
- * bit that somebody waits is set by an instruction that may be done twice as well.
+ * bits that somebody waits are changed by instructions that may be done twice as well.
  *
  * Order: both are full barriers. x86-64's locked instruction is one, and on ARM64 the kernel's own
  * exchange has one on each side.
  */
 
 #define HOSTED_LOCK_OWNER	0x3fffU
+#define HOSTED_LOCK_AWAKE	0x4000U
 #define HOSTED_LOCK_SLEEPS	0x8000U
 #define HOSTED_LOCK_NEXT	16
+#define HOSTED_LOCK_COUNTS	0x80000000U
+#define HOSTED_LOCK_NUMBER	0x3fffU
+
+#define HOSTED_LOCK_WAKES	16U
+#define HOSTED_LOCK_PASSES	64U
+
+/* What lock_got() of the host's table says beside a number: who asked had waited longest. */
+#define HOSTED_LOCK_FIRST	(1UL << 31)
 
 /* What lock_wait() of the host's table is told: the processor takes interrupts, and it has a place. */
 #define HOSTED_WAIT_INTERRUPTS	1UL
@@ -88,6 +102,9 @@
 #else
 #define HOSTED_LOCK_LOOKS	128
 #endif
+/* One that waits for a lock looks so often while the same processor has it, and so often in all. */
+#define HOSTED_LOCK_SAME	(2 * HOSTED_LOCK_LOOKS)
+#define HOSTED_LOCK_MOST	(8 * HOSTED_LOCK_LOOKS)
 
 /*
  * The queue of what a program's process is to change in its memory. The host's part of the kernel's
@@ -355,7 +372,7 @@ HOSTED_INLINE void hosted_lock_let_go(unsigned int *word, unsigned int me)
  * then finishes.
  *
  * A waiter waits awake for a moment first, as most locks are held for less than it takes to sleep and
- * be woken. It does not when another one sleeps already: then the lock was held for that long.
+ * be woken, and again as it was woken. It does so for longer while the lock goes from one to the next.
  */
 
 HOSTED_STATIC void HOSTED_LOCK_CODE hosted_lock_sleep(const unsigned int *word, unsigned int value,
@@ -370,42 +387,59 @@ HOSTED_STATIC void HOSTED_LOCK_CODE hosted_lock_wake(const unsigned int *word, u
 	HOSTED_HOST->lock_kick(word, who);
 }
 
-/* Gives back this processor's place, if it has one. The one that has waited longest, plus 1, or 0. */
-HOSTED_STATIC unsigned int HOSTED_LOCK_CODE hosted_lock_longest(const unsigned int *word)
+/* Who gets the lock next, plus 1, and 0 where the word names nobody. */
+HOSTED_INLINE unsigned int hosted_lock_next(unsigned int word)
 {
-	return HOSTED_HOST->lock_got(word);
+	return word & HOSTED_LOCK_COUNTS ? 0 : word >> HOSTED_LOCK_NEXT;
+}
+
+/* How often it was taken since the one that has waited longest is that. */
+HOSTED_INLINE unsigned int hosted_lock_passed(unsigned int word)
+{
+	return word & HOSTED_LOCK_COUNTS ? word >> HOSTED_LOCK_NEXT & HOSTED_LOCK_NUMBER : 0;
 }
 
 /*
- * This processor has the lock, and the word says that somebody waits. Nobody but it makes a processor
- * the next or takes that bit away, so neither exchange finds another word.
+ * This processor has the lock, and the word says that somebody waits. It gives back its place, if it has one, and
+ * names the next one where that was passed by often enough. Beside it only those that wait change the word: they
+ * say that they do.
  */
 HOSTED_STATIC void HOSTED_LOCK_CODE hosted_lock_settle(unsigned int *word, bool given)
 {
-	unsigned int mine = hosted_lock_me | HOSTED_LOCK_SLEEPS, next = hosted_lock_longest(word);
+	unsigned int me = hosted_lock_me, seen, new;
+	unsigned long said = HOSTED_HOST->lock_got(word);
+	unsigned int next = said & HOSTED_LOCK_NUMBER;
 
-	if (next) {
-		/* After one that was given it, one that is faster may have it once. */
-		if (!given)
-			hosted_lock_exchange(word, mine, mine | next << HOSTED_LOCK_NEXT);
-		return;
-	}
+	do {
+		seen = hosted_lock_seen(word);
+		if (!next)
+			new = me;
+		/* It may have said itself that it waits awake. */
+		else if (given)
+			new = me | HOSTED_LOCK_SLEEPS;
+		else if (said & HOSTED_LOCK_FIRST)
+			new = me | (seen & (HOSTED_LOCK_AWAKE | HOSTED_LOCK_SLEEPS));
+		else if (hosted_lock_passed(seen) >= HOSTED_LOCK_PASSES)
+			new = me | (seen & (HOSTED_LOCK_AWAKE | HOSTED_LOCK_SLEEPS)) |
+			      next << HOSTED_LOCK_NEXT;
+		else
+			return;
+	} while (hosted_lock_exchange(word, seen, new) != seen);
 	/*
 	 * One that got its place since may have set the bit before it was taken away here. One that gets
 	 * its place after this looks at the word again before it sleeps.
 	 */
-	hosted_lock_exchange(word, mine, hosted_lock_me);
-	if (hosted_lock_longest(word))
+	if (!next && HOSTED_HOST->lock_got(word))
 		hosted_lock_sleeps(word);
 }
 
 void HOSTED_LOCK_CODE hosted_spin_lock_slow(unsigned int *word)
 {
-	unsigned int me = hosted_lock_me, looks = 0;
-	bool place = 0;
+	unsigned int me = hosted_lock_me, same = 0, looks = 0, last = 0;
+	bool place = 0, mine = 0;
 
 	for (;;) {
-		unsigned int seen = hosted_lock_seen(word), sleeps, had;
+		unsigned int seen = hosted_lock_seen(word), had;
 		unsigned int owner = seen & HOSTED_LOCK_OWNER;
 
 		/* It was given to this processor. Without a place it had the lock before, and waits. */
@@ -415,25 +449,48 @@ void HOSTED_LOCK_CODE hosted_spin_lock_slow(unsigned int *word)
 			return;
 		}
 		if (!owner) {
-			sleeps = place ? HOSTED_LOCK_SLEEPS : seen & HOSTED_LOCK_SLEEPS;
-			had = hosted_lock_exchange(word, seen, me | sleeps);
+			unsigned int sleeps = place ? HOSTED_LOCK_SLEEPS : seen & HOSTED_LOCK_SLEEPS;
+			unsigned int passed = hosted_lock_passed(seen) + 1, new = me | sleeps;
+
+			if (passed > HOSTED_LOCK_PASSES)
+				passed = HOSTED_LOCK_PASSES;
+			if (sleeps)
+				new |= HOSTED_LOCK_COUNTS | passed << HOSTED_LOCK_NEXT;
+			had = hosted_lock_exchange(word, seen, new);
 			if (had != seen && (had & HOSTED_LOCK_OWNER) != me)
 				continue;
-			if (sleeps)
+			if (sleeps && (place || passed == HOSTED_LOCK_PASSES))
 				hosted_lock_settle(word, 0);
 			return;
 		}
-		if (!(seen & HOSTED_LOCK_SLEEPS)) {
-			if (!place && looks < HOSTED_LOCK_LOOKS) {
-				looks++;
-				HOSTED_PAUSE();
-			} else {
-				hosted_lock_sleeps(word);
+		if (owner != last) {
+			last = owner;
+			same = 0;
+		}
+		if (same < HOSTED_LOCK_SAME && looks < HOSTED_LOCK_MOST) {
+			if ((seen & (HOSTED_LOCK_AWAKE | HOSTED_LOCK_SLEEPS)) == HOSTED_LOCK_SLEEPS) {
+				/* Before it is there: the thread may end between the two. */
+				mine = 1;
+				hosted_lock_exchange(word, seen, seen | HOSTED_LOCK_AWAKE);
 			}
+			same++;
+			looks++;
+			HOSTED_PAUSE();
+			continue;
+		}
+		if (mine && (seen & HOSTED_LOCK_AWAKE)) {
+			if (hosted_lock_exchange(word, seen, seen & ~HOSTED_LOCK_AWAKE) == seen)
+				mine = 0;
+			continue;
+		}
+		if (!(seen & HOSTED_LOCK_SLEEPS)) {
+			hosted_lock_sleeps(word);
 			continue;
 		}
 		hosted_lock_sleep(word, seen, owner, owner == me ? 0 : HOSTED_WAIT_PLACE);
 		place = owner != me;
+		same = 0;
+		looks = 0;
 	}
 }
 
@@ -442,11 +499,16 @@ void HOSTED_LOCK_CODE hosted_spin_unlock_slow(unsigned int *word, unsigned int h
 	unsigned int me = hosted_lock_me;
 
 	while ((had & HOSTED_LOCK_OWNER) == me) {
-		unsigned int next = had >> HOSTED_LOCK_NEXT;
-		unsigned int seen = hosted_lock_exchange(word, had, next | (had & HOSTED_LOCK_SLEEPS));
+		unsigned int next = hosted_lock_next(had);
+		unsigned int new = next ? next | (had & (HOSTED_LOCK_AWAKE | HOSTED_LOCK_SLEEPS)) :
+					  had & ~HOSTED_LOCK_OWNER;
+		unsigned int seen = hosted_lock_exchange(word, had, new);
 
 		if (seen == had) {
-			hosted_lock_wake(word, next ? next : HOSTED_KICK_LONGEST);
+			if (next)
+				hosted_lock_wake(word, next);
+			else if (!(had & HOSTED_LOCK_AWAKE) || hosted_lock_passed(had) == HOSTED_LOCK_WAKES)
+				hosted_lock_wake(word, HOSTED_KICK_LONGEST);
 			return;
 		}
 		had = seen;

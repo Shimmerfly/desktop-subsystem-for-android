@@ -1028,7 +1028,7 @@ call inside_maps(start: u64, count: u64, tables: u64) -> u64
 value timer_asks pending
 /// The kernel's processor that calls has the lock at `word`: it has no place among those that wait for it
 /// any more. The processor that has waited longest, plus 1, whether it sleeps or not, or 0 when none has a
-/// place.
+/// place. With bit 31 the one that calls had waited longest until now.
 call lock_got(word: word) -> u64
 /// Where a processor goes on when an instruction of the kernel's own code, with interrupts on, reads or
 /// writes an address from vmalloc_start up to vmalloc_end that has no memory yet: the kernel brings it, or
