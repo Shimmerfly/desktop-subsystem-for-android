@@ -14,7 +14,8 @@ it was. The thread runs at the priority of ART's own thread that collects (nice 
 collection before.
 
 A process that is told to drop its caches as well (0064) was asked for a collection there and for
-another one here. It leaves out the first when the second is waiting already.
+another one here. It leaves out the first when the second is waiting already. The second then collects
+also when the heap was collected less than five seconds ago, as the first did.
 
 Both versions make the same change. Applies to frameworks/base at
 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
@@ -33,10 +34,16 @@ diff --git a/core/java/android/app/ActivityThread.java b/core/java/android/app/A
              return false;
          }
      }
-@@ -3659,6 +3658,36 @@ public final class ActivityThread extends ClientTransactionHandler
+@@ -3659,6 +3658,44 @@ public final class ActivityThread extends ClientTransactionHandler
          doGcIfNeeded("bg");
      }
  
++    /**
++     * DSA: whether the caches were dropped since the last collection that was asked for here. They
++     * are collected then, however short ago the heap was. Only the main thread touches it.
++     */
++    private boolean mDsaDroppedCaches;
++
 +    /**
 +     * DSA: collects the garbage and then gives back what the heaps have free, in that order.
 +     * {@link #doGcIfNeeded} only asks for a collection, which another thread does later, so a purge
@@ -46,8 +53,10 @@ diff --git a/core/java/android/app/ActivityThread.java b/core/java/android/app/A
 +     */
 +    private void dsaLetGoOfFreeHeap() {
 +        mGcIdlerScheduled = false;
-+        final boolean collects = BinderInternal.getLastGcTime() + MIN_TIME_BETWEEN_GCS
-+                < SystemClock.uptimeMillis();
++        final boolean collects = mDsaDroppedCaches
++                || BinderInternal.getLastGcTime() + MIN_TIME_BETWEEN_GCS
++                        < SystemClock.uptimeMillis();
++        mDsaDroppedCaches = false;
 +        try {
 +            new Thread(() -> {
 +                // As ART's own thread that collects. Every process does this as the screen goes
@@ -70,13 +79,16 @@ diff --git a/core/java/android/app/ActivityThread.java b/core/java/android/app/A
      void doGcIfNeeded(String reason) {
          mGcIdlerScheduled = false;
          final long now = SystemClock.uptimeMillis();
-@@ -7933,7 +7962,10 @@ public final class ActivityThread extends ClientTransactionHandler
+@@ -7933,7 +7970,13 @@ public final class ActivityThread extends ClientTransactionHandler
          // Ask text layout engine to free also as much as possible
          Canvas.freeTextLayoutCaches();
  
 -        BinderInternal.forceGc("mem");
-+        // DSA: the activity manager may have asked for a collection right behind this. One is enough.
-+        if (!mH.hasMessages(H.GC_WHEN_IDLE)) {
++        // DSA: the activity manager may have asked for a collection right behind this. One is enough,
++        // but that one leaves a heap alone that was collected a moment ago.
++        if (mH.hasMessages(H.GC_WHEN_IDLE)) {
++            mDsaDroppedCaches = true;
++        } else {
 +            BinderInternal.forceGc("mem");
 +        }
      }
