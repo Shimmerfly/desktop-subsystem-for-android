@@ -1967,6 +1967,7 @@ Windows 외에 세 실행 대상을 지원한다(INTENT D1, D12, D36, D40).
 - 수용 기준: 앱이 시스템 이미지나 공유 폴더의 큰 파일을 읽은 뒤 호스트의 파일 캐시에만 그 몫이 늘고, DSA 프로세스의 익명 메모리는 늘지 않는다. (측정)
 - 수용 기준: 앱이 `/data`의 큰 파일을 읽은 뒤 호스트의 파일 캐시에도 커널 프로세스의 메모리에도 그 내용이 없고, 푼 내용은 그 앱 프로세스의 메모리에만 한 벌 있다. 호스트 디스크의 그 파일은 암호문이다. (측정)
 - 수용 기준: 커널 파일 시스템이 Windows 캐시를 쓸 때 `/data`의 쓰기 순서와 `fsync`가 지켜져, 갑작스러운 종료 뒤에도 `fsync`를 마친 데이터가 남는다. (시험)
+- 수용 기준: 업데이트가 확인되기 전에 끊기면, 다음 시작에서 `/data`는 업데이트 전의 내용이다. 되돌리기 전에는 어떤 프로그램도 그 파티션에 쓰지 않는다. (`fr51_what_data_was_before_an_update_that_did_not_start_comes_back_whole`, `fr51_a_partition_that_holds_what_data_was_is_left_to_vold`, `test_fr51_only_who_looked_at_the_partition_has_its_journal_replayed`)
 
 ### FR-52 세 겹의 샌드박스 (`Draft`, 2026-12-13 소유자 결정)
 경계의 규칙은 core의 것이다. 앱과 시스템 사이는 X-FR-18, 앱과 호스트 사이는 X-FR-2, 커널 프로세스와 호스트 사이는 X-NFR-3, Linux 호스트의 두 경계는 X-NFR-10이다. 안드로이드에서는 다음과 같다(INTENT D12).
