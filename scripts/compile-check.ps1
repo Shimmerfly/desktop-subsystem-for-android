@@ -39,12 +39,13 @@ if (-not $Path) { throw "$Kind needs the manifest or project to check" }
 if (-not (Test-Path -LiteralPath $Path)) { throw "no such manifest, project or worktree: $Path" }
 $target = (Resolve-Path -LiteralPath $Path).Path
 
-# Two places for all worktrees: their locks live in the main checkout's .scratch, found through
-# git's common directory, which every worktree shares. The kernel's kind has only the first place:
-# it stops its WSL distribution when it ends, which would end another one that runs there. The other
-# kinds take the second place first, so the first stays free for the kernel's.
+# Two places for all worktrees, of the other repository too, which uses this script as well: their locks
+# live in the .scratch of the main checkout that this script is of, found through git's common directory,
+# which every worktree shares. The kernel's kind has only the first place: both repositories have the one WSL
+# distribution, in which a check replaces the files of the one before and which it stops when it ends. The
+# other kinds take the second place first, so the first stays free for the kernel's.
 $at = if (Test-Path -LiteralPath $target -PathType Container) { $target } else { Split-Path $target }
-$common = (git -C $at rev-parse --path-format=absolute --git-common-dir).Trim()
+$common = (git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir).Trim()
 $scratch = Join-Path (Split-Path $common) '.scratch'
 New-Item -ItemType Directory -Force -Path $scratch | Out-Null
 $locks = @(Join-Path $scratch 'compile-check.lock')
@@ -101,6 +102,11 @@ try {
         $worktree = (git -C $at rev-parse --show-toplevel).Trim()
         $wslPath = { param($p) $f = [System.IO.Path]::GetFullPath($p); '/mnt/' + $f.Substring(0, 1).ToLowerInvariant() + ($f.Substring(2) -replace '\\', '/') }
         $arguments = @('check', (& $wslPath $worktree), '--arch', $Arch)
+        # The other repository with the core has no options of DSA's. Its files are compiled with those of the
+        # checkout that this script is in, so the build environment is not configured anew at each turn.
+        if (-not (Test-Path -LiteralPath (Join-Path $worktree 'dsa/kernel/hosted.config'))) {
+            $arguments += @('--options', (& $wslPath (Join-Path $PSScriptRoot '../dsa/kernel/hosted.config')))
+        }
         if ($All) {
             $arguments += '--all'
         } else {
