@@ -92,6 +92,12 @@ ifdef CONFIG_KALLSYMS
 LDFLAGS_vmlinux += -z notext
 endif
 
+# File systems that begin as the first disk with one is mounted (fs/later.c). Those have no trace events.
+ifdef CONFIG_HOSTED_LATER
+LDFLAGS_vmlinux += --wrap=get_fs_type --wrap=proc_create_single_data
+KBUILD_CFLAGS += -include $(srctree)/arch/hosted/include/asm/untraced.h
+endif
+
 # Show every symbol that is missing, not the first twenty: one run then names all of them.
 LDFLAGS_vmlinux += --error-limit=0
 

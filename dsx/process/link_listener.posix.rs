@@ -226,6 +226,17 @@ impl LinkListener {
         self.stream(None).map(Passing::new)
     }
 
+    /// Listens at `place` for a program that gives open files to this one. Whoever opened them with an
+    /// administrator's rights gave them to a program of the user's here, which comes with them.
+    pub fn bind_for_administrators(place: &str) -> io::Result<LinkListener> {
+        LinkListener::bind(place, Carries::Bytes, None)
+    }
+
+    /// Waits for a program to connect that gives open files to this one.
+    pub fn accept_given(&mut self) -> Result<Passing, TransportError> {
+        self.accept_passing()
+    }
+
     /// Waits for a program of the guest to connect that shares memory of its own
     /// ([`take_memory`]).
     pub fn accept_sharing(&mut self) -> Result<UnixStream, TransportError> {

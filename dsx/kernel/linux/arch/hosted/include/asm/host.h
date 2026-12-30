@@ -130,17 +130,28 @@ struct hosted_about {
 	long read;
 	long changed;
 	unsigned long size;
-	/* HOSTED_FILE or HOSTED_FOLDER. */
+	/* HOSTED_FILE, HOSTED_FOLDER or HOSTED_LINK. */
 	unsigned int kind;
 	unsigned int links;
 	/* 1 when the host lets nobody write it. */
 	unsigned int read_only;
 	/* The host finds a file by other spellings of its name too. */
 	unsigned int folds;
+	/*
+	 * What a Linux of the host's user (WSL) wrote beside the file: HOSTED_MODE_GIVEN and the bits of its mode, or
+	 * HOSTED_MODE_LOOKED alone for nothing. 0 says nothing: nobody looked.
+	 */
+	unsigned int mode;
+	unsigned int rest;
 };
+
+#define HOSTED_MODE_GIVEN	(1U << 16)
+#define HOSTED_MODE_LOOKED	(1U << 17)
 
 #define HOSTED_FILE	1U
 #define HOSTED_FOLDER	2U
+/* Only in a folder of which file_links was said. */
+#define HOSTED_LINK	3U
 
 /* What a file is opened to do (file_open), either or both, and the place of its end. */
 #define HOSTED_READ	1UL
@@ -152,6 +163,11 @@ struct hosted_about {
 #define HOSTED_DIRECT	4UL
 /* With both: the file is this kernel's alone, as every one that is written HOSTED_DIRECT is. */
 #define HOSTED_OWN	8UL
+/*
+ * With HOSTED_READ, or with both: somebody else's disk, which a program of the host lends. The bytes are those of the
+ * disk that the file holds, in whole sectors of that (file_sector).
+ */
+#define HOSTED_DISK	16UL
 #define HOSTED_END	(~0UL)
 /* A place in the kernel's memory that is read into (file_read_parts). */
 struct hosted_part {
@@ -375,14 +391,16 @@ struct hosted_network {
 
 /*
  * What a process is to the user (space_state): the one they work with, one that works out of sight, one
- * that does nothing and is only kept, one that works for every other and shows nothing itself, and one
- * they notice beside the first.
+ * that does nothing and is only kept, one that works for every other and shows nothing itself, one
+ * they notice beside the first, and one that has windows of which they see none and hear nothing. A guest
+ * that says nothing else of its processes says this one.
  */
 #define HOSTED_STATE_FRONT	0UL
 #define HOSTED_STATE_BACKGROUND	1UL
 #define HOSTED_STATE_CACHED	2UL
 #define HOSTED_STATE_UNSEEN	3UL
 #define HOSTED_STATE_NOTICED	4UL
+#define HOSTED_STATE_AWAY	5UL
 
 /* In counter_state: the counter is not to be used, as while the computer goes to sleep. */
 #define HOSTED_COUNTER_RESTS	(1UL << 32)

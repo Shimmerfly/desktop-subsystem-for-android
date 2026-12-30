@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
+/*
+ * Parts of the kernel that have no trace events. The kernel makes its records of every event as it starts, and
+ * XFS and Btrfs have some 800 of them, for file systems that begin only once a disk with one is mounted
+ * (fs/later.c). The Makefile has the compiler read this before any file, and the build names the part that the
+ * file is of (KBUILD_MODNAME). A name that is not here is 0 for the preprocessor.
+ */
+#ifndef _ASM_HOSTED_UNTRACED_H
+#define _ASM_HOSTED_UNTRACED_H
+
+#define HOSTED_UNTRACED_xfs	1
+#define HOSTED_UNTRACED_btrfs	1
+
+#define __HOSTED_UNTRACED(part)	HOSTED_UNTRACED_##part
+#define _HOSTED_UNTRACED(part)	__HOSTED_UNTRACED(part)
+
+#ifdef KBUILD_MODNAME
+#if _HOSTED_UNTRACED(KBUILD_MODNAME)
+#define NOTRACE
+#endif
+#endif
+
+#endif

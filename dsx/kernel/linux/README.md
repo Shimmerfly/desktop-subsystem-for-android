@@ -91,6 +91,14 @@ shortens no file that is shown, so the kernel takes the pages from every process
 or syncs the file, and gives the file back when its last mapping goes. No file in such a folder
 may be run as a program: the host has no permission for that to tell the guest of.
 
+With `links=<folder>` the links of the host are links in the guest too, and the guest makes links and gives a file
+further names (`folder_symlink`, `folder_link`). The kernel follows them itself, by what the guest has at their text, so
+none leads to anything of the host's that the guest is not shown. `<folder>` is where the guest has the host's drives.
+On Windows links are read and written as WSL has them on the same volume (`dsx/files/folder_links.mingw.rs`), and so
+are names with letters that Windows refuses, such as `a:b`. A mode that WSL wrote beside a file (its option `metadata`)
+is the file's as long as the guest has no record of it; whose the file is stays the mount's. Without the option, as for Android's shared storage, there
+are no links: a name is the file that the link leads to, when that is in the folder.
+
 On Windows its own rules hold too: a name is found by any spelling in large and small letters, a
 folder cannot be renamed while something in it is open, and a file that a program opened without
 sharing it cannot be opened (`EBUSY`).
