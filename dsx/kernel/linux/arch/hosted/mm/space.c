@@ -1730,6 +1730,43 @@ void hosted_entry_gone(void)
 	current->thread.door.lost |= ENTRY_OTHER;
 }
 
+/*
+ * Whether a page of a file of the host's is in the tables from `start` to `end`: its number is behind the kernel's
+ * memory (fs/places.c). Nobody looks at more than is changed in the compartment at once.
+ */
+static bool has_files(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	unsigned long next;
+	bool has = false;
+
+	if (end - start > HOSTED_QUEUE_ENTRIES * PAGE_SIZE)
+		return true;
+	for (; start < end && !has; start = next) {
+		pmd_t *pmd = table_of(mm, start);
+		pte_t *first, *pte;
+
+		next = pmd_addr_end(start, end);
+		if (!pmd)
+			continue;
+		if (pmd_leaf(pmdp_get_lockless(pmd))) {
+			has = pte_pfn(entry_of(pmd, start)) << PAGE_SHIFT >= hosted_host->memory_size;
+			continue;
+		}
+		/* None: the table went, as it was empty. */
+		first = pte_offset_map(pmd, start);
+		if (!first)
+			continue;
+		for (pte = first; pte < first + ((next - start) >> PAGE_SHIFT) && !has; pte++) {
+			pte_t entry = ptep_get(pte);
+
+			has = (pte_val(entry) & _PAGE_PRESENT) &&
+			      pte_pfn(entry) << PAGE_SHIFT >= hosted_host->memory_size;
+		}
+		pte_unmap(first);
+	}
+	return has;
+}
+
 bool hosted_space_not_written(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
 	const struct hosted_door *door = &current->thread.door;
@@ -1744,7 +1781,8 @@ bool hosted_space_not_written(struct mm_struct *mm, unsigned long start, unsigne
 		return false;
 	/* As not_written(). */
 	spin_lock(&mm->context.lock);
-	queued = hosted_queue_read_only(mm, start, (end - start) >> PAGE_SHIFT, &holds);
+	queued = hosted_queue_read_only(mm, start, (end - start) >> PAGE_SHIFT, has_files(mm, start, end),
+					&holds);
 	spin_unlock(&mm->context.lock);
 	if (queued && !holds)
 		settle(mm);

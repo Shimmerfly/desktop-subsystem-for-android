@@ -108,7 +108,8 @@ static bool takes(struct hosted_queue *queue, unsigned long guest, unsigned long
 #endif
 }
 
-bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages, bool *holds)
+bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned long pages, bool files,
+			    bool *holds)
 {
 	struct hosted_queue *queue = (struct hosted_queue *)mm->context.queue;
 	struct hosted_door *door = &current->thread.door;
@@ -120,7 +121,7 @@ bool hosted_queue_read_only(struct mm_struct *mm, unsigned long guest, unsigned 
 		return false;
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
-	done = takes(queue, guest, pages, false);
+	done = !files && takes(queue, guest, pages, false);
 	*holds = done;
 	if (!done)
 		done = hosted_queue_no_writes(queue, guest, pages);
