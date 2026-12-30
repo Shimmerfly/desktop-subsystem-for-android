@@ -98,6 +98,7 @@ pub mod render_gpu;
 pub mod renderer_memory;
 pub mod self_run;
 pub mod sensors;
+pub mod stream_costs;
 pub mod time_zone;
 pub mod video;
 pub mod video_keyframe;

@@ -1,0 +1,104 @@
+Subject: ActivityTaskManager: end the start without waiting for home's first picture
+
+Android counts itself as started once the first activity is idle, and turns the screen on once home has
+drawn. On a phone the user waits for exactly that. Here home is an invisible window of the guest's agent
+(io.github.thisisthepy.dsa.agent), the host shows only the windows of apps, and what the user waits for
+is the app they opened. That app starts only after the start's end and the opening of the user's storage,
+both of which waited for the picture nobody sees. In a restart of Android 17 on a Linux host 1.1 s
+passed between the end of the services' start and the word that home was idle.
+
+Now SystemServer ends the start itself, once its last service has started. It is the end the activity
+manager makes as the first activity becomes idle, one time only, whichever comes first. The screen turns on
+without a look at the windows. Home starts when it did and draws beside the rest.
+
+Why it may end there, from the source of this version:
+
+- It comes after the last service has started (startApexServices closes the list), so each of them hears
+  that Android has booted.
+- The activity manager was ready before: processes and activities may start, and home was asked for.
+- The keyguard is still waited for (canDismissBootAnimation), and so is the end of the boot animation.
+- While Android shows a message during an upgrade, the screen waits for that window, as before.
+
+Both versions make the same change. Applies to frameworks/base at
+45034f0663f960d9ee5fb0a101a4732b71f6e2f4 (Android 16).
+
+---
+diff --git a/services/core/java/com/android/server/am/ActivityManagerService.java b/services/core/java/com/android/server/am/ActivityManagerService.java
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -7196,6 +7196,14 @@ public class ActivityManagerService extends IActivityManager.Stub
+     // DSA: the guest's agent, which is Android's home.
+     private static final String DSA_AGENT_PACKAGE = "io.github.thisisthepy.dsa.agent";
+ 
++    /**
++     * DSA: ends the start of Android, for SystemServer, whose services have all started. Home is a
++     * window nobody sees, so nothing waits for its first picture.
++     */
++    public void finishBootingWithoutHome() {
++        mActivityTaskManager.finishBootingWithoutHome();
++    }
++
+     /**
+      * DSA: starts the process of the guest's agent, for a caller that knows apps may start now.
+      * The start of the persistent apps later finds it running, or starting.
+diff --git a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+--- a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
++++ b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+@@ -5853,6 +5853,18 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+         return mAmInternal.isBooted();
+     }
+ 
++    /**
++     * DSA: ends the start as the first idle activity does, without waiting for one. Does nothing
++     * when one was idle before, or when the activity manager is not ready.
++     */
++    public void finishBootingWithoutHome() {
++        synchronized (mGlobalLock) {
++            if (isBooting()) {
++                mTaskSupervisor.checkFinishBootingLocked();
++            }
++        }
++    }
++
+     void postFinishBooting(boolean finishBooting, boolean enableScreen) {
+         mH.post(() -> {
+             if (finishBooting) {
+diff --git a/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java b/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
+--- a/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
++++ b/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
+@@ -1563,7 +1563,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
+      * Called when all resumed tasks/root-tasks are idle.
+      */
+     @GuardedBy("mService")
+-    private void checkFinishBootingLocked() {
++    void checkFinishBootingLocked() {
+         final boolean booting = mService.isBooting();
+         boolean enableScreen = false;
+         mService.setBooting(false);
+diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
+--- a/services/core/java/com/android/server/wm/DisplayContent.java
++++ b/services/core/java/com/android/server/wm/DisplayContent.java
+@@ -5054,6 +5054,11 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
+             // during booting.
+             return false;
+         }
++        // DSA: home and the wallpaper are never seen, and the host shows each app's window by
++        // itself, so a started Android has no picture to wait for.
++        if (mWmService.mSystemBooted) {
++            return false;
++        }
+ 
+         final SparseBooleanArray drawnWindowTypes = new SparseBooleanArray();
+         // Presuppose keyguard is drawn because if its window isn't attached, we don't know if it
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -1038,6 +1038,8 @@ public final class SystemServer implements Dumpable {
+             startCoreServices(t);
+             startOtherServices(t);
+             startApexServices(t);
++            // DSA: every service is there to hear that Android has booted.
++            mActivityManagerService.finishBootingWithoutHome();
+             // Only update the timeout after starting all the services so that we use
+             // the default timeout to start system server.
+             updateWatchdogTimeout(t);

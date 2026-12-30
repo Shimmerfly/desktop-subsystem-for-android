@@ -42,5 +42,9 @@ on early-init && property:ro.boot.dsa.widevine=on && property:ro.boot.dsa.widevi
     mkdir /mnt/vendor/dsa-widevine 0755 root root
     mount erofs /dev/block/by-name/dsa_widevine /mnt/vendor/dsa-widevine ro nodev nosuid noexec dax=always,fscontext=u:object_r:dsa_widevine_fs:s0,context=u:object_r:vendor_apex_file:s0
 
+# The kernel mounts an erofs from a file only when no overlay shows the file, and Android 17's apexd
+# mounts the APEXes that way when the kernel can at all. Here /vendor/apex is an overlay, so apexd is
+# told to mount them through loop devices. Android 16's apexd has no such setting.
 on early-init && property:ro.boot.dsa.widevine=on
+    setprop apexd.config.erofs_file_backed_mount false
     mount overlay overlay /vendor/apex ro nodev noexec lowerdir=/mnt/vendor/dsa-widevine:/vendor/apex

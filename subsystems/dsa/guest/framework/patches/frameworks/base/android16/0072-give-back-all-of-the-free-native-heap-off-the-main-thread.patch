@@ -1,0 +1,33 @@
+Subject: ActivityThread: give back all of the native heap that is free, off the main thread
+
+Android's allocator (scudo) gives the pages of blocks of up to 256 bytes back only where nearly all
+blocks in the megabyte around them are free, and leaves what the threads' caches hold. That is what
+M_PURGE does, which the framework asks for when an app stops a window or goes to the background. So a
+process that was busy once keeps pages that nobody uses. M_PURGE_ALL looks at every block and empties
+the caches first. By bionic's own words it may take more than twice as long.
+
+ActivityThread's purge asks for that where it runs on another thread than the main one, which waits for
+nothing then. On the main thread it does what it did.
+
+No method is added: 0073 calls the one that the published framework.jar has too, so either file works
+beside a published build's other one.
+
+Both versions make the same change. Applies to frameworks/base at
+45034f0663f960d9ee5fb0a101a4732b71f6e2f4 (Android 16).
+
+---
+diff --git a/core/jni/android_app_ActivityThread.cpp b/core/jni/android_app_ActivityThread.cpp
+--- a/core/jni/android_app_ActivityThread.cpp
++++ b/core/jni/android_app_ActivityThread.cpp
+@@ -26,7 +26,10 @@ namespace android {
+ 
+ static void android_app_ActivityThread_purgePendingResources(JNIEnv* env, jobject clazz) {
+     // Don't care about return values.
+-    mallopt(M_PURGE, 0);
++    // DSA: M_PURGE leaves the pages of small blocks alone unless nearly all blocks around them are
++    // free, and what the threads' caches hold. Everything is looked at where the main thread does not
++    // wait for it.
++    mallopt(gettid() == getpid() ? M_PURGE : M_PURGE_ALL, 0);
+ }
+ 
+ static void android_app_ActivityThread_initZygoteChildHeapProfiling(JNIEnv* env, jobject clazz) {

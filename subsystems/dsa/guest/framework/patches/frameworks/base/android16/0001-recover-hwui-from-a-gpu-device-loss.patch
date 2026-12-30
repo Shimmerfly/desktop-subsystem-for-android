@@ -10,8 +10,9 @@ window's surface, and builds them again once the host GPU answers, trying with b
 blocking the thread. Each window then draws again in full from its display lists, and the
 next sync asks the UI thread to draw it again (SyncResult::UIRedrawRequired). A process also
 rebuilds when SurfaceFlinger reports a reset through debug.dsa.gpu.resets, so idle windows are
-drawn again too. Paths that need a context (layers, TextureView frames, readback, hardware
-bitmap uploads) wait or fail softly while there is none.
+drawn again too, unless it made its context as SurfaceFlinger recovered. Paths that need a
+context (layers, TextureView frames, readback, hardware bitmap uploads) wait or fail softly while
+there is none.
 
 Applies to frameworks/base at 45034f0663f960d9ee5fb0a101a4732b71f6e2f4 (Android 16).
 ---
@@ -651,17 +652,18 @@ index 0dc7ea3a6..1eca23a63 100644
      mEglManager->initialize();
  
      sk_sp<const GrGLInterface> glInterface = GrGLMakeNativeInterface();
-@@ -232,6 +249,9 @@ void RenderThread::requireGlContext() {
+@@ -232,6 +249,10 @@ void RenderThread::requireGlContext() {
      sk_sp<GrDirectContext> grContext(GrDirectContexts::MakeGL(std::move(glInterface), options));
      LOG_ALWAYS_FATAL_IF(!grContext.get());
      setGrContext(grContext);
++    mContextMade = gpurecovery::DeviceLossRecovery::Clock::now();
 +    if (!mDeviceRecovery.isHealthy()) {
 +        onContextRebuilt(true);
 +    }
  }
  
  void RenderThread::requireVkContext() {
-@@ -242,6 +262,16 @@ void RenderThread::requireVkContext() {
+@@ -242,6 +263,16 @@ void RenderThread::requireVkContext() {
      if (vulkanManager().hasVkContext() && mGrContext) {
          return;
      }
@@ -678,17 +680,18 @@ index 0dc7ea3a6..1eca23a63 100644
      mVkManager->initialize();
      GrContextOptions options;
      initGrContextOptions(options);
-@@ -250,6 +280,9 @@ void RenderThread::requireVkContext() {
+@@ -250,6 +281,10 @@ void RenderThread::requireVkContext() {
      sk_sp<GrDirectContext> grContext = mVkManager->createContext(options);
      LOG_ALWAYS_FATAL_IF(!grContext.get());
      setGrContext(grContext);
++    mContextMade = gpurecovery::DeviceLossRecovery::Clock::now();
 +    if (!mDeviceRecovery.isHealthy()) {
 +        onContextRebuilt(true);
 +    }
  }
  
  void RenderThread::initGrContextOptions(GrContextOptions& options) {
-@@ -276,6 +309,130 @@ void RenderThread::destroyRenderingContext() {
+@@ -276,6 +311,130 @@ void RenderThread::destroyRenderingContext() {
      }
  }
  
@@ -756,7 +759,6 @@ index 0dc7ea3a6..1eca23a63 100644
 +        scheduleRebuildRetry();
 +        return;
 +    }
-+    mLastDeviceReset = now;
 +    ALOGI("HWUI has a GPU context again after the device loss (reset %u); drawing every window "
 +          "again",
 +          mDeviceRecovery.resetCount());
@@ -792,9 +794,10 @@ index 0dc7ea3a6..1eca23a63 100644
 +        // Already building a new context, or none to drop: the windows draw when they next do.
 +        return;
 +    }
-+    if (mDeviceRecovery.resetCount() > 0 &&
-+        gpurecovery::DeviceLossRecovery::Clock::now() - mLastDeviceReset < kRecentReset) {
-+        // This process already built its context again for the same loss.
++    if (gpurecovery::DeviceLossRecovery::Clock::now() - mContextMade < kRecentReset) {
++        // This process made its context while SurfaceFlinger recovered from the same loss: its
++        // first one, when the app opened as the host's renderer started again, or a new one for
++        // the one it lost. If it is lost all the same, the next frame finds that.
 +        return;
 +    }
 +    ALOGW("SurfaceFlinger recovered from a GPU device loss; HWUI builds its context again too");
@@ -866,14 +869,15 @@ index f733c7c58..8bf4ea07c 100644
  
      AChoreographer* mChoreographer;
      VsyncSource* mVsyncSource;
-@@ -197,6 +219,12 @@ private:
+@@ -197,6 +219,13 @@ private:
      CacheManager* mCacheManager;
      sp<VulkanManager> mVkManager;
  
 +    gpurecovery::DeviceLossRecovery mDeviceRecovery;
 +    bool mRebuildRetryScheduled = false;
-+    gpurecovery::DeviceLossRecovery::Clock::time_point mLastDeviceReset{};
-+    // A reset SurfaceFlinger reports this soon after this process's own is the same loss.
++    // When the context there is now was made.
++    gpurecovery::DeviceLossRecovery::Clock::time_point mContextMade{};
++    // A reset SurfaceFlinger reports this soon after that is one the context is newer than.
 +    static constexpr std::chrono::seconds kRecentReset{3};
 +
      std::mutex mJankDataMutex;

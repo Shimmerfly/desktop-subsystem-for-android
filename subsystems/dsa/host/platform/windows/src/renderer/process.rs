@@ -16,7 +16,7 @@
 //! after the window manager restarts. When no window manager takes it over in that time, it
 //! ends, so a renderer is never left holding the guest's graphics streams for nobody.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -46,6 +46,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess}
 use super::{adoption_pipe, report_gpu, report_vulkan_driver, request_of, vulkan_driver_of};
 use crate::compositor::adapter::{DisplayPresenter, DisplaySink, GfxstreamAdapter};
 use crate::compositor::frame_section::FrameView;
+use crate::compositor::memory_kinds;
 use crate::guest_address::GuestAddress;
 use crate::pipe::{
     current_user_only_sddl, given_stream, NamedPipeListener, OwnedHandle, SameUserPipeConnector,
@@ -79,6 +80,8 @@ pub struct RemoteSink {
     /// Told of each display's handle just before it is closed: what the renderer imported from
     /// it goes then, and the handle's value may name another texture afterwards.
     let_go: LetGo,
+    /// The displays whose first frame has come, where the kinds of memory are measured.
+    began: Option<Mutex<HashSet<u32>>>,
 }
 
 /// What [`RemoteSink`] tells the renderer of: a display, and the handle of a texture it held.
@@ -98,6 +101,7 @@ impl RemoteSink {
             held: Mutex::new(HeldTargets::new()),
             views: Mutex::new(HashMap::new()),
             let_go,
+            began: memory_kinds::wanted().then(Mutex::default),
         }
     }
 
@@ -139,6 +143,12 @@ impl RemoteSink {
 
     /// No window shows `display_id` now: its textures' handles go.
     pub fn forget(&self, display_id: u32) {
+        if let Some(began) = &self.began {
+            began
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&display_id);
+        }
         let released = self
             .held
             .lock()
@@ -194,6 +204,18 @@ impl DisplaySink for RemoteSink {
                 width: content.0,
                 height: content.1,
             }));
+        }
+        if let Some(began) = &self.began {
+            let first = began
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(display_id);
+            if first {
+                // The frame's own thread goes on.
+                let link = Arc::clone(&self.link);
+                let when = format!("display {display_id}'s first frame came");
+                std::thread::spawn(move || link.note(&memory_kinds::line(&when)));
+            }
         }
     }
 
@@ -335,6 +357,13 @@ fn give_back(adapter: &GfxstreamAdapter) -> Option<String> {
         K32EmptyWorkingSet(GetCurrentProcess());
     }
     spare.map(|(before, after)| dsa_host_core::renderer::spare_given_back_line(before, after))
+}
+
+/// Says what kinds of allocations this process's memory is in, where that is measured.
+fn note_kinds(link: &WindowManagerLink, when: impl FnOnce() -> String) {
+    if memory_kinds::wanted() {
+        link.note(&memory_kinds::line(&when()));
+    }
 }
 
 /// The line that names what the guest processes' Vulkan devices cost beside their allocations,
@@ -595,6 +624,8 @@ pub fn run(args: &[String], renderer: Option<&'static dsx_gfx_sys::EntryPoints>)
         memory_by_owner(&adapter, &sink, &memory(&adapter))
     ));
 
+    note_kinds(&link, || "started".to_string());
+
     let mut served = ServedVm::new();
 
     // Only the installed renderer, which its window manager names on the command line, waits
@@ -748,6 +779,9 @@ fn serve_window_manager(
             Body::ForgetDisplay(forget) => {
                 DisplayPresenter::forget_display(&**adapter, forget.display_id);
                 sink.forget(forget.display_id);
+                note_kinds(link, || {
+                    format!("display {}'s window went", forget.display_id)
+                });
             }
             Body::MemoryRequest(asked) => {
                 if asked.give_back {
@@ -770,6 +804,14 @@ fn serve_window_manager(
                 if let Some(line) = device_costs(adapter) {
                     link.note(&line);
                 }
+                note_kinds(link, || {
+                    let gave = if asked.give_back {
+                        "gave back"
+                    } else {
+                        "in use"
+                    };
+                    format!("{gave}, with {} windows", sink.windows())
+                });
                 // Every color buffer, for the memory snapshot and the diagnostics archive.
                 if let Err(why) = save_color_buffers(adapter) {
                     link.note(&format!("could not save the color buffer list: {why}"));

@@ -287,11 +287,16 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   `apexer` before signing, as signing itself packs it, and checks again after signing.
   `check-image.py` fails an image whose Settings lacks any of these edits, or the layouts and
   code they are made to.
-- An APEX whose payload is an erofs (Android 17's `com.android.virt`) gets an ext4 as its
-  payload, as every other APEX has: `make-image.py` packs it again with otatools. `apexer`
-  compresses the files of an erofs, and the host has no pages of what they hold, so the guest
-  would keep what it reads of them in memory a second time. An image that still has such an
-  APEX after signing is not made. The APEX takes more room on the disk for that.
+- Android 17's APEXes each get an erofs as their payload, whose files are not compressed and have
+  pages of their own: `make-image.py` packs them again with otatools. `apexd` mounts such an APEX
+  from its file. An ext4, which an APEX has by default, needs a loop device, and the kernel keeps
+  its disk and its queue in memory for as long as the APEX is mounted. An APEX that keeps the
+  signature it came with stays as it is. `apexer` would compress the files and keep their last bytes beside their inodes; the host has no pages of either, and the
+  guest would keep what it reads of them in memory a second time. An image that has such an APEX
+  after signing is not made. While Widevine is installed `/vendor/apex` is an overlay, from which
+  the kernel mounts no erofs, so `apexd` uses loop devices for that boot. Android 16's `apexd`
+  mounts through loop devices only, so its APEXes keep their ext4, and one that is an erofs gets an
+  ext4.
 - With the input trace on (`androidboot.hardware.dsa_input_trace=1`), `dsa-trace.rc` makes every
   app's main thread log each message it takes 16 ms or more to handle, or starts 16 ms or more
   late.
@@ -358,6 +363,8 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   `cameraserver` when it does not run. `sepolicy/on-call.cil` lets it. `servicemanager` says in
   the log which of them run on while the device rests, and how many hold each
   (`logcat -d -s servicemanager`).
+- The framework's `services.jar` starts Settings for a change of the battery's level only when the
+  battery is charged, the one level its receiver does anything for.
 - The framework's `services.jar` lets go of `android.ext.services` when the device rests: the
   notification assistant is bound again by the next notification, which is posted without waiting
   for it and adjusted once it is there, and the text classifier by the next request.

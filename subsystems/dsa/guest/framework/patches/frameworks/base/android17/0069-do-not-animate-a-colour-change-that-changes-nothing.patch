@@ -1,0 +1,29 @@
+Subject: ColorDisplayService: do not animate a colour change that changes nothing
+
+As Android has booted, the night light's state is read and applied with an animation, also when the night light
+is off: from no change of the colours to none. In a restart of Android 17 on a Linux host it set the same colour
+matrix 298 times in 3.8 s, at each frame, on the thread that also tells the services that Android has booted and
+runs the window manager. The display's colours are not sent again for that, as the matrix is the same, but the
+thread wakes for each frame, and the frames' clock runs for it, just while the user's storage opens and the first
+app starts.
+
+A change to the matrix that is set already is now applied at once, one time. Any other change animates as
+before, the night light's own included.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/services/core/java/com/android/server/display/color/ColorDisplayService.java b/services/core/java/com/android/server/display/color/ColorDisplayService.java
+--- a/services/core/java/com/android/server/display/color/ColorDisplayService.java
++++ b/services/core/java/com/android/server/display/color/ColorDisplayService.java
+@@ -868,7 +868,8 @@ public final class ColorDisplayService extends SystemService {
+         final float[] from = dtm.getColorMatrix(tintController.getLevel());
+         final float[] to = tintController.getMatrix();
+ 
+-        if (immediate) {
++        // DSA: where nothing changes there is nothing to animate.
++        if (immediate || java.util.Arrays.equals(from == null ? MATRIX_IDENTITY : from, to)) {
+             dtm.setColorMatrix(tintController.getLevel(), to);
+         } else {
+             TintValueAnimator valueAnimator = TintValueAnimator.ofMatrix(COLOR_MATRIX_EVALUATOR,

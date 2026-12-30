@@ -19,6 +19,15 @@ uv run subsystems/dsa/guest/framework/test_agent_start_patches.py
 uv run subsystems/dsa/guest/framework/test_installed_apps_scan_patches.py
 uv run subsystems/dsa/guest/framework/test_zygote_collection_patches.py
 uv run subsystems/dsa/guest/framework/test_start_heap_patches.py
+uv run subsystems/dsa/guest/framework/test_start_without_home_patches.py
+uv run subsystems/dsa/guest/framework/test_storage_ahead_patches.py
+uv run subsystems/dsa/guest/framework/test_storage_opens_uncollected_patches.py
+uv run subsystems/dsa/guest/framework/test_still_colours_patches.py
+uv run subsystems/dsa/guest/framework/test_battery_level_patches.py
+uv run subsystems/dsa/guest/framework/test_assistant_rest_patches.py
+uv run subsystems/dsa/guest/framework/test_secure_layer_patches.py
+uv run subsystems/dsa/guest/framework/test_window_id_patches.py
+uv run subsystems/dsa/guest/framework/test_more_steps_beside_patches.py
 uv run subsystems/dsa/guest/framework/test_apexd_ahead_patches.py
 uv run subsystems/dsa/guest/framework/test_boot_record_patches.py
 uv run subsystems/dsa/guest/framework/test_forced_density_views_patches.py
@@ -45,6 +54,7 @@ uv run subsystems/dsa/guest/framework/test_turn_size_patches.py
 uv run subsystems/dsa/guest/framework/test_task_density_display_patches.py
 uv run subsystems/dsa/guest/framework/test_caption_band_patches.py
 uv run subsystems/dsa/guest/framework/test_lost_renderer_patches.py
+uv run subsystems/dsa/guest/framework/test_recover_once_patches.py
 uv run subsystems/dsa/guest/framework/test_client_target_patches.py
 uv run subsystems/dsa/guest/framework/test_image_apps_code_patches.py
 uv run subsystems/dsa/guest/framework/test_doze_wake_patches.py

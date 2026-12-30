@@ -27,6 +27,7 @@ uv run subsystems/dsa/graphics/test_upload_order_patch.py
 uv run subsystems/dsa/graphics/test_guest_release_patch.py
 uv run subsystems/dsa/graphics/test_linear_yuv_patch.py
 uv run subsystems/dsa/graphics/test_barrier2_queue_family_patch.py
+uv run subsystems/dsa/graphics/test_format_questions_patch.py
 uv run subsystems/dsa/graphics/test_stream_buffers_patch.py
 uv run subsystems/dsa/graphics/test_spare_pages_patch.py
 uv run subsystems/dsa/graphics/test_color_buffer_refs_patch.py
