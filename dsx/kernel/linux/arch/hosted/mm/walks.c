@@ -146,6 +146,37 @@ void hosted_walks_gone(struct mm_struct *mm, unsigned long start, unsigned long 
 	spin_unlock(&walks->lock);
 }
 
+/*
+ * The walk that goes on with the new pages from `address` to `end`. `behind` says whether the page before them is
+ * there. With the lock.
+ */
+static struct hosted_walk *walk_of(struct hosted_walks *walks, unsigned long address, unsigned long end,
+				   bool behind)
+{
+	struct hosted_walk *walk = walk_to(walks, address);
+	unsigned int at;
+
+	if (walk)
+		return walk;
+	/* These very pages were about to come, and the fault is tried again. */
+	walk = walk_to(walks, end);
+	if (walk && walk->walked >= end - address) {
+		walk->walked -= end - address;
+		walk->next = address;
+		return walk;
+	}
+	/* The first page that is missing of those that went back: the program came to it past the others. */
+	for (at = 0; behind && at < ARRAY_SIZE(walks->walks); at++) {
+		walk = &walks->walks[at];
+		if (address > walk->next && address <= walk->went) {
+			walk->walked += address - walk->next;
+			walk->next = address;
+			return walk;
+		}
+	}
+	return NULL;
+}
+
 /* A place among the young ones: that of one that did not go on since the last look, in turn. With the lock. */
 static struct hosted_walk *young_place(struct hosted_walks *walks)
 {
@@ -163,9 +194,9 @@ static struct hosted_walk *young_place(struct hosted_walks *walks)
  * they go on with, or one that begins. `tails` is what is to go back of those that made room. With the lock.
  */
 static struct hosted_walk *walk_on(struct hosted_walks *walks, unsigned long address,
-				   unsigned long end, struct tail tails[2])
+				   unsigned long end, bool behind, struct tail tails[2])
 {
-	struct hosted_walk *walk = walk_to(walks, address);
+	struct hosted_walk *walk = walk_of(walks, address, end, behind);
 
 	if (!walk) {
 		walk = young_place(walks);
@@ -178,6 +209,7 @@ static struct hosted_walk *walk_on(struct hosted_walks *walks, unsigned long add
 	walk->next = end;
 	/* Whatever came before is used: the program came past it. */
 	walk->unused = end;
+	walk->went = 0;
 	/* It is about to bring many pages: those that only began make no room of its. */
 	if (walk < walks->walks + HOSTED_WALKS_YOUNG && hosted_walk_step(walk->walked) >= SZ_64K) {
 		struct hosted_walk *grown = &walks->walks[HOSTED_WALKS_YOUNG +
@@ -496,6 +528,7 @@ bool hosted_walk_begins(struct vm_area_struct *vma, unsigned long address, struc
 {
 	struct mm_struct *mm = vma->vm_mm;
 	unsigned long page = address & PAGE_MASK, step;
+	bool behind = !hosted_page_none(mm, page - PAGE_SIZE);
 	struct tail tails[2] = {};
 	struct hosted_walks *walks;
 	struct hosted_walk *walk;
@@ -506,7 +539,7 @@ bool hosted_walk_begins(struct vm_area_struct *vma, unsigned long address, struc
 	if (!walks)
 		return false;
 	spin_lock(&walks->lock);
-	walk = walk_on(walks, page, page + PAGE_SIZE, tails);
+	walk = walk_on(walks, page, page + PAGE_SIZE, behind, tails);
 	step = hosted_walk_step(walk->walked);
 	spin_unlock(&walks->lock);
 	give_back_both(mm, tails);
@@ -640,8 +673,10 @@ void hosted_walk_wrote(struct mm_struct *mm, unsigned long from, unsigned long t
 	vma = vma_lookup(mm, from);
 	walks = vma && to <= vma->vm_end && can_be_walked(vma) ? walks_of(mm) : NULL;
 	if (walks) {
+		bool behind = !hosted_page_none(mm, from - PAGE_SIZE);
+
 		spin_lock(&walks->lock);
-		step = hosted_walk_step(walk_on(walks, from, to, tails)->walked);
+		step = hosted_walk_step(walk_on(walks, from, to, behind, tails)->walked);
 		spin_unlock(&walks->lock);
 		give_back_both(mm, tails);
 		/* A call that named a range itself brings what it named, and no more. */
@@ -672,8 +707,9 @@ unsigned long hosted_walk_reads(struct vm_area_struct *vma, unsigned long from, 
 	walks = walks_of(mm);
 	if (!walks)
 		return 0;
+	/* None of its pages goes back, so none is missing of a walk. */
 	spin_lock(&walks->lock);
-	step = hosted_walk_step(walk_on(walks, from, to, tails)->walked);
+	step = hosted_walk_step(walk_on(walks, from, to, false, tails)->walked);
 	spin_unlock(&walks->lock);
 	give_back_both(mm, tails);
 	return step > SZ_64K ? min(step, vma->vm_end - to) : 0;
@@ -709,7 +745,12 @@ static void let_go(struct mm_struct *mm)
 
 		spin_lock(&walks->lock);
 		tail = (struct tail){ .from = walk->unused, .to = walk->next };
-		/* What is taken from it is the first that it goes on with. */
+		/*
+		 * It goes on with the first of these that is missing. Which one that is shows as the program comes to
+		 * it (walk_of()): it may have used some, and goes on meanwhile.
+		 */
+		if (walk->next != walk->unused)
+			walk->went = walk->next;
 		walk->next = walk->unused;
 		walk->walked -= min(walk->walked, tail.to - tail.from);
 		spin_unlock(&walks->lock);

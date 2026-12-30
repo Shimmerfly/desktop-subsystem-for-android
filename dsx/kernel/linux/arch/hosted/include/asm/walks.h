@@ -50,6 +50,11 @@ struct hosted_walk {
 	unsigned long next, walked;
 	/* From here to `next` pages came that nobody touched yet, as far as is known. */
 	unsigned long unused;
+	/*
+	 * What was between `next` and here went back where it held nothing, or 0. The program may have come past `next`
+	 * by then: it touches pages that are there without a word to the kernel.
+	 */
+	unsigned long went;
 	/* It went on since a place for another was last looked for here. */
 	bool lately;
 };
