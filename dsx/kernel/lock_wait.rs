@@ -695,29 +695,29 @@ mod tests {
     /// it itself, which is the one case where nobody ever lets it go.
     #[test]
     fn nfr5_a_processor_that_sleeps_for_a_lock_says_who_has_it() {
-        let seats = seats(3);
-        let lock = AtomicU32::new(0);
-        assert_eq!(seats.sleeps_for(0), None);
-        let (seats, lock) = (&seats, &lock);
-        std::thread::scope(|scope| {
-            for (owner, who) in [
-                (3, "processor 2"),
-                (1, "itself"),
-                (4, "thread 3 that is no processor"),
-            ] {
-                let had = owner | SLEEPS;
-                lock.store(had, Ordering::SeqCst);
-                let waits = scope.spawn(move || seats.wait(0, (lock, had), 0, None, true));
-                sleeps(seats, 0, lock);
-                let says = seats.sleeps_for(0).unwrap();
-                assert!(says.ends_with(&format!("{had:#x}: {who} has it")), "{says}");
+        for (owner, who) in [
+            (3, "processor 2"),
+            (1, "itself"),
+            (4, "thread 3 that is no processor"),
+        ] {
+            // A processor has one thread for good, so each round has processors of its own.
+            let seats = seats(3);
+            let had = owner | SLEEPS;
+            let lock = AtomicU32::new(had);
+            assert_eq!(seats.sleeps_for(0), None);
+            let says = std::thread::scope(|scope| {
+                scope.spawn(|| seats.wait(0, (&lock, had), 0, None, true));
+                sleeps(&seats, 0, &lock);
+                let says = seats.sleeps_for(0);
                 lock.store(1, Ordering::SeqCst);
-                seats.kick(lock, ALL);
-                waits.join().unwrap();
-                seats.got(0, lock);
-                assert_eq!(seats.sleeps_for(0), None);
-            }
-        });
+                seats.kick(&lock, ALL);
+                says
+            });
+            let says = says.expect("it sleeps for the lock");
+            assert!(says.ends_with(&format!("{had:#x}: {who} has it")), "{says}");
+            seats.got(0, &lock);
+            assert_eq!(seats.sleeps_for(0), None);
+        }
     }
 
     #[test]
