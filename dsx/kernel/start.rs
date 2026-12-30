@@ -3457,7 +3457,14 @@ fn processor_doing(processor: u64, text: *mut u8, capacity: u64) -> u64 {
     let waits = crate::waits::told(word).map_or_else(String::new, |(process, wait)| {
         format!("it waits for host process {process} to {}, ", wait.says())
     });
-    let mut says = format!("interrupts {waiting:#x} wait; {waits}{doing}");
+    // The kernel has little room for it, and this is long.
+    #[cfg(windows)]
+    if let Some(stands) = crate::interrupt::stands(index) {
+        eprintln!("hosted: processor {index}'s thread: {stands}");
+    }
+    let lock = (locks().and_then(|locks| locks.sleeps_for(index)))
+        .map_or_else(String::new, |lock| lock + ", ");
+    let mut says = format!("interrupts {waiting:#x} wait; {lock}{waits}{doing}");
     // The kernel shows letters, and as many as it has room for.
     says.retain(|letter| letter.is_ascii());
     says.truncate(capacity as usize);
@@ -4548,6 +4555,8 @@ macro_rules! on_the_hosts_stack {
             "push rcx",
             "push r8",
             "push r9",
+            // Where the kernel's frame is.
+            "mov rdi, rbp",
             "call {entered}",
             "pop r9",
             "pop r8",
@@ -4592,6 +4601,8 @@ macro_rules! on_the_hosts_stack {
             "stp x2, x3, [sp, #16]",
             "stp x4, x5, [sp, #32]",
             "stp x6, x7, [sp, #48]",
+            // Where the kernel's frame is.
+            "mov x0, x29",
             "bl {entered}",
             "mov x9, x0",
             "ldp x2, x3, [sp, #16]",

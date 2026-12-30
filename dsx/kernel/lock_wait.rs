@@ -345,6 +345,31 @@ impl Seats {
         }
     }
 
+    /// The lock that `processor` sleeps for, and who has it as its word says, for a report of one that stands
+    /// still. `None` when it sleeps for none.
+    pub(crate) fn sleeps_for(&self, processor: usize) -> Option<String> {
+        // A lock that somebody sleeps for stays, but one that was got just now may go: only a place says that
+        // somebody waits still, and `got` waits until this is over.
+        let Ok(places) = self.places.try_lock() else {
+            return Some("somebody has the list of those that sleep for locks".to_owned());
+        };
+        let at = (self.seats.get()?.get(processor)?.word).load(Ordering::SeqCst);
+        if !(places.iter()).any(|place| place.word == at && place.index == processor) {
+            return (at != 0).then(|| format!("it sleeps for the word at {at:#x}, with no place"));
+        }
+        // SAFETY: as above.
+        let word = unsafe { &*(at as *const AtomicU32) }.load(Ordering::SeqCst);
+        let who = match word & OWNER {
+            0 => "nobody".to_owned(),
+            owner if owner as usize == processor + 1 => "itself".to_owned(),
+            owner if owner as usize <= self.processors => format!("processor {}", owner - 1),
+            owner => format!("thread {} that is no processor", owner - 1),
+        };
+        Some(format!(
+            "it sleeps for the lock at {at:#x}, whose word is {word:#x}: {who} has it"
+        ))
+    }
+
     /// A task sleeps for what the thread that is inside for `processor` has, and no word here is waited
     /// for. Whether the host kept the thread from running: it is run from here on, until it comes out.
     /// One that nothing keeps back is left as it is, since such a lock may be wanted often.
@@ -662,6 +687,35 @@ mod tests {
 
     fn let_go(seats: &Seats, word: &AtomicU32, processor: usize) {
         seats.let_go(word, processor as u32 + 1);
+    }
+
+    /// A report of a processor that stands still says which lock it sleeps for and who has that, also when it has
+    /// it itself, which is the one case where nobody ever lets it go.
+    #[test]
+    fn nfr5_a_processor_that_sleeps_for_a_lock_says_who_has_it() {
+        let seats = seats(3);
+        let lock = AtomicU32::new(0);
+        assert_eq!(seats.sleeps_for(0), None);
+        let (seats, lock) = (&seats, &lock);
+        std::thread::scope(|scope| {
+            for (owner, who) in [
+                (3, "processor 2"),
+                (1, "itself"),
+                (4, "thread 3 that is no processor"),
+            ] {
+                let had = owner | SLEEPS;
+                lock.store(had, Ordering::SeqCst);
+                let waits = scope.spawn(move || seats.wait(0, (lock, had), 0, None, true));
+                sleeps(seats, 0, lock);
+                let says = seats.sleeps_for(0).unwrap();
+                assert!(says.ends_with(&format!("{had:#x}: {who} has it")), "{says}");
+                lock.store(1, Ordering::SeqCst);
+                seats.kick(lock, ALL);
+                waits.join().unwrap();
+                seats.got(0, lock);
+                assert_eq!(seats.sleeps_for(0), None);
+            }
+        });
     }
 
     #[test]
