@@ -4314,15 +4314,15 @@ pub(crate) fn locks() -> Option<&'static Seats> {
     time().map(Shared::locks)
 }
 
-/// The variable of the kernel's process that has no program's thread carry a processor, with `off`, for whoever
-/// measures what that brings.
+/// The variable of the kernel's process that has programs' threads carry processors, with `on`. Off until that is
+/// measured to bring more than it takes: Android started one to four seconds later with it.
 pub const IDLE_CARRIED: &str = "DSX_IDLE_CARRIED";
 
 /// Whether a program's thread that sleeps in its compartment may sleep in its processor's place: where the
 /// kernel's code there goes on by itself behind the way out, and a thread sleeps on two events at once.
 fn idle_carried() -> bool {
     cfg!(all(windows, target_arch = "x86_64"))
-        && std::env::var_os(IDLE_CARRIED).is_none_or(|said| said != "off")
+        && std::env::var_os(IDLE_CARRIED).is_some_and(|said| said == "on")
 }
 
 /// What the kernel's `processor` sleeps on, for its thread to wait on beside the word of a program's thread that

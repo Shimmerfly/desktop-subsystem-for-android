@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # nfr4_threads_that_wake_each_other_go_on_where_they_were: runs a kernel whose first program has threads that
 # sleep and wake each other in every order there is (dsx/kernel/linux/tests/wakes.c), and says how long a wake
-# and its answer take. Once as it is, where a thread that sleeps may do so in its processor's place, and once
-# where each processor sleeps itself (DSX_IDLE_CARRIED=off).
+# and its answer take. Once where a thread that sleeps may do so in its processor's place (DSX_IDLE_CARRIED=on),
+# and once as it is, where each processor sleeps itself.
 #
 #   wakes.sh <kernel out> <file for what it says> <the kernel's program, after what limits its time>...
 set -euo pipefail
