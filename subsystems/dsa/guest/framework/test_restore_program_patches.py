@@ -67,7 +67,7 @@ def patch(android):
 
 def changed(text, marker):
     return [line[1:] for line in text.splitlines()
-            if line.startswith(marker) and not line.startswith(("+++ ", "--- "))]
+            if line.startswith(marker) and not line.startswith(("+++ ", "---"))]
 
 
 class RestoreProgramPatchTests(unittest.TestCase):
