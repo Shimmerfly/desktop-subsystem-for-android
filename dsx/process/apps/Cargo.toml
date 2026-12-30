@@ -1,7 +1,7 @@
 [package]
 name = "dsx-apps"
 version = "0.1.0"
-description = "What a host's user knows a guest's apps by: a program of its own for each"
+description = "What a host's user knows a guest's apps by: a program of its own for each, and the small service that makes them"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -10,8 +10,16 @@ publish.workspace = true
 [lib]
 path = "lib.rs"
 
+[features]
+default = ["admin"]
+# The small service. A subsystem whose own service has an administrator's rights leaves it out.
+admin = ["dep:dsx-admin-protocol", "dep:dsx-transport"]
+
 # Not a part of `dsx-process`: the kernel's program and every guest process have that one, and none of this.
 [dependencies]
+# What the small service is asked.
+dsx-admin-protocol = { workspace = true, optional = true }
+dsx-transport = { workspace = true, optional = true }
 # The files with an app's name and icon, and whether a picture is an icon.
 dsx-exe-resources.workspace = true
 

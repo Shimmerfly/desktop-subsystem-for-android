@@ -21,6 +21,7 @@ members = [
     "process/apps",
     "process/shell",
     "protocol",
+    "protocol/admin",
     "protocol/codegen",
     "protocol/guest_windows",
     "protocol/schema",
@@ -39,6 +40,7 @@ publish = false
 
 [workspace.dependencies]
 dsx-base = { path = "base" }
+dsx-admin-protocol = { path = "protocol/admin" }
 dsx-apps = { path = "process/apps" }
 dsx-exe-resources = { path = "base/exe-resources" }
 dsx-files = { path = "files" }
