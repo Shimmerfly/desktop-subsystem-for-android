@@ -1197,11 +1197,13 @@ pub fn told_kind(kind: GraphicsStreamKind) -> GuestStreamKind {
     }
 }
 
-/// [`told_kind`], read back by the renderer.
-pub fn kind_told(kind: GuestStreamKind) -> GraphicsStreamKind {
+/// [`told_kind`], read back by the renderer. `None` for the kinds that this renderer does not serve, which its
+/// window manager never tells it.
+pub fn kind_told(kind: GuestStreamKind) -> Option<GraphicsStreamKind> {
     match kind {
-        GuestStreamKind::Commands => GraphicsStreamKind::Command,
-        GuestStreamKind::Process => GraphicsStreamKind::ProcessPipe,
+        GuestStreamKind::Commands => Some(GraphicsStreamKind::Command),
+        GuestStreamKind::Process => Some(GraphicsStreamKind::ProcessPipe),
+        GuestStreamKind::Memory | GuestStreamKind::App => None,
     }
 }
 
@@ -2024,6 +2026,16 @@ pub fn gpu_request_of(start: &Start) -> (i32, Option<[u8; 8]>, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nfr5_a_connection_is_what_the_window_manager_told_or_nothing_that_is_served() {
+        for kind in [GraphicsStreamKind::Command, GraphicsStreamKind::ProcessPipe] {
+            assert_eq!(kind_told(told_kind(kind)), Some(kind));
+        }
+        for other in [GuestStreamKind::Memory, GuestStreamKind::App] {
+            assert_eq!(kind_told(other), None);
+        }
+    }
 
     #[test]
     fn nfr1_a_renderer_reports_its_own_process_and_what_the_system_counts_for_it() {
