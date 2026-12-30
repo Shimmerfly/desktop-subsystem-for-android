@@ -75,6 +75,9 @@ class FreeHeapPatchTests(unittest.TestCase):
             self.assertIn("doGcIfNeeded();\npurgePendingResources();", "\n".join(lines(text, "-")), android)
             for word in ("postDelayed", "sendMessageDelayed", "sleep("):
                 self.assertNotIn(word, added, android)
+            # Caches that were dropped are collected also right after another collection.
+            self.assertIn("if (mH.hasMessages(H.GC_WHEN_IDLE)) {\nmDsaDroppedCaches = true;\n} else {", added, android)
+            self.assertIn("final boolean collects = mDsaDroppedCaches\n||", added, android)
 
     def test_nfr4_the_main_thread_never_has_the_long_purge(self):
         self.assertEqual(lines(patch("android16", "0072"), "+"), lines(patch("android17", "0072"), "+"))
