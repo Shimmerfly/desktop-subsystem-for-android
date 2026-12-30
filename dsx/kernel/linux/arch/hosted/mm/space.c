@@ -864,6 +864,32 @@ pte_t hosted_page_entry(struct mm_struct *mm, unsigned long address)
 }
 #endif
 
+bool hosted_space_has(struct vm_area_struct *vma, unsigned long address, bool write)
+{
+	struct mm_struct *mm = vma->vm_mm;
+	unsigned long flags;
+	bool has = false;
+	pmd_t *pmd;
+
+	if (!vma_is_anonymous(vma) || userfaultfd_armed(vma))
+		return false;
+	/* As whoever looks at a program's tables without a lock: none is freed meanwhile. */
+	local_irq_save(flags);
+	pmd = table_of(mm, address);
+	if (pmd && !pmd_leaf(pmdp_get_lockless(pmd))) {
+		pte_t entry = entry_of(pmd, address);
+		struct page *page = pte_present(entry) && !pte_special(entry) && pfn_valid(pte_pfn(entry)) ?
+					    pte_page(entry) : NULL;
+
+		has = page && PageAnon(page) && !folio_test_large(page_folio(page)) &&
+		      (!write || pte_write(entry) || PageAnonExclusive(page)) &&
+		      !hosted_page_elsewhere_for(page_to_virt(page), mm) &&
+		      hosted_page_elsewhere(page_to_virt(page));
+	}
+	local_irq_restore(flags);
+	return has;
+}
+
 bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned int access)
 {
 	pmd_t *pmd = table_of(mm, address);
