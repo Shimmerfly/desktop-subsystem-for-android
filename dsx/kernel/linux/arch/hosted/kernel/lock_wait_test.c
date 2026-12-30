@@ -15,6 +15,11 @@
  * Then what a lock costs that nobody else wants, beside the generic one, in the same loop and without what a test
  * kernel looks at beside a lock (hosted_test_one(), hosted_test_lists()).
  *
+ * xfr33_a_lock_that_is_free_can_be_had_by_who_only_tries
+ *
+ * Whatever a lock's word says of others that wait, who tries it has it where nobody else does, and a count beside it
+ * is changed without it. That says nothing more once nobody waits.
+ *
  * xfr33_who_sleeps_for_a_lock_of_tasks_finds_who_has_it
  *
  * A task on another processor has a mutex, or a semaphore as its writer or as a reader, until somebody
@@ -164,6 +169,39 @@ static void __init cost(void)
 	preempt_enable();
 	pr_info("hosted_locks: a lock nobody else wants takes %llu ps, the generic one %llu ps\n",
 		ours / (PAIRS / 1000), theirs / (PAIRS / 1000));
+}
+
+static const char *__init tries(void)
+{
+	static const u32 marks[] = {
+		0, HOSTED_LOCK_SLEEPS, HOSTED_LOCK_SLEEPS | HOSTED_LOCK_AWAKE,
+		HOSTED_LOCK_SLEEPS | HOSTED_LOCK_COUNTS | 3 << HOSTED_LOCK_NEXT,
+		HOSTED_LOCK_SLEEPS | HOSTED_LOCK_AWAKE | HOSTED_LOCK_COUNTS |
+			(HOSTED_LOCK_PASSES - 1) << HOSTED_LOCK_NEXT,
+	};
+	const char *wrong = NULL;
+	unsigned int at, turn;
+
+	preempt_disable();
+	for (at = 0; at < ARRAY_SIZE(marks) && !wrong; at++) {
+		arch_spinlock_t lock = __ARCH_SPIN_LOCK_UNLOCKED;
+
+		atomic_set(&lock.val, marks[at]);
+		if (!arch_spin_value_unlocked(lock))
+			wrong = "a lock that nobody has is taken for one that somebody has";
+		for (turn = 0; turn <= HOSTED_LOCK_PASSES && !wrong; turn++) {
+			if (!arch_spin_trylock(&lock))
+				wrong = "who only tries does not get a lock that nobody has";
+			else if (arch_spin_trylock(&lock) || arch_spin_value_unlocked(lock))
+				wrong = "a lock was had twice";
+			else
+				arch_spin_unlock(&lock);
+		}
+		if (!wrong && atomic_read(&lock.val))
+			wrong = "a lock says that others wait, and nobody does";
+	}
+	preempt_enable();
+	return wrong;
 }
 
 static DEFINE_MUTEX(only);
@@ -361,6 +399,8 @@ static int __init lock_wait_test(void)
 		wrong = "a lock that nobody has or waits for is not free";
 	else if (!found)
 		wrong = "who slept for a lock of tasks did not find who has it";
+	else if (tries())
+		wrong = tries();
 	else if (!gives_up())
 		wrong = "who waits awake for a holder gives up at once, or never";
 	cost();

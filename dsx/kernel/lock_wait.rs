@@ -441,7 +441,7 @@ impl Seats {
     /// Whoever has the number `me` takes the lock that `word` is, as the kernel's
     /// `hosted_spin_lock_slow()` does. `sleep` is its sleep while the word has a value, for an owner.
     fn take(&self, word: &AtomicU32, me: u32, mut sleep: impl FnMut(u32, u64)) {
-        let (mut place, mut mine) = (false, false);
+        let (mut place, mut mine, mut asked) = (false, false, false);
         let (mut same, mut looks, mut last) = (0, 0, 0);
         loop {
             let seen = word.load(Ordering::SeqCst);
@@ -459,7 +459,8 @@ impl Seats {
                 if !put(word, seen, me | sleeps | count) {
                     continue;
                 }
-                if sleeps != 0 && (place || passed == PASSES) {
+                // One that said that somebody waits, and had no place yet, sees to it that it is so.
+                if sleeps != 0 && (place || asked || passed == PASSES) {
                     self.settle(word, me, false);
                 }
                 return;
@@ -481,6 +482,7 @@ impl Seats {
                 continue;
             }
             if seen & SLEEPS == 0 {
+                asked = true;
                 word.fetch_or(SLEEPS, Ordering::SeqCst);
                 continue;
             }
@@ -696,6 +698,36 @@ mod tests {
             }
         });
         assert_eq!(lock.load(Ordering::SeqCst), 0);
+    }
+
+    /// One lets go of the lock just as the other one said that it is about to sleep. Whichever of the two is
+    /// faster, once nobody waits any more the word says nothing: who only tries a lock looks for that.
+    #[test]
+    fn xfr33_a_lock_that_nobody_waits_for_says_so() {
+        const ROUNDS: usize = 20_000;
+        let seats = seats(2);
+        let lock = AtomicU32::new(0);
+        let both = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..ROUNDS {
+                    both.wait();
+                    take(&seats, &lock, 1);
+                    let_go(&seats, &lock, 1);
+                    both.wait();
+                }
+            });
+            for round in 0..ROUNDS {
+                take(&seats, &lock, 0);
+                both.wait();
+                while lock.load(Ordering::SeqCst) & SLEEPS == 0 {
+                    std::hint::spin_loop();
+                }
+                let_go(&seats, &lock, 0);
+                both.wait();
+                assert_eq!(lock.load(Ordering::SeqCst), 0, "round {round}");
+            }
+        });
     }
 
     /// Processor 0 waits for a lock that two others take again and again, and an interrupt comes to it
