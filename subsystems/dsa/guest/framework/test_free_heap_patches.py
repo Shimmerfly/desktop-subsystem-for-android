@@ -71,6 +71,8 @@ class FreeHeapPatchTests(unittest.TestCase):
             # The main thread waits for none of them, and a process without room for a thread goes on.
             self.assertLess(added.index("new Thread(() -> {"), places[0], android)
             self.assertIn("} catch (OutOfMemoryError e) {", added, android)
+            self.assertIn("Process.THREAD_PRIORITY_DEFAULT + 4 * Process.THREAD_PRIORITY_LESS_FAVORABLE);", added,
+                          android)
             # The request that the purge came too early for is gone from where the main thread is idle.
             self.assertIn("doGcIfNeeded();\npurgePendingResources();", "\n".join(lines(text, "-")), android)
             for word in ("postDelayed", "sendMessageDelayed", "sleep("):

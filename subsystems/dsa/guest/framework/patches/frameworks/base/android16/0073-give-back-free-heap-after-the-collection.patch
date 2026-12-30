@@ -10,7 +10,8 @@ pictures, and all that Java objects hold in the native heap.
 One thread does the three steps in order now: it collects, waits until the finalizers and cleaners of
 what was collected have run, and purges. It begins when the main thread is idle, as before, and the main
 thread waits for none of it. It ends with the purge. Where there is no room for a thread, it is done as
-it was.
+it was. The thread runs at the priority of ART's own thread that collects (nice 4), which did the
+collection before.
 
 A process that is told to drop its caches as well (0064) was asked for a collection there and for
 another one here. It leaves out the first when the second is waiting already.
@@ -32,7 +33,7 @@ diff --git a/core/java/android/app/ActivityThread.java b/core/java/android/app/A
              return false;
          }
      }
-@@ -3590,6 +3589,32 @@ public final class ActivityThread extends ClientTransactionHandler
+@@ -3590,6 +3589,36 @@ public final class ActivityThread extends ClientTransactionHandler
          doGcIfNeeded("bg");
      }
  
@@ -49,6 +50,10 @@ diff --git a/core/java/android/app/ActivityThread.java b/core/java/android/app/A
 +                < SystemClock.uptimeMillis();
 +        try {
 +            new Thread(() -> {
++                // As ART's own thread that collects. Every process does this as the screen goes
++                // off, and an app that somebody opens then goes before them.
++                Process.setThreadPriority(
++                        Process.THREAD_PRIORITY_DEFAULT + 4 * Process.THREAD_PRIORITY_LESS_FAVORABLE);
 +                if (collects) {
 +                    Runtime.getRuntime().gc();
 +                }
@@ -65,7 +70,7 @@ diff --git a/core/java/android/app/ActivityThread.java b/core/java/android/app/A
      void doGcIfNeeded(String reason) {
          mGcIdlerScheduled = false;
          final long now = SystemClock.uptimeMillis();
-@@ -7769,7 +7794,10 @@ public final class ActivityThread extends ClientTransactionHandler
+@@ -7769,7 +7798,10 @@ public final class ActivityThread extends ClientTransactionHandler
          // Ask text layout engine to free also as much as possible
          Canvas.freeTextLayoutCaches();
  
