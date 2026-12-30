@@ -15,6 +15,11 @@ uv run subsystems/dsa/guest/framework/test_forced_density_patches.py
 uv run subsystems/dsa/guest/framework/test_process_app_patches.py
 uv run subsystems/dsa/guest/framework/test_network_programs_patches.py
 uv run subsystems/dsa/guest/framework/test_services_beside_patches.py
+uv run subsystems/dsa/guest/framework/test_agent_start_patches.py
+uv run subsystems/dsa/guest/framework/test_installed_apps_scan_patches.py
+uv run subsystems/dsa/guest/framework/test_zygote_collection_patches.py
+uv run subsystems/dsa/guest/framework/test_start_heap_patches.py
+uv run subsystems/dsa/guest/framework/test_apexd_ahead_patches.py
 uv run subsystems/dsa/guest/framework/test_boot_record_patches.py
 uv run subsystems/dsa/guest/framework/test_forced_density_views_patches.py
 uv run subsystems/dsa/guest/framework/test_keep_focus_patches.py

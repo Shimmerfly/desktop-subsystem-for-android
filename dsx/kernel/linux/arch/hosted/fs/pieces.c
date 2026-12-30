@@ -3,9 +3,12 @@
  * Files of the host whose pages the kernel uses as they are in the host's cache.
  *
  * The host shows the pages 64 KiB at a time (places.c), when the first of them is asked for, and
- * they stay shown until the file is not used any more: nobody says when the last use of one is
- * over, and the memory is the host's cache, which it takes back without asking. What stays is the
- * records of the pages.
+ * they stay shown until the file is not used any more or the guest comes to rest: nobody says when
+ * the last use of one is over, and the memory is the host's cache, which it takes back without
+ * asking. What stays is the records of the pages, those of the files that had them, and the host's
+ * of what it shows. So when nobody looks at the guest any more, the pieces go of which no program
+ * has a page (hosted_pieces_rest()), in the way that is told of below. They are shown again when
+ * they are next asked for.
  *
  * What a file holds may come to the host's disk only once somebody asks for it, a piece at a time
  * (file_comes). Whoever needs a piece that is not there sleeps until the host says that it came or that it
@@ -76,7 +79,7 @@ void hosted_pieces_interrupt(void)
 #define GOES	XA_MARK_1
 #define USED	XA_MARK_2
 
-/* The files that come, by their numbers. */
+/* The files whose pieces can go, by their numbers. */
 static DEFINE_XARRAY_ALLOC(coming);
 /* Which piece is in each place, of such a file: the file's number and the piece's. */
 static DEFINE_XARRAY(placed);
@@ -233,20 +236,25 @@ void pieces_use_end(struct pieces *pieces)
 		use_end(USE_DISK);
 }
 
+int pieces_go_again(struct pieces *pieces)
+{
+	int error;
+
+	mutex_lock(&coming_lock);
+	error = xa_alloc(&coming, &pieces->id, pieces, xa_limit_31b, GFP_KERNEL);
+	pieces->go = !error;
+	mutex_unlock(&coming_lock);
+	return error;
+}
+
 int pieces_come(struct pieces *pieces)
 {
-	int error = 0;
-
 	mutex_lock(&coming_lock);
 	if (!goes_queue)
 		goes_queue = alloc_workqueue("hosted_pieces", WQ_MEM_RECLAIM | WQ_UNBOUND, 1);
-	if (!goes_queue)
-		error = -ENOMEM;
-	if (!error)
-		error = xa_alloc(&coming, &pieces->id, pieces, xa_limit_31b, GFP_KERNEL);
-	pieces->come = !error;
+	pieces->come = goes_queue;
 	mutex_unlock(&coming_lock);
-	return error;
+	return pieces->come ? 0 : -ENOMEM;
 }
 
 /* A program used the piece, which is told once a day. `ends` says that it had it in its memory and ends. */
@@ -280,6 +288,7 @@ void pieces_start(struct pieces *pieces, unsigned long open, unsigned long pages
 	pieces->open = open;
 	pieces->pages = pages;
 	pieces->name = name;
+	pieces->go = false;
 	pieces->come = false;
 	pieces->day = 0;
 	pieces->untold = false;
@@ -312,7 +321,7 @@ static long piece_show(struct pieces *pieces, unsigned long number)
 	error = -EIO;
 	/* Less than the file had when it was opened: somebody else made it shorter. */
 	if (shown >> PAGE_SHIFT >= min(PIECE_PAGES, pieces->pages - number * PIECE_PAGES))
-		error = pieces->come ? xa_err(xa_store(&placed, place, xa_mk_value((unsigned long)pieces->id << FILE_SHIFT |
+		error = pieces->go ? xa_err(xa_store(&placed, place, xa_mk_value((unsigned long)pieces->id << FILE_SHIFT |
 										   number), GFP_NOFS)) : 0;
 	else
 		pr_err_ratelimited("%s: the host shows %ld bytes from byte %lu of its file, fewer than it had there\n",
@@ -320,7 +329,7 @@ static long piece_show(struct pieces *pieces, unsigned long number)
 	if (!error)
 		error = xa_err(xa_store(&pieces->shown, number, xa_mk_value(place), GFP_NOFS));
 	if (error) {
-		if (pieces->come)
+		if (pieces->go)
 			xa_erase(&placed, place);
 		hosted_host->file_hide(place_at(place));
 		place_give(place);
@@ -334,7 +343,7 @@ static long piece_known(struct pieces *pieces, unsigned long number)
 {
 	void *entry = xa_load(&pieces->shown, number);
 
-	if (entry && pieces->come && xa_get_mark(&pieces->shown, number, GOES)) {
+	if (entry && pieces->go && xa_get_mark(&pieces->shown, number, GOES)) {
 		mutex_lock(&pieces->showing);
 		entry = xa_load(&pieces->shown, number);
 		if (entry)
@@ -373,7 +382,7 @@ static long piece_place(struct pieces *pieces, unsigned long number)
 		int ready = 1;
 		long place;
 
-		if (pieces->come)
+		if (pieces->go)
 			use_begin(use_word(), pieces, number, number);
 		place = piece_known(pieces, number);
 		if (place != -ENOENT)
@@ -427,14 +436,14 @@ void pieces_end(struct pieces *pieces)
 	unsigned long number;
 	void *entry;
 
-	if (pieces->come) {
+	if (pieces->go) {
 		/* Nobody is told to take a piece of it away from here on. */
 		mutex_lock(&coming_lock);
 		xa_erase(&coming, pieces->id);
 		mutex_unlock(&coming_lock);
 	}
 	xa_for_each(&pieces->shown, number, entry) {
-		if (pieces->come)
+		if (pieces->go)
 			xa_erase(&placed, xa_to_value(entry));
 		hosted_host->file_hide(place_at(xa_to_value(entry)));
 		place_give(xa_to_value(entry));
@@ -466,7 +475,7 @@ void hosted_pieces_exit(struct mm_struct *mm)
 	struct vm_area_struct *vma;
 	VMA_ITERATOR(all, mm, 0);
 
-	if (xa_empty(&coming))
+	if (!READ_ONCE(goes_queue))
 		return;
 	mmap_read_lock(mm);
 	for_each_vma(all, vma) {
@@ -480,7 +489,7 @@ void hosted_pieces_exit(struct mm_struct *mm)
 
 			pieces = pfn ? piece_of(pfn, &number) : NULL;
 		}
-		if (pieces)
+		if (pieces && pieces->come)
 			piece_note(pieces, number, true);
 	}
 	mmap_read_unlock(mm);
@@ -726,6 +735,13 @@ static void file_leaves(struct address_space *mapping)
 		cond_resched();
 	}
 	up_write(&mapping->invalidate_lock);
+	/*
+	 * An inode with pages is on no list of those that can go. Linux puts it there as the last page of its cache goes,
+	 * but not for a page of a device. It is there still: who ends it waits for files_lock first.
+	 */
+	spin_lock(&mapping->host->i_lock);
+	inode_add_lru(mapping->host);
+	spin_unlock(&mapping->host->i_lock);
 }
 
 static void files_leave(void)
@@ -767,8 +783,8 @@ static bool place_mapped(unsigned long place)
 	return false;
 }
 
-/* Has the piece go if it is marked still and at rest, and tells the host. */
-static void piece_go(struct pieces *pieces, unsigned long number)
+/* Has the piece go if it is marked still and at rest. The host is told where it asked for that. */
+static bool piece_go(struct pieces *pieces, unsigned long number, bool asked)
 {
 	bool gone = false;
 	void *entry;
@@ -783,14 +799,16 @@ static void piece_go(struct pieces *pieces, unsigned long number)
 			place_give(xa_to_value(entry));
 		}
 		/* With the lock held: whoever wants the piece next asks the host after this. */
-		if (gone)
+		if (gone && asked)
 			hosted_host->file_left(pieces->open, number, true);
 		mutex_unlock(&pieces->showing);
 	}
 	if (!gone) {
 		xa_clear_mark(&pieces->shown, number, GOES);
-		hosted_host->file_left(pieces->open, number, false);
+		if (asked)
+			hosted_host->file_left(pieces->open, number, false);
 	}
+	return gone;
 }
 
 #define GO_TOGETHER	64
@@ -814,7 +832,7 @@ static void pieces_go(struct pieces *pieces)
 		if (xa_marked(&pieces->shown, GOES))
 			files_leave();
 		for (at = 0; at < count; at++)
-			piece_go(pieces, numbers[at] & ~HOSTED_PIECE_UNUSED);
+			piece_go(pieces, numbers[at] & ~HOSTED_PIECE_UNUSED, true);
 	}
 }
 
@@ -825,10 +843,41 @@ static void all_go(struct work_struct *work)
 
 	mutex_lock(&coming_lock);
 	xa_for_each(&coming, id, pieces)
-		pieces_go(pieces);
+		if (pieces->come)
+			pieces_go(pieces);
 	mutex_unlock(&coming_lock);
 }
 static DECLARE_WORK(goes, all_go);
+
+unsigned long hosted_pieces_rest(void)
+{
+	unsigned long id, number, shown = 0, gone = 0, given;
+	u64 start = ktime_get_ns();
+	struct pieces *pieces;
+	void *entry;
+
+	mutex_lock(&coming_lock);
+	xa_for_each(&coming, id, pieces) {
+		xa_for_each(&pieces->shown, number, entry) {
+			shown++;
+			if (!place_mapped(xa_to_value(entry)))
+				xa_set_mark(&pieces->shown, number, GOES);
+			cond_resched();
+		}
+		uses_keep(pieces);
+	}
+	files_leave();
+	xa_for_each(&coming, id, pieces)
+		xa_for_each_marked(&pieces->shown, number, entry, GOES) {
+			gone += piece_go(pieces, number, false);
+			cond_resched();
+		}
+	mutex_unlock(&coming_lock);
+	given = places_rest();
+	pr_info("nobody looks: %lu of the %lu pieces shown went, and %lu KiB of records of pages of files, of which %lu KiB are there, in %llu us\n",
+		gone, shown, given >> 10, places_records() >> 10, (ktime_get_ns() - start) / NSEC_PER_USEC);
+	return gone;
+}
 
 void hosted_goes_interrupt(void)
 {
@@ -895,5 +944,10 @@ vm_fault_t __wrap_dax_iomap_fault(struct vm_fault *vmf, unsigned int order, unsi
 #else
 void hosted_goes_interrupt(void)
 {
+}
+
+unsigned long hosted_pieces_rest(void)
+{
+	return 0;
 }
 #endif

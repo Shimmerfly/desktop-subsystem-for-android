@@ -2,10 +2,9 @@
 # certificates (dsa-channeld.rc defines the setup service). Android reads its system
 # certificates from /apex/com.android.conscrypt/cacerts, and from /system/etc/security/cacerts
 # on a build that asks for it; both are read only. So at post-fs-data, once apexd has mounted
-# the APEXes (init.rc waits for that earlier in the same trigger) and before the zygote starts,
-# init makes a tmpfs folder, dsa-channeld --cacerts-setup copies each of Android's two folders
-# into it, and init binds each copy over the original. Every app's mount namespace is made
-# from the zygote's after this, so every app sees the copies; and since they are folders of one
+# the APEXes and before the zygote starts, init makes a tmpfs folder, dsa-channeld --cacerts-setup
+# copies each of Android's two folders into it, and init binds each copy over the original. Every
+# app's mount namespace is made from the zygote's after this, so every app sees the copies; and since they are folders of one
 # tmpfs, a certificate dsa-channeld adds there later, or takes away, shows in every app at once
 # without a restart. Android's own certificates stay as they are: the daemon only adds files
 # beside them and takes away only those it added.
@@ -16,13 +15,15 @@
 # read it (sepolicy/cacerts.cil). Setup gives a folder its name only once the whole copy is in
 # it, so a copy that failed is not there and its bind fails, leaving Android's folder in use.
 #
-# The copy is some hundred files and takes about 0.2 seconds, in which nothing else waits for it, so
-# it is started at post-fs-data and waited for at dsa-before-zygote, the trigger make-image.py puts
-# into init.rc's late-init right before zygote-start.
+# The copy is some hundred files and takes about 0.2 seconds, in which nothing else waits for it, so it is
+# started as early as it can be and waited for at dsa-before-zygote, the trigger make-image.py puts into
+# init.rc's late-init right before zygote-start. The start is in init.rc's own post-fs-data, where
+# make-image.py puts it right after the APEXes are in place (with_cacerts_early): a post-fs-data here would run
+# only after all of init.rc's, some 0.3 s before the zygote, which then waited for the copy.
 #
 # The wait ends in every case. init says "running" once the service has started and "stopped" once
 # it has ended, whether or not it could copy; a service init cannot start at all (no program, no
-# label, no process) gets neither. So the script says "stopped" first, which is what is true
+# label, no process) gets neither. So init.rc says "stopped" first, which is what is true
 # before a start: a start that fails leaves it at that, the wait is over at once, the binds fail
 # for want of a copy, and Android's own folders stay in use.
 #
@@ -32,11 +33,6 @@
 # by the same rule as the zygote, has the bind under /apex in its mount table, so the zygote's
 # namespace is the one init binds in. Apps therefore read the copy under /apex as Android
 # chooses, and the guest needs no option to read the folder under /system instead.
-on post-fs-data
-    mkdir /dev/dsa_cacerts 0755 system system
-    setprop init.svc.dsa_cacerts_setup stopped
-    start dsa_cacerts_setup
-
 on dsa-before-zygote
     wait_for_prop init.svc.dsa_cacerts_setup stopped
     mount none /dev/dsa_cacerts/conscrypt /apex/com.android.conscrypt/cacerts bind

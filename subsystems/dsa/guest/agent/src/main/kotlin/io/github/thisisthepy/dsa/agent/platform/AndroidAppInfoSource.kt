@@ -3,18 +3,25 @@ package io.github.thisisthepy.dsa.agent.platform
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.agent.splash.SplashIconSize
 import io.github.thisisthepy.dsa.agent.tasks.AppDetails
 import io.github.thisisthepy.dsa.agent.tasks.AppInfoSource
 import io.github.thisisthepy.dsa.agent.tasks.CaptionIcon
+import io.github.thisisthepy.dsa.agent.tasks.KeptDrawings
+import io.github.thisisthepy.dsa.agent.tasks.appDetailsOf
+import io.github.thisisthepy.dsa.agent.tasks.toKept
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 /**
  * An installed app's name and launcher icon, from the package manager, for the app's own
@@ -33,12 +40,46 @@ import java.io.ByteArrayOutputStream
  * Whether the app supports several windows is what Android's own desktop windows read to offer
  * New window: the property android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI on the
  * app's launcher activity, else on the app.
+ *
+ * What was drawn stays in [kept], and the next window of the app has it from there.
  */
 class AndroidAppInfoSource(
     private val context: Context,
     private val log: Log,
+    private val kept: KeptDrawings,
 ) : AppInfoSource {
+    override fun atHand(packageName: String): AppDetails? {
+        val stamp = stamp(context.packageManager, packageName) ?: return null
+        return kept.read(packageName, stamp)?.let(::appDetailsOf)
+    }
+
     override fun appInfo(packageName: String): AppDetails? {
+        // Read before what it speaks of: an app that is updated meanwhile has another the next time.
+        val stamp = stamp(context.packageManager, packageName)
+        stamp?.let { kept.read(packageName, it) }?.let(::appDetailsOf)?.let { return it }
+        val details = drawn(packageName) ?: return null
+        // An icon that could not be drawn is tried again.
+        if (stamp != null && details.iconPng.isNotEmpty()) kept.keep(packageName, stamp, details.toKept())
+        return details
+    }
+
+    /** What the details of the app are made from; null when that cannot be told. */
+    private fun stamp(pm: PackageManager, packageName: String): String? = try {
+        // The launcher activity names the app and has its icon, and an app may turn another on.
+        val launcher = pm.getLaunchIntentForPackage(packageName)
+            ?.let { pm.resolveActivity(it, PackageManager.ResolveInfoFlags.of(0)) }
+        drawingStamp(
+            context,
+            pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0)),
+            "${launcher?.activityInfo?.name} ${launcher?.iconResource}",
+        )
+    } catch (e: PackageManager.NameNotFoundException) {
+        null
+    } catch (e: RuntimeException) {
+        null
+    }
+
+    private fun drawn(packageName: String): AppDetails? {
         val pm = context.packageManager
         val app = try {
             pm.getApplicationInfo(packageName, 0)
@@ -93,6 +134,22 @@ class AndroidAppInfoSource(
         }
         return AppDetails(label, icon, captionIcon, supportsMultipleWindows(pm, packageName))
     }
+}
+
+/**
+ * What a drawing of an app is made from, for [KeptDrawings]: the installed app [info], [what] of it
+ * is drawn, the system and the agent that draw it, and the language, the night mode and the density
+ * its resources are read for.
+ *
+ * An app that comes with the system keeps its time over an update of the system, whose files all
+ * have the same one, so each APK counts with its length too.
+ */
+internal fun drawingStamp(context: Context, info: PackageInfo, what: String): String {
+    val configuration = context.resources.configuration
+    val night = configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+    val apk = info.applicationInfo?.sourceDir.orEmpty()
+    return "${info.lastUpdateTime} $apk ${File(apk).length()} $what ${Build.FINGERPRINT} " +
+        "${File(context.packageCodePath).length()} ${configuration.locales.toLanguageTags()} $night ${configuration.densityDpi}"
 }
 
 /**

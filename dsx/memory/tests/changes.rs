@@ -291,6 +291,7 @@ fn nfr4_nobody_waits_for_what_is_only_to_be_noted() {
         guest: 7 * PAGE,
         at: 7 * PAGE,
         own: 7 * PAGE,
+        filled: false,
     };
     assert!(queue.push(whole));
     assert!(!queue.hold() && queue.behind());

@@ -12,7 +12,8 @@ struct task_struct;
 /* Whether a process of that state goes as fast as those the user notices. */
 static inline bool hosted_in_front(unsigned long state)
 {
-	return state == HOSTED_STATE_FRONT || state == HOSTED_STATE_UNSEEN;
+	return state == HOSTED_STATE_FRONT || state == HOSTED_STATE_NOTICED ||
+	       state == HOSTED_STATE_UNSEEN;
 }
 
 /* Tells the host what the guest thinks of the process of an address space (mm/state.c). */

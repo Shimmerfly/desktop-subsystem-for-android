@@ -34,6 +34,7 @@
 #include <linux/slab.h>
 #include <linux/smp.h>
 
+#include <asm/carries.h>
 #include <asm/direct.h>
 #include <asm/door.h>
 #include <asm/host.h>
@@ -75,7 +76,7 @@ static atomic_long_t flushes = ATOMIC_LONG_INIT(0);
 
 int __init hosted_shown_start(void)
 {
-	unsigned long count = (VMALLOC_END - VMALLOC_START) >> PUD_SHIFT;
+	unsigned long count = (VMALLOC_END - VMALLOC_START) >> HOSTED_SHOWN_WHOLE_SHIFT;
 	unsigned long *tables;
 
 	if (!hosted_host->inside)
@@ -94,7 +95,7 @@ int __init hosted_shown_start(void)
 /* The entry for the page at `address`, or NULL without a table for it. */
 static unsigned long *entry_of(unsigned long address, bool make)
 {
-	unsigned long *table = shown + ((address - VMALLOC_START) >> PMD_SHIFT);
+	unsigned long *table = shown + ((address - VMALLOC_START) >> HOSTED_SHOWN_TABLE_SHIFT);
 	unsigned long is = READ_ONCE(*table);
 
 	if (!is) {
@@ -114,7 +115,7 @@ static unsigned long *entry_of(unsigned long address, bool make)
 		}
 	}
 	return (unsigned long *)__va((is & SHOWN_PLACE) - begins) +
-	       ((address >> PAGE_SHIFT) & (PTRS_PER_PTE - 1));
+	       ((address >> PAGE_SHIFT) & (HOSTED_SHOWN_ENTRIES - 1));
 }
 
 void hosted_shown_set(unsigned long address, pte_t pte)
@@ -151,7 +152,7 @@ void hosted_shown_clear(unsigned long address)
 static bool may_remember(int cpu, void *unused)
 {
 	/* After the entry was cleared: a thread that begins later reads the tables later. */
-	return cpu_curr_snapshot(cpu)->mm;
+	return cpu_curr_snapshot(cpu)->mm || hosted_carrier(cpu);
 }
 
 static void nothing(void *unused)
@@ -163,7 +164,7 @@ void hosted_shown_visit(void)
 #ifdef CONFIG_HOSTED_ARM64
 	long *forgot = &current->mm->context.forgot;
 #else
-	long *forgot = &current->thread.door.forgot;
+	long *forgot = &hosted_door_here()->forgot;
 #endif
 	long flush;
 

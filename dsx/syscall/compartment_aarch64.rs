@@ -191,11 +191,11 @@ impl Compartment {
             // SAFETY: the compartment keeps the pages for longer than its host's part.
             unsafe { host.attach(inside::TOP, pages.start, pages.len(), true)? };
             let tables = &mut host.ways().tables;
-            let (at, code) = door::instructions();
+            let (at, code) = door::instructions(host::defences().history);
             let (vector_at, vector) = door::vector();
             let entry = inside::aarch64::slots_entry(bytes.len()).to_le_bytes();
             for (to, what) in [
-                (aarch64::ENTRY_PAGE + at as u64, code),
+                (aarch64::ENTRY_PAGE + at as u64, &code[..]),
                 (
                     aarch64::ENTRY_PAGE + vector_at as u64,
                     &vector.to_le_bytes(),
@@ -382,6 +382,20 @@ impl Compartment {
         self.host.rest(quiet)
     }
 
+    /// Rests although a thread used the compartment within the last `long`, when a handful of its virtual
+    /// processors were not used for that long and none was within the last `still`. The hypervisor gives
+    /// back their memory only with the partition, and the next one gets as many as are needed then. The
+    /// thread that needs it first has it made, as after [`Compartment::rest`]. Returns whether the compartment
+    /// rests now and did not before. Never where a processor answers only the host thread that made it: there
+    /// each goes by itself.
+    pub fn rest_with_many(
+        &self,
+        long: std::time::Duration,
+        still: std::time::Duration,
+    ) -> Result<bool, Error> {
+        self.host.rest_with_many(long, still)
+    }
+
     /// Gives the host back what the page tables have room for beside their entries, if the
     /// compartment still rests: attaching and detaching made that room again. One that a thread
     /// woke meanwhile is left as it is.
@@ -564,7 +578,7 @@ impl Thread<'_> {
             (Reg::Pstate, aarch64::EL0),
             (Reg::TpidrEl0, 0),
             (Reg::TpidrroEl0, 0),
-            (Reg::SctlrEl1, aarch64::SCTLR),
+            (Reg::SctlrEl1, aarch64::sctlr(host::defences().keeps_off)),
             // No breakpoint and no step: whatever the processor held is another thread's.
             (Reg::MdscrEl1, 0),
             // That one may have ended in the kernel's code.
@@ -589,6 +603,16 @@ impl Thread<'_> {
         }
         self.begin(entry, stack)?;
         self.set(&[(Reg::EsrEl1, 0), (Reg::FarEl1, 0)])
+    }
+
+    /// Nothing is left in the compartment of the threads that ended there, whatever processor they were on.
+    /// This one began anew ([`Thread::begin_anew`]) and is the only one.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn blanks_others(&self) -> Result<(), Error> {
+        if let Some(kernel) = &self.compartment.kernel {
+            kernel.blank_slots(self.place());
+        }
+        self.host.blanks_others()
     }
 
     /// From here on a call of the thread's code enters the kernel's own code in the compartment, as
@@ -900,7 +924,8 @@ impl Thread<'_> {
             return Ok(false);
         }
         let mut registers: Vec<(Reg, u64)> = aarch64::KEYS.iter().copied().zip(*keys).collect();
-        registers.push((Reg::SctlrEl1, aarch64::sctlr_keys(enabled)));
+        let sctlr = aarch64::sctlr_keys(enabled, host::defences().keeps_off);
+        registers.push((Reg::SctlrEl1, sctlr));
         self.set(&registers)?;
         Ok(true)
     }
@@ -1012,11 +1037,23 @@ impl dsx_memory::Attach for Compartment {
         self.host.noted(guest, len);
     }
 
-    fn has_room(&self, guest: u64) {
-        self.host.has_room(guest);
+    fn taken(&self, guest: u64, len: u64) {
+        self.host.taken(guest, len);
+    }
+
+    fn tidy(&self) {
+        self.host.tidy();
+    }
+
+    fn has_room(&self, guest: u64, fill: bool) {
+        self.host.has_room(guest, fill);
     }
 
     fn release(&self, memory: Memory) -> Result<(), Error> {
         Compartment::release(self, memory)
+    }
+
+    fn empties(&self, memory: Memory) -> Result<(), Error> {
+        self.host.empties(memory)
     }
 }

@@ -5,6 +5,7 @@ import io.github.thisisthepy.dsa.agent.decode
 import io.github.thisisthepy.dsa.control.v1.Envelope
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -280,5 +281,20 @@ class InstalledAppReporterTest {
         assertTrue(sent.isEmpty())
         read(list)
         assertEquals(listOf(Envelope.BodyCase.UNLISTED_APP_ICON, Envelope.BodyCase.INSTALLED_APPS), sent.map { it.bodyCase })
+    }
+
+    @Test
+    fun nfr4_an_app_that_turns_its_receivers_on_and_off_has_no_list_read() {
+        val activities = setOf("org.example.mail.Compose")
+        val changes = { components: List<String>? -> changesAppList("org.example.mail", components) { it in activities } }
+
+        assertFalse(changes(listOf("androidx.work.impl.background.systemalarm.RescheduleReceiver")))
+        assertTrue(changes(listOf("org.example.mail.SyncService", "org.example.mail.Compose")))
+        // The app itself goes by its package's name.
+        assertTrue(changes(listOf("org.example.mail")))
+        // A broadcast that does not say what changed.
+        assertTrue(changes(null))
+        assertTrue(changes(emptyList()))
+        assertTrue(changesAppList(null, listOf("org.example.mail.SyncService")) { false })
     }
 }

@@ -31,6 +31,7 @@ fi
 git -C "$interfaces_dir" sparse-checkout set --no-cone \
     'power/aidl/aidl_api/android.hardware.power/5/' \
     'health/aidl/aidl_api/android.hardware.health/3/' \
+    'thermal/aidl/aidl_api/android.hardware.thermal/3/' \
     'common/aidl/aidl_api/android.hardware.common/2/' \
     'common/fmq/aidl/aidl_api/android.hardware.common.fmq/1/' \
     'biometrics/fingerprint/aidl/aidl_api/android.hardware.biometrics.fingerprint/4/' \

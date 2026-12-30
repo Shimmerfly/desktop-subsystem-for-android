@@ -4314,6 +4314,31 @@ pub(crate) fn locks() -> Option<&'static Seats> {
     time().map(Shared::locks)
 }
 
+/// The variable of the kernel's process that has programs' threads carry processors, with `on`. Off until that is
+/// measured to bring more than it takes: Android started one to four seconds later with it.
+pub const IDLE_CARRIED: &str = "DSX_IDLE_CARRIED";
+
+/// Whether a program's thread that sleeps in its compartment may sleep in its processor's place: where the
+/// kernel's code there goes on by itself behind the way out, and a thread sleeps on two events at once.
+fn idle_carried() -> bool {
+    cfg!(all(windows, target_arch = "x86_64"))
+        && std::env::var_os(IDLE_CARRIED).is_some_and(|said| said == "on")
+}
+
+/// What the kernel's `processor` sleeps on, for its thread to wait on beside the word of a program's thread that
+/// may carry it (`dsx_syscall::Channel::reply_and_next_beside`). `None` where no thread does.
+pub fn ring_of(processor: usize) -> Option<usize> {
+    time().and_then(|time| time.ring_of(processor))
+}
+
+/// The thread of `processor` went on with what a program's thread had left in its place, and that one may wait for
+/// its ring for as long as `waits` says so (`dsx_syscall::Channel::leaves_beside`). The next has another ring.
+pub fn leaves_near(processor: usize, waits: crate::time::Waits) {
+    if let Some(time) = time() {
+        time.leaves_near(processor, waits);
+    }
+}
+
 /// Ends the host process `process`, whose thread holds a lock of the kernel's and does not come out of
 /// the kernel's code, though the host was asked to run it for twice [`crate::time::LONG`].
 pub(crate) fn end_holder(process: u32) {
@@ -4974,6 +4999,10 @@ fn run_from(
         view,
         shown,
     )?;
+    // SAFETY: as above. The set that runs is behind the pieces that the programs have from the file already
+    // ([`Image::first_moved`]).
+    let whole = unsafe { std::slice::from_raw_parts_mut(memory.address(0), span) };
+    image.uses_branches(whole, spaces.branches())?;
     drop(image);
     drop(source);
     // The pieces of the file may be run already.
@@ -5025,7 +5054,7 @@ fn run_from(
             }
             false => None,
         };
-        Time::new(pending, asks)
+        Time::carried(pending, asks, idle_carried())
     });
     let started = started.and_then(|time| {
         Watch::new(
@@ -5056,7 +5085,7 @@ fn run_from(
             return Err(StartError::Memory(why));
         }
     };
-    if let Some(rings) = time.shared().rings() {
+    if let Some(rings) = time.shared().rings_given() {
         if spaces.kernel_rings(&rings) {
             time.shared().rung_inside();
         }
@@ -5114,6 +5143,7 @@ fn run_from(
         empties_for_all: Pool::EMPTIES_FOR_ALL.into(),
         kernel_undefined: cfg!(windows).into(),
         memory_waits: cfg!(windows).into(),
+        carries: time.shared().ring_of_timer(),
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(

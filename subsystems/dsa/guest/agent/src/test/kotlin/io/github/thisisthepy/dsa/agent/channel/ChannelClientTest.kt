@@ -169,4 +169,26 @@ class ChannelClientTest {
         scheduler.runDue()
         assertTrue(client.connected)
     }
+
+    @Test
+    fun nfr4_a_frame_sent_aside_leaves_a_dead_daemon_to_the_agents_thread() {
+        assertFalse(client.sendAside("early".toByteArray()))
+        val daemon = FakeEndpoint()
+        locator.up = daemon
+        scheduler.post { client.start() }
+        scheduler.runDue()
+
+        assertTrue(client.sendAside("report".toByteArray()))
+        assertEquals(listOf("report"), daemon.sent.map { String(it) })
+
+        // Whoever sends aside changes nothing of the connection, which is the scheduler thread's.
+        daemon.dead = true
+        assertFalse(client.sendAside("lost".toByteArray()))
+        assertTrue(client.connected)
+        assertEquals(0, losses)
+        daemon.die()
+        scheduler.runDue()
+        assertFalse(client.connected)
+        assertEquals(1, losses)
+    }
 }

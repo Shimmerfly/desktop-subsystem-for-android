@@ -1,0 +1,50 @@
+Subject: ZygoteInit: leave the second collection before the first fork to the fork
+
+Before it forks system_server, the zygote collects its heap, runs the finalizers, clears caches of locales
+and collects again (ZygoteHooks.gcAndFinalize). The first fork then begins with a full collection of its own
+and copies what is live into the zygote space (Heap::PreZygoteFork), before the system server's process
+exists. Nothing but the native state and the sockets of the zygote is made in between, so the second collection
+finds what the third would. The two before the fork took 0.43 s in a restart of Android 17 on a Linux host,
+in which system_server cannot begin.
+
+The primary zygote now collects once and runs the finalizers, which need their garbage found, and leaves
+the rest to its fork. The locales' caches keep some entries whose value is gone, until a later entry of
+the same cache clears them. Any other zygote does as before.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/core/java/com/android/internal/os/ZygoteInit.java b/core/java/com/android/internal/os/ZygoteInit.java
+--- a/core/java/com/android/internal/os/ZygoteInit.java
++++ b/core/java/com/android/internal/os/ZygoteInit.java
+@@ -478,6 +478,16 @@ public class ZygoteInit {
+         ApplicationLoaders.getDefault().createAndCacheNonBootclasspathSystemClassLoaders(libs);
+     }
+ 
++    /**
++     * DSA: what {@link #gcAndFinalize} does before the first fork of the zygote, which begins with a
++     * full collection itself (Heap::PreZygoteFork): the finalizers' garbage has to be found before
++     * it, and the rest is that collection's.
++     */
++    private static void finalizeBeforeFirstFork() {
++        System.gc();
++        System.runFinalization();
++    }
++
+     /**
+      * Runs several special GCs to try to clean up a few generations of softly- and final-reachable
+      * objects, along with any other garbage. This is only useful just before a fork().
+@@ -897,7 +907,11 @@ public class ZygoteInit {
+ 
+             // Do an initial gc to clean up after startup
+             bootTimingsTraceLog.traceBegin("PostZygoteInitGC");
+-            gcAndFinalize();
++            if (startSystemServer) {
++                finalizeBeforeFirstFork();
++            } else {
++                gcAndFinalize();
++            }
+             bootTimingsTraceLog.traceEnd(); // PostZygoteInitGC
+ 
+             bootTimingsTraceLog.traceEnd(); // ZygoteInit

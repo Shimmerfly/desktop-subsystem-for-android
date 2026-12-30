@@ -32,6 +32,7 @@
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 
+#include <asm/carries.h>
 #include <asm/direct.h>
 #include <asm/door.h>
 #include <asm/host.h>
@@ -102,7 +103,7 @@ void hosted_go_outside(void)
 		 * Every task that waits leaves here. A touch would do as well, but the host would ask the
 		 * hypervisor for all the registers then.
 		 */
-		hosted_direct_out(current->thread.door.words);
+		hosted_direct_out(hosted_door_here()->words);
 #endif
 	}
 	/* Whoever took the call over changed what is said of the thread. */
@@ -130,6 +131,12 @@ bool hosted_inside_send(unsigned int cpu, unsigned long interrupt)
 		return false;
 	atomic_long_or(interrupt, (atomic_long_t *)&hosted_irq_pending[cpu]);
 	smp_mb__after_atomic();
+	/* The wake of the very task whose thread sleeps for the processor is that thread's alone. */
+	if (hosted_wakes_carrier(cpu)) {
+		unsigned long near = hosted_near_of(cpu);
+
+		return !near || hosted_ring(near);
+	}
 	/* It may have the interrupt already. That it gets it once more from the host changes nothing. */
 	return READ_ONCE(*sleeps) && hosted_ring(cpu);
 }
@@ -559,6 +566,9 @@ bool hosted_went_outside(unsigned long irqs_on)
 
 	if (mended)
 		ip = mended;
+	/* The thread carried its processor, and what it left is that one's: only the task's own is done here. */
+	if (unlikely(READ_ONCE(thread->carried)) && !hosted_carried_own(ip, sp))
+		return true;
 	/* It stands on this stack, with room for its registers below, and in the kernel's code. */
 	if (sp > door_stack() || sp < bottom + 1024 ||
 	    (!host_call(ip) && !is_code(ip))) {

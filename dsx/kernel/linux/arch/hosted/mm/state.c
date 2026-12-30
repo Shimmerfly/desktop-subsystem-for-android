@@ -32,7 +32,11 @@
 #include <asm/state.h>
 #include <asm/walks.h>
 
-/* Android's values (ProcessList.java): what the user notices is at most PERCEPTIBLE_APP_ADJ. */
+/*
+ * Android's values (ProcessList.java): the app that the user works with has FOREGROUND_APP_ADJ, which is 0,
+ * and so has every process of a guest that gives none a value. What else they notice is at most
+ * PERCEPTIBLE_APP_ADJ: a window beside that app's, a sound, and services that those use.
+ */
 #define NOTICED_MOST	200
 /* CACHED_APP_MIN_ADJ: processes that do nothing and are kept to start fast. */
 #define CACHED_LEAST	900
@@ -88,8 +92,10 @@ static unsigned long state_of(const struct task_struct *task, struct mm_struct *
 
 	if (adj < 0)
 		return is_at_hand(mm) ? HOSTED_STATE_FRONT : HOSTED_STATE_UNSEEN;
-	if (adj <= NOTICED_MOST)
+	if (!adj)
 		return HOSTED_STATE_FRONT;
+	if (adj <= NOTICED_MOST)
+		return HOSTED_STATE_NOTICED;
 	return adj < CACHED_LEAST ? HOSTED_STATE_BACKGROUND : HOSTED_STATE_CACHED;
 }
 

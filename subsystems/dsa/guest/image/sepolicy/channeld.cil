@@ -81,14 +81,14 @@
 ; file allows.
 (typeattributeset mlstrustedsubject (dsa_channeld))
 
-; vendor.dsa.boot_completed (vendor_property_contexts): init sets it to 1 when Android has
-; finished booting, and the daemon reads it to tell the host. Nothing else may set it.
+; vendor.dsa.boot_completed (vendor_property_contexts): init.rc has init set it to 1 when Android
+; has finished booting, and the daemon reads it to tell the host. A property of the daemon's own,
+; because the policy that lets a vendor process read system properties varies. init may set every
+; property, and nothing else may set this one.
 (type dsa_boot_prop)
 (roletype object_r dsa_boot_prop)
 (typeattributeset property_type (dsa_boot_prop))
 (typeattributeset vendor_property_type (dsa_boot_prop))
-(allow vendor_init dsa_boot_prop (property_service (set)))
-(allow vendor_init dsa_boot_prop (file (read open getattr map)))
 (allow dsa_channeld dsa_boot_prop (file (read open getattr map)))
 
 ; Stopping Android: when the host stops it and the agent cannot have Android shut down, the daemon
@@ -219,7 +219,7 @@
 (allow dsa_data_itable vendor_configs_file (dir (search)))
 (allow dsa_data_itable vendor_configs_file (file (read open getattr)))
 ;
-; Before the helper, init replays /data's journal with /system/bin/e2fsck (dsa-channeld.rc), in
+; Before the helper, init replays /data's journal with /system/bin/e2fsck (dsa-data-disk.rc), in
 ; the platform's fsck domain, which may already read and write userdata_block_device and search
 ; /dev/block. It reaches the partition through its by-name link, which is in block_device's
 ; folder; reading the link is the one thing added.

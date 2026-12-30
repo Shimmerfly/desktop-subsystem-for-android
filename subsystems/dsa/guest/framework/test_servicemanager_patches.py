@@ -14,7 +14,11 @@ the device rests (frameworks/base 0040).
 
 0041: cameraserver and the camera HAL are two more, which start with the screen, the HAL first. The
 system server lets go of cameraserver when the device rests (frameworks/base 0041), and native
-code waits for it (frameworks/av 0041). Whether the patches apply to the pinned source is checked by
+code waits for it (frameworks/av 0041).
+
+0060: mediaserver, media.swcodec and dsa-codec2 are three more, which start with the screen. The
+system server says again that the device rests when an app's process has ended (frameworks/base
+0060). Whether the patches apply to the pinned source is checked by
 .github/scripts/framework/check-patches.sh in the framework build; these tests check what they
 change."""
 
@@ -32,6 +36,7 @@ ON_CALL = "services/core/java/com/android/server/DsaOnCallServices.java"
 LOCK = "services/core/java/com/android/server/locksettings/LockSettingsService.java"
 BIOMETRICS = "services/core/java/com/android/server/biometrics/BiometricService.java"
 GATEKEEPER = "keystore/java/android/security/GateKeeper.java"
+ACTIVITIES = "services/core/java/com/android/server/am/ActivityManagerService.java"
 CAMERA_PROXY = "services/core/java/com/android/server/camera/CameraServiceProxy.java"
 CAMERA_MANAGER = "core/java/android/hardware/camera2/CameraManager.java"
 CAMERA_NDK = "camera/ndk/impl/ACameraManager.cpp"
@@ -212,6 +217,60 @@ class ClearKeyTests(unittest.TestCase):
             self.assertIn('{"android.hardware.drm.IDrmFactory/clearkey", "vendor.drm-clearkey-service", nullptr, '
                           'false},', changed(text, "+")[SOURCE], android)
             self.assertNotIn(SOURCE, changed(text, "-"), android)
+
+
+class MediaTests(unittest.TestCase):
+    def _source(self, android):
+        return changed(patch(android, "0060"), "+")[SOURCE]
+
+    def test_nfr1_mediaserver_and_the_codecs_start_with_the_screen(self):
+        self.assertEqual(changed(patch("android16", "0060"), "+"), changed(patch("android17", "0060"), "+"))
+        for android in VERSIONS:
+            source = self._source(android)
+            for name, program in (("media.player", "media"),
+                                  ("android.hardware.media.c2.IComponentStore/software", "media.swcodec"),
+                                  ("android.hardware.media.c2.IComponentStore/default", "vendor.dsa-codec2")):
+                self.assertIn(f'{{"{name}", "{program}", nullptr, true}},', source, android)
+        rc = (HERE.parent / "codec2/dsa-codec2.rc").read_text()
+        self.assertRegex(rc, r"(?m)^service vendor\.dsa-codec2 /vendor/bin/hw/dsa-codec2$")
+
+    def test_nfr1_whoever_asks_for_any_name_of_mediaserver_has_it_started(self):
+        # A name without a line is taken for one of AOSP's lazy services, which nobody declares,
+        # and an app that waits for it would wait for good.
+        for android in VERSIONS:
+            source = self._source(android)
+            for name in ("media.resource_manager", "media.resource_observer"):
+                self.assertIn(f'{{"{name}", "media", nullptr, false}},', source, android)
+            # It ends once, however many names it has: a second stop could end the next one.
+            self.assertIn("if (!isFirstOfItsProgram(onCall)) continue;", source, android)
+
+    def test_nfr1_a_check_for_the_list_of_codecs_starts_mediaserver(self):
+        for android in VERSIONS:
+            self.assertIn('tryGetService(name, name == "media.player");', self._source(android), android)
+
+    def test_nfr1_what_only_mediaserver_held_ends_when_it_has(self):
+        for android in VERSIONS:
+            source = self._source(android)
+            self.assertIn("onCallDied |= findOnCallService(it->first) != nullptr;", source, android)
+            self.assertIn("if (onCallDied && mDeviceRests) restOnCallServices();", source, android)
+            self.assertIn("mDeviceRests = code == kDsaDeviceRests;", source, android)
+
+    def test_nfr1_the_extractor_whose_use_is_not_seen_is_never_ended(self):
+        for android in VERSIONS:
+            self.assertNotIn("media.extractor", self._source(android), android)
+
+    def test_nfr1_the_rest_is_told_again_when_a_process_has_ended_and_never_with_the_screen_on(self):
+        self.assertEqual(changed(patch("android16", "0060", "frameworks/base"), "+"),
+                         changed(patch("android17", "0060", "frameworks/base"), "+"))
+        for android in VERSIONS:
+            files = changed(patch(android, "0060", "frameworks/base"), "+")
+            self.assertRegex(files[ACTIVITIES], r"if \(fromBinderDied\) \{\n[^\n]+\n +DsaOnCallServices\.processDied\(\);")
+            told = files[ON_CALL]
+            self.assertIn("if (!sResting) return;", told, android)
+            self.assertIn("if (sResting) tell(DEVICE_RESTS);", told, android)
+            # Processes that end together are told once, and nothing waits on a clock.
+            self.assertIn("handler.removeCallbacks(sTellAgain);", told, android)
+            self.assertNotIn("postDelayed", told, android)
 
 
 class CameraTests(unittest.TestCase):

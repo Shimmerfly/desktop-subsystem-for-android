@@ -934,7 +934,7 @@ struct hosted_host {
 	void (*census_done)(const unsigned long *figures, unsigned long count);
 	/*
 	 * Address space `space` is of a process that is now `state` to the user: HOSTED_STATE_FRONT, as each
-	 * begins, HOSTED_STATE_BACKGROUND or HOSTED_STATE_CACHED. The host gives its process the priority
+	 * begins, or another HOSTED_STATE_*. The host gives its process the priority
 	 * that goes with it. The kernel calls it once for each change, also before the process has a
 	 * thread, and holds locks meanwhile: the host only sets it.
 	 */
@@ -1292,7 +1292,7 @@ struct hosted_host {
 	/*
 	 * The kernel's processor that calls has the lock at `word`: it has no place among those that wait for it
 	 * any more. The processor that has waited longest, plus 1, whether it sleeps or not, or 0 when none has a
-	 * place.
+	 * place. With bit 31 the one that calls had waited longest until now.
 	 */
 	unsigned long (*lock_got)(const unsigned int *word);
 	/*
@@ -1471,6 +1471,15 @@ struct hosted_host {
 	 */
 	unsigned long memory_waits;
 	unsigned long (*memory_aside)(unsigned long *calls, unsigned long count, unsigned long *done, unsigned long task);
+	/*
+	 * Not 0 where the thread of a program that sleeps in its compartment may wait there in the place of its processor.
+	 * In the words of timer_asks where a processor says that it sleeps it writes 2 then, and who rings that thread
+	 * writes 3. What hosted_ring takes for that is in the processor's last word there, where the host writes it: a
+	 * thread that waited so before may still take a ring, and the next one has another number then. With 0 none is to
+	 * wait so for now. What `carries` is itself hosted_ring takes for who keeps the timers' time: with a time in a word
+	 * of timer_asks that is before the first word's.
+	 */
+	unsigned long carries;
 };
 
 #endif

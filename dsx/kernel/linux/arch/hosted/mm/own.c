@@ -672,7 +672,10 @@ static struct page *page_of_run(struct hosted_run *run, const struct vm_area_str
  * New pages of a process come from a piece of the kernel's memory that is its alone, as large as the least that
  * its host gives memory for at once. Once the process has the first of them it has room for them all, and the
  * kernel's code in its compartment has it get the others by itself: nobody leaves the compartment for them
- * (hosted_queue_at_once()). Room is no memory: a page takes that when it is touched.
+ * (hosted_queue_at_once()). Room is no memory: a page takes that when it is touched. Only for a process that used
+ * up a whole piece before, the host has memory for what is left of the next one at once: to have it for 15 pages
+ * together takes less than for one as it is touched, and the next pages that the process touches are these,
+ * wherever they are. That is 60 KiB at most, of one process, until it gives the piece back.
  *
  * Each page of the piece is given once. One that comes free goes back to the allocator, as any page does, and is
  * a page like others when it comes here again. A process has one piece at a time, and what is left of that is all
@@ -698,6 +701,22 @@ static bool has_rooms(const struct mm_struct *mm)
 	       READ_ONCE(queue->open) == 1;
 }
 
+/*
+ * A process that gave back every page of the piece it used last may have the same one again next. What it gave
+ * back goes with the next thing that it applies (hosted_queue_gone()), and the memory of a page that went into
+ * its tables before that would go as well, with what the program wrote there. So its first page goes by the queue,
+ * behind all of that.
+ */
+void hosted_room_anew(struct mm_struct *mm, unsigned long pfn)
+{
+	spin_lock(&mm->context.lock);
+	if (mm->context.room_at >> HOSTED_WHOLE_SHIFT == pfn >> ROOM_ORDER) {
+		WRITE_ONCE(mm->context.room_at, 0);
+		WRITE_ONCE(mm->context.room_entry, 0);
+	}
+	spin_unlock(&mm->context.lock);
+}
+
 /* The next new page of the piece of the running process, or NULL: then it comes from anywhere. */
 static struct page *room_page(void)
 {
@@ -713,6 +732,8 @@ static struct page *room_page(void)
 			return NULL;
 		split_page(made, ROOM_ORDER);
 		spare = page_to_pfn(made);
+		/* All of it is this task's yet, so nobody says anew that there is room. */
+		hosted_room_anew(mm, spare);
 	}
 	spin_lock(&mm->context.room_lock);
 	if (spare && !mm->context.room_left) {
@@ -724,6 +745,8 @@ static struct page *room_page(void)
 	if (left) {
 		page = pfn_to_page(mm->context.room + ROOM_PAGES - left);
 		WRITE_ONCE(mm->context.room_left, left - 1);
+		if (left == 1)
+			WRITE_ONCE(mm->context.room_used, true);
 	}
 	spin_unlock(&mm->context.room_lock);
 	/* Another thread of the process had one first. */
@@ -752,8 +775,14 @@ void hosted_room_ends(struct mm_struct *mm, bool ending)
 	left = mm->context.room_left;
 	pfn = mm->context.room + ROOM_PAGES - left;
 	WRITE_ONCE(mm->context.room_left, 0);
+	WRITE_ONCE(mm->context.room_used, false);
 	spin_unlock(&mm->context.room_lock);
-	told = !ending && READ_ONCE(mm->context.room_at) >> HOSTED_WHOLE_SHIFT == pfn >> ROOM_ORDER;
+	/* The piece may be this process's again before long, and it has to have room for it anew then. */
+	spin_lock(&mm->context.lock);
+	told = !ending && mm->context.room_at >> HOSTED_WHOLE_SHIFT == pfn >> ROOM_ORDER;
+	WRITE_ONCE(mm->context.room_at, 0);
+	WRITE_ONCE(mm->context.room_entry, 0);
+	spin_unlock(&mm->context.lock);
 	for (one = pfn; told && one < pfn + left; one++) {
 		/*
 		 * The process has room for the page and nothing in it. A page that is the process's when it comes
@@ -771,6 +800,7 @@ static struct page *room_page(void)
 }
 static void room_given(const struct page *page) { }
 void hosted_room_ends(struct mm_struct *mm, bool ending) { }
+void hosted_room_anew(struct mm_struct *mm, unsigned long pfn) { }
 #endif
 
 /*
@@ -926,6 +956,11 @@ void arch_free_page(struct page *page, int order)
 	/* A page given from a piece of a process's is freed alone, as it was given. */
 	if (!order)
 		own_page_freed(page_to_pfn(page));
+#if defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_LOCK_WAIT)
+	/* It was filled and did not go to the program after all: the process gives back what it has there. */
+	if (!order && at && current->thread.filled == at && current->mm)
+		hosted_owner_goes(at, current->mm->context.space - 1, 0);
+#endif
 	if (!hosted_host->page_owners || at >= hosted_host->memory_size)
 		return;
 	/* At its start the kernel frees all of its memory here once, which is no process's. */
@@ -1224,6 +1259,7 @@ ssize_t __wrap_mfill_atomic_copy(struct userfaultfd_ctx *ctx, unsigned long dst_
 				      ctx->mm == current->mm;
 	copied = __real_mfill_atomic_copy(ctx, dst_start, src_start, len, flags);
 	current->thread.fills_pages = false;
+	current->thread.filled = 0;
 	return copied;
 }
 
@@ -1266,6 +1302,52 @@ bool hosted_page_fills(const void *to, unsigned long count)
 void hosted_page_to_fill(void *page)
 {
 	clear_for_one(page);
+}
+
+struct page *hosted_page_of_room(void)
+{
+	struct page *page = hosted_is_inside() ? room_page() : NULL;
+
+	room_given(page);
+	return page;
+}
+
+bool hosted_page_filled_here(void *to, unsigned long from, const void *page)
+{
+#if defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_LOCK_WAIT)
+	struct mm_struct *mm = current->mm;
+	unsigned long at = __pa(to), space;
+	const struct hosted_owner *owner;
+	bool begun, whole;
+
+	if (!hosted_is_inside() || !hosted_page_fills(to, PAGE_SIZE) || at < current->thread.room_from ||
+	    at + PAGE_SIZE > current->thread.room_to)
+		return false;
+	space = mm->context.space - 1;
+	if (hosted_queue_fill(mm, at, from, &begun)) {
+		current->thread.filled = at;
+		return true;
+	}
+	if (begun) {
+		/*
+		 * What the process has there now is not zeros. It takes that back, and the page is as new as before
+		 * for whoever fills it next.
+		 */
+		hosted_owner_goes(at, space, 0);
+		hosted_host->page_drop(at, 1);
+		clear_for_one(to);
+		return false;
+	}
+	/* The first page of a piece, which the process has yet to hear of. The caller holds the one at `page`. */
+	owner = page ? hosted_owner_of(__pa(page)) : NULL;
+	whole = owner && hosted_owner_leaves(owner, space);
+	if (!whole || !hosted_queue_copy(mm, at, __pa(page)))
+		return false;
+	current->thread.filled = at;
+	return true;
+#else
+	return false;
+#endif
 }
 
 bool hosted_page_filled(void *to, const void *from)

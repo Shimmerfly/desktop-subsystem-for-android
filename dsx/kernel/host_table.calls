@@ -766,7 +766,7 @@ call census_owned(from: u64, pages: words_out, room: u64) -> u64
 /// of mm/census.c, or NULL when it could not count.
 call census_done(figures: words, count: u64)
 /// Address space `space` is of a process that is now `state` to the user: HOSTED_STATE_FRONT, as each
-/// begins, HOSTED_STATE_BACKGROUND or HOSTED_STATE_CACHED. The host gives its process the priority
+/// begins, or another HOSTED_STATE_*. The host gives its process the priority
 /// that goes with it. The kernel calls it once for each change, also before the process has a
 /// thread, and holds locks meanwhile: the host only sets it.
 call space_state(space: u64, state: u64)
@@ -1028,7 +1028,7 @@ call inside_maps(start: u64, count: u64, tables: u64) -> u64
 value timer_asks pending
 /// The kernel's processor that calls has the lock at `word`: it has no place among those that wait for it
 /// any more. The processor that has waited longest, plus 1, whether it sleeps or not, or 0 when none has a
-/// place.
+/// place. With bit 31 the one that calls had waited longest until now.
 call lock_got(word: word) -> u64
 /// Where a processor goes on when an instruction of the kernel's own code, with interrupts on, reads or
 /// writes an address from vmalloc_start up to vmalloc_end that has no memory yet: the kernel brings it, or
@@ -1166,3 +1166,10 @@ call kernel_empty(address: u64, length: u64) -> u64
 /// nothing of the kernel's after that. HOSTED_WAIT_ASKED: they are made already, and the task is not kept.
 value memory_waits u64
 call memory_aside(calls: words_out, count: u64, done: words_out, task: u64) -> u64
+/// Not 0 where the thread of a program that sleeps in its compartment may wait there in the place of its processor.
+/// In the words of timer_asks where a processor says that it sleeps it writes 2 then, and who rings that thread
+/// writes 3. What hosted_ring takes for that is in the processor's last word there, where the host writes it: a
+/// thread that waited so before may still take a ring, and the next one has another number then. With 0 none is to
+/// wait so for now. What `carries` is itself hosted_ring takes for who keeps the timers' time: with a time in a word
+/// of timer_asks that is before the first word's.
+value carries u64

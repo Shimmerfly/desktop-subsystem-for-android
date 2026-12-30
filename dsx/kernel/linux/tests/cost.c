@@ -3264,6 +3264,8 @@ static void time_changes(const char *const *what)
 #define UFFDIO_API 0xc018aa3fUL
 #define UFFDIO_REGISTER 0xc020aa00UL
 #define UFFDIO_COPY 0xc028aa03UL
+#define UFFDIO_MOVE 0xc028aa05UL
+#define UFFD_FEATURE_MOVE (1UL << 16)
 #define ENOSYS 38
 
 /* Has new pages filled with others of the program's, `at_once` in a call, as a collector of garbage does. */
@@ -3301,6 +3303,60 @@ static void time_fills(const char *what, word at_once)
 	unmap(from_pages, CHANGED);
 }
 
+/*
+ * As time_fills(), with the program's pages themselves moved to where the new ones are to be: nothing is
+ * copied, and what was moved is not where it was. A collector of garbage may do either.
+ */
+static void time_moves(const char *what, word at_once)
+{
+	char *to = map(CHANGED, READ_WRITE), *from_pages = map(CHANGED, READ_WRITE);
+	word begin[3] = { 0xaa, 0, 0 }, range[4] = { (word)to, CHANGED * PAGE, 1, 0 };
+	word round, at, page, from, rounds = change_rounds / 5;
+	long file = call(USERFAULTFD, UFFD_USER_ONLY, 0, 0, 0, 0, 0);
+
+	if (file == -ENOSYS)
+		return;
+	must(file, "userfaultfd");
+	must(call(IOCTL, file, UFFDIO_API, (long)begin, 0, 0, 0), "UFFDIO_API");
+	/* The features that the kernel has. Linux moves pages from 6.8 on. */
+	if (!(begin[1] & UFFD_FEATURE_MOVE)) {
+		must(call(CLOSE, file, 0, 0, 0, 0, 0), "close");
+		unmap(to, CHANGED);
+		unmap(from_pages, CHANGED);
+		return;
+	}
+	must(call(IOCTL, file, UFFDIO_REGISTER, (long)range, 0, 0, 0), "UFFDIO_REGISTER");
+	for (round = 0; round < rounds; round++) {
+		for (at = 0; at < CHANGED; at++)
+			*(volatile word *)(from_pages + at * PAGE) = round * CHANGED + at + 1;
+		from = counter();
+		for (at = 0; at < CHANGED; at += at_once) {
+			word move[5] = { (word)(to + at * PAGE), (word)(from_pages + at * PAGE),
+					 at_once * PAGE, 0, 0 };
+
+			must(call(IOCTL, file, UFFDIO_MOVE, (long)move, 0, 0, 0), "UFFDIO_MOVE");
+			for (page = at; page < at + at_once; page++)
+				if (*(volatile word *)(to + page * PAGE) != round * CHANGED + page + 1)
+					must(-1, "a page that was moved has other bytes");
+		}
+		took[round] = (counter() - from) / CHANGED;
+		for (at = 0; at < CHANGED; at++)
+			if (*(volatile word *)(from_pages + at * PAGE))
+				must(-1, "a page that was moved is still where it was");
+		/* What is written where it was is another page's. */
+		touch(from_pages, CHANGED);
+		for (at = 0; at < CHANGED; at++)
+			if (*(volatile word *)(to + at * PAGE) != round * CHANGED + at + 1)
+				must(-1, "a page that was moved is written from where it was");
+		not_needed(to, CHANGED);
+		not_needed(from_pages, CHANGED);
+	}
+	tell(what, rounds, 10000);
+	must(call(CLOSE, file, 0, 0, 0, 0, 0), "close");
+	unmap(to, CHANGED);
+	unmap(from_pages, CHANGED);
+}
+
 static void changes_memory(void)
 {
 	static const char *const alone_is[] = {
@@ -3324,6 +3380,8 @@ static void changes_memory(void)
 	time_changes(alone_is);
 	time_fills("UFFDIO_COPY of a page, and its touch", 1);
 	time_fills("UFFDIO_COPY of 64 pages, for each page", 64);
+	time_moves("UFFDIO_MOVE of a page, and its touch", 1);
+	time_moves("UFFDIO_MOVE of 64 pages, for each page", 64);
 	/* On the same stack each time: the one before is done with it once it only ends. */
 	others_do = says_it_began;
 	for (at = 0; at < change_rounds; at++) {
@@ -3345,6 +3403,7 @@ static void changes_memory(void)
 		steps(1000);
 	time_changes(beside_is);
 	time_fills("beside 3 that run: UFFDIO_COPY of a page", 1);
+	time_moves("beside 3 that run: UFFDIO_MOVE of a page", 1);
 	leave(ANSWER);
 }
 

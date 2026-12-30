@@ -944,7 +944,12 @@ static int disk_add(struct device *parent, const char *name, const char *path, b
 	pieces_start(&disk->pieces, disk->open, about.size >> PAGE_SHIFT, disk->name);
 	if (!writable) {
 		/* What it holds may come only as it is read. */
-		long come = hosted_host->file_comes(disk->open);
+		long come;
+
+		error = pieces_go_again(&disk->pieces);
+		if (error)
+			goto end;
+		come = hosted_host->file_comes(disk->open);
 
 		if (come < 0) {
 			error = come;

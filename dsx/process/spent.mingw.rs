@@ -710,12 +710,24 @@ impl Attach for Timed<'_> {
         self.to.noted(guest, len);
     }
 
-    fn has_room(&self, guest: u64) {
-        self.to.has_room(guest);
+    fn taken(&self, guest: u64, len: u64) {
+        self.to.taken(guest, len);
+    }
+
+    fn tidy(&self) {
+        self.to.tidy();
+    }
+
+    fn has_room(&self, guest: u64, fill: bool) {
+        self.to.has_room(guest, fill);
     }
 
     fn release(&self, memory: Memory) -> Result<(), Self::Error> {
         self.count(3, || Attach::release(self.to, memory))
+    }
+
+    fn empties(&self, memory: Memory) -> Result<(), Self::Error> {
+        self.count(3, || Attach::empties(self.to, memory))
     }
 
     fn host<T>(&self, step: Step, work: impl FnOnce() -> T) -> T {

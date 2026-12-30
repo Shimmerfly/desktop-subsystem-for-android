@@ -1,0 +1,142 @@
+Subject: servicemanager: run mediaserver and the codecs while the screen is on
+
+mediaserver plays media for apps, keeps the list of codecs and says which app gives up a codec to
+another. media.swcodec and dsa-codec2 are the codecs themselves. They ran from boot to shutdown,
+whether or not anybody played anything. They join the services that run only while they are used,
+and start with the screen, so that the first app that plays something does not wait for them.
+
+What each keeps belongs to somebody who holds it: a player, a recorder, a codec and the list of
+codecs each keep the service they came from for as long as their process lives, so nothing that
+plays is cut off, with the screen on or off.
+
+- mediaserver has three names, and an app may ask for any of them first. The table has a line for
+  each, and the program ends and starts by the first.
+- mediaserver holds both codec services once an app has asked it for the list of codecs. They end
+  when it has: servicemanager looks again when one of these services dies while the device rests.
+- libstagefright looks for the list of codecs with checkService, once a second for five seconds,
+  which starts nothing. A check for media.player starts it.
+
+media.extractor stays as it is: an app keeps the extractor it was given, not the service, so
+servicemanager cannot see that it is in use.
+
+It says in the log how many hold a service that runs on while the device rests, when that number
+changes.
+
+Applies to frameworks/native at ae266dcb706d083868578cfedce381ef44488a07 (Android 17), after 0043.
+---
+--- a/cmds/servicemanager/ServiceManager.cpp
++++ b/cmds/servicemanager/ServiceManager.cpp
+@@ -378,8 +378,25 @@ static constexpr OnCallService kOnCallServices[] = {
+         {"android.hardware.camera.provider.ICameraProvider/internal/0", "vendor.dsa-camera",
+          "media.camera", false},
+         {"android.hardware.drm.IDrmFactory/clearkey", "vendor.drm-clearkey-service", nullptr, false},
++        // One program with three names. Whoever asks for any of them has it started.
++        {"media.player", "media", nullptr, true},
++        {"media.resource_manager", "media", nullptr, false},
++        {"media.resource_observer", "media", nullptr, false},
++        // The codecs. mediaserver holds both once an app asked it for the list of codecs, and so
++        // does every app that has used one.
++        {"android.hardware.media.c2.IComponentStore/software", "media.swcodec", nullptr, true},
++        {"android.hardware.media.c2.IComponentStore/default", "vendor.dsa-codec2", nullptr, true},
+ };
+ 
++// Whether the entry is the first of its program, which ends and starts by that one alone.
++static bool isFirstOfItsProgram(const OnCallService& onCall) {
++    for (const OnCallService& other : kOnCallServices) {
++        if (&other == &onCall) return true;
++        if (std::string_view(other.initName) == onCall.initName) return false;
++    }
++    return true;
++}
++
+ static const OnCallService* findOnCallService(const std::string& name) {
+     for (const OnCallService& onCall : kOnCallServices) {
+         if (name == onCall.name) return &onCall;
+@@ -461,7 +478,9 @@ Status ServiceManager::checkService2(const std::string& name, os::Service* outSe
+     SM_PERFETTO_TRACE_FUNC(PERFETTO_TE_PROTO_FIELDS(
+             PERFETTO_TE_PROTO_FIELD_CSTR(kProtoServiceName, name.c_str())));
+ 
+-    *outService = tryGetService(name, false);
++    // DSA: libstagefright looks for the list of codecs with a check that it repeats, which starts
++    // nothing by itself, and would make a list of its own after five seconds.
++    *outService = tryGetService(name, name == "media.player");
+     // returns ok regardless of result for legacy reasons
+     return Status::ok();
+ }
+@@ -904,6 +923,7 @@ void ServiceManager::binderDied(const wp<IBinder>& who) {
+ 
+     // Asked for while it was ending: started now that it has.
+     std::vector<std::string> startNow;
++    bool onCallDied = false;
+ 
+     for (auto it = mNameToService.begin(); it != mNameToService.end();) {
+         if (who == it->second.binder) {
+@@ -916,6 +936,7 @@ void ServiceManager::binderDied(const wp<IBinder>& who) {
+             // objects, though they are indexed by name now, they may
+             // need to be indexed by binder at that point).
+             if (mStartOnceEnded.erase(it->first) > 0) startNow.push_back(it->first);
++            onCallDied |= findOnCallService(it->first) != nullptr;
+             it = mNameToService.erase(it);
+         } else {
+             ++it;
+@@ -926,6 +947,8 @@ void ServiceManager::binderDied(const wp<IBinder>& who) {
+         // The one that died is out of the list by now.
+         startOnCallService(name);
+     }
++    // What only it held can end as well.
++    if (onCallDied && mDeviceRests) restOnCallServices();
+ 
+     for (auto it = mNameToRegistrationCallback.begin(); it != mNameToRegistrationCallback.end();) {
+         removeRegistrationCallback(who, &it, nullptr /*found*/);
+@@ -943,7 +966,8 @@ status_t ServiceManager::onTransact(uint32_t code, const Parcel& data, Parcel* r
+     }
+     if (!data.checkInterface(this)) return PERMISSION_DENIED;
+     if (mAccess->getCallingContext().sid != "u:r:system_server:s0") return PERMISSION_DENIED;
+-    if (code == kDsaDeviceRests) {
++    mDeviceRests = code == kDsaDeviceRests;
++    if (mDeviceRests) {
+         restOnCallServices();
+         return OK;
+     }
+@@ -963,6 +987,7 @@ void ServiceManager::restOnCallServices() {
+     for (const OnCallService& onCall : kOnCallServices) {
+         auto it = mNameToService.find(onCall.name);
+         if (it == mNameToService.end() || it->second.isEnding()) continue;
++        if (!isFirstOfItsProgram(onCall)) continue;
+ 
+         // The holder may keep it without a count of its own, and loses what it has when it ends.
+         if (onCall.heldBy != nullptr && mNameToService.count(onCall.heldBy) > 0 &&
+@@ -986,6 +1011,12 @@ void ServiceManager::restOnCallServices() {
+             const ssize_t known = holderEnds ? 2 : 1;
+             const ssize_t count = service.getNodeStrongRefCount();
+             if (count < 0 || count > known) {
++                // Said once for each number, to find who keeps it.
++                if (ssize_t& said = mHeldWhileResting[name]; said != count) {
++                    said = count;
++                    ALOGI("%s runs on while the device rests: %zd besides servicemanager hold %s",
++                          onCall.initName, count < 0 ? count : count - known, name.c_str());
++                }
+                 used = true;
+                 break;
+             }
+@@ -1441,6 +1472,7 @@ void ServiceManager::clear() {
+     mNameToRegistrationCallback.clear();
+     mNameToClientCallback.clear();
+     mStartOnceEnded.clear();
++    mHeldWhileResting.clear();
+     mStartOnceHeldAnswers.clear();
+ }
+ 
+--- a/cmds/servicemanager/ServiceManager.h
++++ b/cmds/servicemanager/ServiceManager.h
+@@ -164,6 +164,10 @@ private:
+     void restOnCallServices();
+     // Starts one of kOnCallServices that does not run, once it has ended if it is ending.
+     void startOnCallService(const std::string& name);
++    // Whether the device rests, as the system server last said.
++    bool mDeviceRests = false;
++    // How many held each that ran on when the device rested, as last said in the log.
++    std::map<std::string, ssize_t> mHeldWhileResting;
+     // Those of kOnCallServices that somebody asked for while they were ending.
+     std::set<std::string> mStartOnceEnded;
+     // Those that start once the one they hold answers, and since when.

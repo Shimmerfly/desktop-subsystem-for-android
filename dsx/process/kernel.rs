@@ -54,6 +54,7 @@ fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) fn wait_of(reply: &Reply) -> Wait {
     match reply {
         Reply::Return(_) | Reply::Resume | Reply::SetFrame(_) | Reply::Pass(_) => Wait::Code,
+        Reply::Begin { .. } => Wait::Code,
         Reply::End | Reply::Again | Reply::Exit(_) => Wait::Code,
         Reply::Apply => Wait::Changes,
         Reply::Renew { .. } => Wait::Program,
@@ -68,8 +69,6 @@ pub(crate) fn wait_of(reply: &Reply) -> Wait {
         Reply::Narrow { .. } => Wait::Call,
         Reply::Spawn(_) => Wait::Thread,
         Reply::Socket(_) => Wait::Socket,
-        Reply::Names(_) => Wait::Names,
-        Reply::Proxy(_) => Wait::Proxy,
         Reply::Files(_) | Reply::LetGo(_) => Wait::Files,
         Reply::Enter { .. } | Reply::GoOutside => Wait::Registers,
     }
@@ -96,8 +95,8 @@ pub(crate) fn over(child: &Mutex<Child>) {
 }
 
 /// A guest process's control channel: one thread of the process waits on it, apart from the
-/// guest's threads. It starts a thread, applies the queued changes, makes a socket, or starts what
-/// answers names, when the kernel's side asks. One caller at a time.
+/// guest's threads. It starts a thread, applies the queued changes or makes a socket when the kernel's
+/// side asks. One caller at a time.
 ///
 /// The process is asked here and not on a channel of one of its threads: those belong to
 /// whoever runs that thread, and with more than one processor another one may be running it

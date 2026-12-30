@@ -2117,8 +2117,8 @@ fn x_fr23_the_next_child_has_the_priority_of_its_own_state() {
     children.ends(next, false);
 }
 
-/// The kernel says nothing of a child that a signal ended or that was another user, and the host sees a
-/// second thread itself. A child of another program has a process of its own all the same.
+/// The kernel says nothing of a child that a signal ended or that was another user. A child
+/// of another program has a process of its own all the same.
 #[test]
 fn x_fr23_a_process_is_kept_for_the_next_child_of_the_same_program_alone() {
     let Some(children) = Children::new() else {
@@ -2136,15 +2136,8 @@ fn x_fr23_a_process_is_kept_for_the_next_child_of_the_same_program_alone() {
     assert!(comes_to_be(|| kept.ended()), "its process stays");
     let next = children.begins(MAKER);
 
-    // It had a second thread, which ended before it did.
-    let last = Looked::at(next.pid);
-    let second = children.guests.thread_open(next.space).unwrap();
-    children.guests.thread_close(second);
-    assert!(!children.ends(next, true), "it had two threads");
-    assert!(comes_to_be(|| last.ended()), "its process stays");
-
     // The process was asked for a socket, which another may have too.
-    let next = children.begins(MAKER);
+    let last = Looked::at(next.pid);
     let kind = SocketKind {
         ipv6: false,
         datagrams: false,
@@ -2152,13 +2145,73 @@ fn x_fr23_a_process_is_kept_for_the_next_child_of_the_same_program_alone() {
     };
     let _ = children.guests.make_socket(next.thread, kind);
     assert!(!children.ends(next, true), "a socket of its may be there");
+    assert!(comes_to_be(|| last.ended()), "its process stays");
 
-    // Three in a row left none, so one is made as the next child begins, and there are never two. The
+    // Two in a row left none, so one is made as the next child begins, and there are never two. The
     // child after it leaves its own again.
     let next = children.begins(MAKER);
     assert!(!children.ends(next, true), "one is there already");
     let next = children.begins(MAKER);
     assert!(children.ends(next, true));
+}
+
+/// A child with more threads than one, whichever of them is the last, leaves its process too, as one that
+/// started a program without a copy does. Nothing that any of them had is anywhere in it: not on a stack, not on
+/// a processor, and the next child's threads begin as new ones.
+#[test]
+fn x_fr23_a_child_with_more_threads_leaves_its_process_with_nothing_of_theirs() {
+    let Some(children) = Children::new() else {
+        return;
+    };
+    let first = children.begins(MAKER);
+    children.ends(first, true);
+    let mut child = children.begins(MAKER);
+    let pid = child.pid;
+    let process = Looked::at(pid);
+    let guests = &children.guests;
+    // The process has the maker's own thread as the last one, another one, and one that waited to be next.
+    for (time, first_stays) in [true, false, true, false].into_iter().enumerate() {
+        children.gives(&child, true);
+        let second = guests.thread_open(child.space).unwrap();
+        for thread in [child.thread, second] {
+            let one = Child { thread, ..child };
+            let wrote = children.runs(&one, Children::WRITES);
+            assert_eq!(wrote, (Left::Syscall, children.mark));
+        }
+        // It is the next one's again, and ends as well.
+        let third = guests.thread_open(child.space).unwrap();
+        guests.thread_close(third);
+        let (stays, goes) = match first_stays {
+            true => (child.thread, second),
+            false => (second, child.thread),
+        };
+        guests.thread_close(goes);
+        let last = Child {
+            thread: stays,
+            ..child
+        };
+        assert!(children.ends(last, true), "time {time}: its process goes");
+        child = children.begins(MAKER);
+        assert_eq!(child.pid, pid, "time {time}: it has another process");
+        let places = process.places(children.mark);
+        let told: Vec<String> = (places.iter().take(4))
+            .map(|&at| process.tells(at))
+            .collect();
+        assert!(places.is_empty(), "time {time}:\n{}", told.join("\n"));
+        // A thread that begins on a processor of one that ended has zeros where that had the mark.
+        children.gives(&child, true);
+        let next = guests.thread_open(child.space).unwrap();
+        let begun = Child {
+            thread: next,
+            ..child
+        };
+        assert_eq!(children.runs(&begun, Children::READS), (Left::Syscall, 0));
+        guests.thread_close(next);
+        assert!(children.ends(child, true));
+        child = children.begins(MAKER);
+        assert_eq!(child.pid, pid);
+    }
+    children.ends(child, false);
 }
 
 #[test]

@@ -42,6 +42,7 @@
 //!   reads there. So a thread that is stopped on it needs nothing undone.
 
 use super::*;
+use crate::defences::Way;
 use crate::x86_64::{ENTRY_PAGE, PAGE, RING0_BASE};
 use std::sync::OnceLock;
 
@@ -111,7 +112,8 @@ pub(crate) struct Slot {
     /// Always 0: the selector that `verw` is given.
     pub none: u16,
     /// Not 0 when a thread behind [`Doorway::failed`] or [`Doorway::gone`] does not go on in the kernel's code, but takes the way
-    /// back with the registers on its kernel stack.
+    /// back with the registers on its kernel stack. [`GOES_ON`] behind [`Doorway::gone`] has it go on in that
+    /// code instead, where the word on top of its stack says.
     pub back: u16,
     /// Not 0 when the kernel's code in the compartment is to hear of the thread's writes to pages that
     /// are not there.
@@ -122,6 +124,9 @@ pub(crate) struct Slot {
     /// in the thread's state segment, of which this is the only word there is ([`state_segment`]).
     pub ist: u64,
 }
+
+/// What [`Slot::back`] says to a thread that goes on where it left.
+pub(crate) const GOES_ON: u16 = 2;
 
 /// Where the words end that the processor writes into a slot. Its stacks begin at a multiple of 16.
 pub(crate) const FRAME_END: u64 = std::mem::offset_of!(Slot, ss) as u64 + 8;
@@ -190,6 +195,9 @@ core::arch::global_asm!(
     ".globl dsx_door_parted",
     ".globl dsx_door_out",
     ".globl dsx_door_gone",
+    ".globl dsx_door_resumes",
+    ".globl dsx_door_resumes_apart",
+    ".globl dsx_door_resumes_end",
     ".globl dsx_door_interrupt",
     ".globl dsx_door_fault",
     ".globl dsx_door_seen",
@@ -204,7 +212,27 @@ core::arch::global_asm!(
     ".globl dsx_door_tables_5",
     ".globl dsx_door_forget",
     ".globl dsx_door_forgot",
-    ".balign 16",
+    ".globl dsx_door_guards_1",
+    ".globl dsx_door_guards_2",
+    ".globl dsx_door_guards_3",
+    ".globl dsx_door_guards_4",
+    ".globl dsx_door_into_1",
+    ".globl dsx_door_into_2",
+    ".globl dsx_door_into_3",
+    ".globl dsx_door_whole_1",
+    ".globl dsx_door_whole_2",
+    ".globl dsx_door_whole_3",
+    ".globl dsx_door_fills",
+    ".globl dsx_door_rounds",
+    ".globl dsx_door_of",
+    ".globl dsx_door_on",
+    ".globl dsx_door_off",
+    ".globl dsx_door_fills_again",
+    ".globl dsx_door_rounds_again",
+    ".globl dsx_door_of_again",
+    ".globl dsx_door_on_again",
+    // The page has them where a cache line begins too.
+    ".balign 64",
     // The kernel's code comes here by its address, with where to write in rdi, where it goes on in rsi and its
     // stack as it is to be then. Nothing changes but rax, rcx and rdx, which no function keeps for whoever
     // calls it: so what the registers have goes on at rsi from each of these instructions.
@@ -246,8 +274,12 @@ core::arch::global_asm!(
     // For the host, which then asks the hypervisor for nothing.
     "mov gs:[{code}], rcx",
     "mov gs:[{address}], rdx",
+    // Whoever finishes the work may take the thread to its own code with no way back through here.
+    "verw word ptr gs:[{none}]",
     "hlt",
     "dsx_door_gone:",
+    "cmp word ptr gs:[{back}], {goes_on}",
+    "je dsx_door_resumes",
     "cmp word ptr gs:[{back}], 0",
     "jne 16f",
     "ud2",
@@ -256,6 +288,85 @@ core::arch::global_asm!(
     "mov rsp, gs:[{stack}]",
     "sub rsp, {registers}",
     "jmp dsx_door_leave",
+    // The registers that a function keeps are as they were, and rsi. So up to the last of these the kernel's
+    // process can go on where that says, as from any instruction of the way out. It waited meanwhile, and
+    // code of the program's may have run on this processor, or this is another one: so the processor is
+    // guarded as on the way in, with nothing outside of this stretch, before a branch whose target is not in
+    // the instruction.
+    "dsx_door_resumes:",
+    "mov word ptr gs:[{back}], 0",
+    "mov rax, gs:[{state}]",
+    "mov dword ptr [rax], {inside}",
+    "mov rdi, rsp",
+    // From here on the stack is as it was only in rdi.
+    "dsx_door_resumes_apart:",
+    "dsx_door_guards_4:",
+    "call dsx_door_fills_again",
+    "mov rdx, [rdi]",
+    "lea rsp, [rdi + 8]",
+    "dsx_door_into_3:",
+    "call 21f",
+    "20:",
+    "pause",
+    "lfence",
+    "jmp 20b",
+    ".balign 64, 0xCC",
+    ".skip 28, 0xCC",
+    "21:",
+    "mov [rsp], rdx",
+    "ret",
+    "int3",
+    "dsx_door_whole_3:",
+    "mov rax, rsp",
+    "push {ring0_data}",
+    "push rax",
+    "pushfq",
+    "push {ring0_code}",
+    "push rdx",
+    "xor eax, eax",
+    "iretq",
+    // As dsx_door_fills and dsx_door_on.
+    ".balign 64, 0xCC",
+    "dsx_door_fills_again:",
+    "dsx_door_rounds_again:",
+    "mov ecx, 12",
+    "call 22f",
+    "jmp 26f",
+    ".balign 64, 0xCC",
+    ".skip 27, 0xCC",
+    "22:",
+    "call 23f",
+    "ret",
+    "int3",
+    ".balign 64, 0xCC",
+    ".skip 14, 0xCC",
+    "23:",
+    "dsx_door_of_again:",
+    "mov eax, 7",
+    "24:",
+    "jmp 25f",
+    "nop",
+    "25:",
+    "sub eax, 1",
+    "jnz 24b",
+    "sub ecx, 1",
+    "jnz 22b",
+    "ret",
+    "int3",
+    ".balign 64, 0xCC",
+    ".skip 29, 0xCC",
+    "26:",
+    "lfence",
+    "ret",
+    "int3",
+    "dsx_door_on_again:",
+    "mov ecx, {controls}",
+    "rdmsr",
+    "or eax, 1",
+    "wrmsr",
+    "ret",
+    "int3",
+    "dsx_door_resumes_end:",
     ".balign 16",
     "dsx_door_begin:",
     // The processor changed neither the stack nor GS, and no page of the kernel's is there yet.
@@ -288,6 +399,10 @@ core::arch::global_asm!(
     "push r13",
     "push r14",
     "push r15",
+    // Before any branch whose target is not in the instruction, and before the thread has anything of the
+    // kernel's to finish.
+    "dsx_door_guards_1:",
+    "call dsx_door_fills",
     "mov rdi, rsp",
     "mov rdx, gs:[{enter}]",
     "mov rax, gs:[{state}]",
@@ -309,17 +424,98 @@ core::arch::global_asm!(
     "xor r13d, r13d",
     "xor r14d, r14d",
     "xor r15d, r15d",
-    // To the function by a return, which the processor cannot foresee from what the thread did.
+    // To the function by a return, which the processor cannot foresee from what the thread did. It is in the
+    // upper half of a cache line, where no processor takes it for another branch.
+    "dsx_door_into_1:",
     "call 3f",
     "2:",
     "pause",
     "lfence",
     "jmp 2b",
+    ".balign 64, 0xCC",
+    ".skip 28, 0xCC",
     "3:",
     "mov [rsp], rdx",
     "ret",
+    "int3",
+    // Where the processor may foresee a return from what the thread did ([`Way::Unforeseen`]): an `iretq` is
+    // never foreseen.
+    "dsx_door_whole_1:",
+    "mov rax, rsp",
+    "push {ring0_data}",
+    "push rax",
+    "pushfq",
+    "push {ring0_code}",
+    "push rdx",
+    "xor eax, eax",
+    "iretq",
+    "dsx_door_whole_2:",
+    "mov rcx, rsp",
+    "push {ring0_data}",
+    "push rcx",
+    "pushfq",
+    "push {ring0_code}",
+    "push rax",
+    "xor eax, eax",
+    "xor ecx, ecx",
+    "iretq",
+    // [`Way::FillsHistory`]: branches that are taken, as many as the processor remembers, so that nothing of
+    // the thread's is left there. It is the kernel's clear_bhb_loop(). Each return is in the upper half of a
+    // cache line.
+    ".balign 64, 0xCC",
+    "dsx_door_fills:",
+    "dsx_door_rounds:",
+    "mov ecx, 12",
+    "call 31f",
+    "jmp 35f",
+    ".balign 64, 0xCC",
+    ".skip 27, 0xCC",
+    "31:",
+    "call 32f",
+    "ret",
+    "int3",
+    ".balign 64, 0xCC",
+    ".skip 14, 0xCC",
+    "32:",
+    "dsx_door_of:",
+    "mov eax, 7",
+    "33:",
+    "jmp 34f",
+    "nop",
+    "34:",
+    "sub eax, 1",
+    "jnz 33b",
+    "sub ecx, 1",
+    "jnz 31b",
+    "ret",
+    "int3",
+    ".balign 64, 0xCC",
+    ".skip 29, 0xCC",
+    "35:",
+    "lfence",
+    "ret",
+    "int3",
+    // [`Way::KeepsApart`]: the control, on while the kernel's code runs. The others that the processor has on
+    // stay as they are.
+    "dsx_door_on:",
+    "mov ecx, {controls}",
+    "rdmsr",
+    "or eax, 1",
+    "wrmsr",
+    "ret",
+    "int3",
+    "dsx_door_off:",
+    "mov ecx, {controls}",
+    "rdmsr",
+    "and eax, -2",
+    "wrmsr",
+    "ret",
+    "int3",
     ".balign 16",
     "dsx_door_leave:",
+    // No branch from here on but to where the instruction says.
+    "dsx_door_guards_3:",
+    "call dsx_door_off",
     // `sysretq` takes the address from rcx and the flags from r11, and no trap or resume flag. It is
     // the shorter way for a call that leaves the rest as it was.
     "cmp qword ptr gs:[{asked}], 0",
@@ -411,6 +607,7 @@ core::arch::global_asm!(
     // The host takes the thread back to its code. GS is the thread's own from here on, so that the
     // host need not ask for it.
     "5:",
+    "verw word ptr gs:[{none}]",
     "swapgs",
     "dsx_door_parting:",
     "hlt",
@@ -463,6 +660,8 @@ core::arch::global_asm!(
     "push r13",
     "push r14",
     "push r15",
+    "dsx_door_guards_2:",
+    "call dsx_door_fills",
     "mov rdi, rsp",
     "mov rsi, gs:[{code}]",
     "mov rdx, gs:[{address}]",
@@ -482,14 +681,18 @@ core::arch::global_asm!(
     "xor r13d, r13d",
     "xor r14d, r14d",
     "xor r15d, r15d",
+    "dsx_door_into_2:",
     "call 7f",
     "6:",
     "pause",
     "lfence",
     "jmp 6b",
+    ".balign 64, 0xCC",
+    ".skip 28, 0xCC",
     "7:",
     "mov [rsp], rax",
     "ret",
+    "int3",
     // The processor's way in for a page fault, with the stack pointer at the slot and every other
     // register as the code had it, ring 3's or the kernel's. GS is still that code's.
     ".balign 16",
@@ -553,9 +756,13 @@ core::arch::global_asm!(
     flags = const std::mem::offset_of!(Slot, flags),
     none = const std::mem::offset_of!(Slot, none),
     back = const std::mem::offset_of!(Slot, back),
+    goes_on = const GOES_ON,
     registers = const REGISTERS_LEN,
     fs_base = const 0xC000_0100u32,
     own_gs_base = const 0xC000_0102u32,
+    controls = const 0x48u32,
+    ring0_code = const crate::x86_64::SELECTOR_RING0_CODE,
+    ring0_data = const crate::x86_64::SELECTOR_RING0_CODE + 8,
     address = const std::mem::offset_of!(Slot, address),
     code = const std::mem::offset_of!(Slot, code),
     here = const std::mem::offset_of!(Slot, here),
@@ -584,6 +791,9 @@ extern "C" {
     static dsx_door_parted: u8;
     static dsx_door_out: u8;
     static dsx_door_gone: u8;
+    static dsx_door_resumes: u8;
+    static dsx_door_resumes_apart: u8;
+    static dsx_door_resumes_end: u8;
     static dsx_door_interrupt: u8;
     static dsx_door_fault: u8;
     static dsx_door_seen: u8;
@@ -598,6 +808,25 @@ extern "C" {
     static dsx_door_tables_5: u8;
     static dsx_door_forget: u8;
     static dsx_door_forgot: u8;
+    static dsx_door_guards_1: u8;
+    static dsx_door_guards_2: u8;
+    static dsx_door_guards_3: u8;
+    static dsx_door_guards_4: u8;
+    static dsx_door_into_1: u8;
+    static dsx_door_into_2: u8;
+    static dsx_door_into_3: u8;
+    static dsx_door_whole_1: u8;
+    static dsx_door_whole_2: u8;
+    static dsx_door_whole_3: u8;
+    static dsx_door_fills: u8;
+    static dsx_door_rounds: u8;
+    static dsx_door_of: u8;
+    static dsx_door_on: u8;
+    static dsx_door_off: u8;
+    static dsx_door_fills_again: u8;
+    static dsx_door_rounds_again: u8;
+    static dsx_door_of_again: u8;
+    static dsx_door_on_again: u8;
 }
 
 /// The addresses of the instructions, for ring 0.
@@ -623,6 +852,9 @@ pub struct Doorway {
     pub out: u64,
     /// Behind its `hlt`, where the thread takes the way back once [`Slot::back`] says so.
     pub(crate) gone: u64,
+    /// From where to where the thread goes on in the kernel's code after that, with [`GOES_ON`], and between
+    /// them from where on its stack pointer is as it was only in rdi.
+    pub(crate) resumes: [u64; 3],
     /// Where a thread begins in ring 0 that the host stopped in its own code, with its slot saying
     /// where it was.
     pub(crate) interrupt: u64,
@@ -666,6 +898,11 @@ impl Doorway {
                 parted: at(&raw const dsx_door_parted),
                 out: at(&raw const dsx_door_out),
                 gone: at(&raw const dsx_door_gone),
+                resumes: [
+                    at(&raw const dsx_door_resumes),
+                    at(&raw const dsx_door_resumes_apart),
+                    at(&raw const dsx_door_resumes_end),
+                ],
                 interrupt: at(&raw const dsx_door_interrupt),
                 fault: at(&raw const dsx_door_fault),
                 seen: at(&raw const dsx_door_seen),
@@ -694,10 +931,15 @@ impl Doorway {
         self.tables.contains(&from).then_some(from)
     }
 
-    /// Whether `at` is in [`Doorway::out`]: all that the kernel's code goes on with is in the registers, with
-    /// the address in rsi.
+    /// Whether `at` is in [`Doorway::out`], or on the way back from there to that code: all that the kernel's
+    /// code goes on with is in the registers, with the address in rsi.
     pub(crate) fn is_going_out(&self, at: u64) -> bool {
-        (self.out..self.gone).contains(&at)
+        (self.out..self.gone).contains(&at) || (self.resumes[0]..self.resumes[2]).contains(&at)
+    }
+
+    /// Whether the stack pointer at `at`, which [`Doorway::is_going_out`], is in rdi.
+    pub(crate) fn has_stack_apart(&self, at: u64) -> bool {
+        (self.resumes[1]..self.resumes[2]).contains(&at)
     }
 
     /// Whether `at` is on the way back, where it can begin again.
@@ -787,8 +1029,77 @@ pub(crate) const SEGMENTS_REGISTER: (u64, u16) = (
 );
 const _: () = assert!(SEGMENTS_AT + SEGMENTS_REGISTER.1 as u64 <= GATES_AT);
 
-/// The bytes of the instructions, and where they go in the page of the system call target.
-pub(crate) fn instructions() -> (usize, &'static [u8]) {
+/// The instructions for a processor that needs `way`, and where they go in the page of the system call
+/// target.
+pub(crate) fn instructions(way: Way) -> (usize, Vec<u8>) {
+    let (at, bytes) = written();
+    let mut bytes = bytes.to_vec();
+    // Only the addresses of the names are taken.
+    let first = &raw const dsx_door_out as usize;
+    let place = |name: *const u8| name as usize - first;
+    // A `call`, a `jmp` and a word that is part of one are each an instruction's first byte and four more.
+    let mut puts = |at: usize, first: u8, word: u32| {
+        bytes[at] = first;
+        bytes[at + 1..at + 5].copy_from_slice(&word.to_le_bytes());
+    };
+    let mut goes = |from: *const u8, how: Option<u8>, to: *const u8| {
+        let (from, to) = (place(from), place(to));
+        match how {
+            Some(how) => puts(from, how, to.wrapping_sub(from + 5) as u32),
+            // nop dword ptr [rax + rax]
+            None => puts(from, 0x0F, u32::from_le_bytes([0x1F, 0x44, 0, 0])),
+        }
+    };
+    const CALL: Option<u8> = Some(0xE8);
+    const JUMP: Option<u8> = Some(0xE9);
+    let [fills, on, off] = [
+        &raw const dsx_door_fills,
+        &raw const dsx_door_on,
+        &raw const dsx_door_off,
+    ];
+    let [fills_again, on_again] = [
+        &raw const dsx_door_fills_again,
+        &raw const dsx_door_on_again,
+    ];
+    let (begins, guard, again) = match way {
+        Way::Plain | Way::Unforeseen => (None, fills, fills_again),
+        Way::FillsHistory { .. } => (CALL, fills, fills_again),
+        Way::KeepsApart => (CALL, on, on_again),
+    };
+    goes(&raw const dsx_door_guards_1, begins, guard);
+    goes(&raw const dsx_door_guards_2, begins, guard);
+    goes(&raw const dsx_door_guards_4, begins, again);
+    let ends = if way == Way::KeepsApart { CALL } else { None };
+    goes(&raw const dsx_door_guards_3, ends, off);
+    if way == Way::Unforeseen {
+        goes(
+            &raw const dsx_door_into_1,
+            JUMP,
+            &raw const dsx_door_whole_1,
+        );
+        goes(
+            &raw const dsx_door_into_2,
+            JUMP,
+            &raw const dsx_door_whole_2,
+        );
+        goes(
+            &raw const dsx_door_into_3,
+            JUMP,
+            &raw const dsx_door_whole_3,
+        );
+    }
+    if let Way::FillsHistory { rounds, of } = way {
+        // mov ecx, and mov eax.
+        puts(place(&raw const dsx_door_rounds), 0xB9, rounds);
+        puts(place(&raw const dsx_door_of), 0xB8, of);
+        puts(place(&raw const dsx_door_rounds_again), 0xB9, rounds);
+        puts(place(&raw const dsx_door_of_again), 0xB8, of);
+    }
+    (at, bytes)
+}
+
+/// The bytes of the instructions as they were written.
+fn written() -> (usize, &'static [u8]) {
     // SAFETY: the bytes between the two names are this program's, and never written.
     let bytes = unsafe {
         let begin = &raw const dsx_door_out;
@@ -822,7 +1133,7 @@ mod tests {
 
     #[test]
     fn x_fr2_the_way_in_is_beside_the_system_call_target_and_in_order() {
-        let (at, bytes) = instructions();
+        let (at, bytes) = written();
         // The target's own four bytes come first.
         assert!(at >= 4 && !bytes.is_empty());
         let way = Doorway::get();
@@ -883,6 +1194,123 @@ mod tests {
             // The base is 0 and the length the longest.
             assert_eq!(entry & 0xFF0F_00FF_FFFF_FFFF, 0x000F_0000_0000_FFFF);
             assert_eq!((entry >> 40) as u16 & 0xF0FF, held.attributes);
+        }
+    }
+
+    /// The way in for each processor: it does what that one needs before anything branches, and nothing of
+    /// another's. What the host knows the addresses of is the same in all of them.
+    #[test]
+    fn x_nfr5_the_way_in_guards_the_kernels_branches_as_the_processor_needs() {
+        let (at, written) = written();
+        let first = &raw const dsx_door_out as usize;
+        let place = |name: *const u8| name as usize - first;
+        let sites = [
+            &raw const dsx_door_guards_1,
+            &raw const dsx_door_guards_2,
+            &raw const dsx_door_guards_3,
+            &raw const dsx_door_into_1,
+            &raw const dsx_door_into_2,
+            &raw const dsx_door_into_3,
+        ]
+        .map(place);
+        let whole = [
+            &raw const dsx_door_whole_1,
+            &raw const dsx_door_whole_2,
+            &raw const dsx_door_whole_3,
+        ]
+        .map(place);
+        let [fills, on, off, resumes, fills_again, on_again] = [
+            &raw const dsx_door_fills,
+            &raw const dsx_door_on,
+            &raw const dsx_door_off,
+            &raw const dsx_door_guards_4,
+            &raw const dsx_door_fills_again,
+            &raw const dsx_door_on_again,
+        ]
+        .map(place);
+        // Where the call or the jump at `from` leads.
+        let leads = |bytes: &[u8], from: usize| {
+            let word = i32::from_le_bytes(bytes[from + 1..from + 5].try_into().unwrap());
+            (bytes[from], (from + 5).wrapping_add_signed(word as isize))
+        };
+        const NOTHING: [u8; 5] = [0x0F, 0x1F, 0x44, 0, 0];
+        let long = Way::FillsHistory { rounds: 12, of: 7 };
+        let short = Way::FillsHistory { rounds: 5, of: 5 };
+        for way in [Way::Plain, long, short, Way::KeepsApart, Way::Unforeseen] {
+            let (there, bytes) = instructions(way);
+            assert_eq!((there, bytes.len()), (at, written.len()));
+            let guard = match way {
+                Way::Plain | Way::Unforeseen => None,
+                Way::FillsHistory { rounds, of } => {
+                    let said = [
+                        (&raw const dsx_door_rounds, rounds),
+                        (&raw const dsx_door_of, of),
+                        (&raw const dsx_door_rounds_again, rounds),
+                        (&raw const dsx_door_of_again, of),
+                    ];
+                    for (name, count) in said {
+                        assert_eq!(bytes[place(name) + 1..][..4], count.to_le_bytes());
+                    }
+                    Some(fills)
+                }
+                Way::KeepsApart => Some(on),
+            };
+            for site in &sites[..2] {
+                match guard {
+                    Some(guard) => assert_eq!(leads(&bytes, *site), (0xE8, guard), "{way:?}"),
+                    None => assert_eq!(bytes[*site..][..5], NOTHING, "{way:?}"),
+                }
+            }
+            // A thread that waited in the kernel's code has the same before it goes on there.
+            match way {
+                Way::FillsHistory { .. } => {
+                    assert_eq!(leads(&bytes, resumes), (0xE8, fills_again))
+                }
+                Way::KeepsApart => assert_eq!(leads(&bytes, resumes), (0xE8, on_again)),
+                _ => assert_eq!(bytes[resumes..][..5], NOTHING, "{way:?}"),
+            }
+            match way {
+                Way::KeepsApart => assert_eq!(leads(&bytes, sites[2]), (0xE8, off)),
+                _ => assert_eq!(bytes[sites[2]..][..5], NOTHING, "{way:?}"),
+            }
+            for (site, whole) in sites[3..].iter().zip(whole) {
+                match way {
+                    Way::Unforeseen => assert_eq!(leads(&bytes, *site), (0xE9, whole)),
+                    _ => assert_eq!(bytes[*site], 0xE8, "{way:?}"),
+                }
+            }
+        }
+    }
+
+    /// Every return on the way is in the upper half of a cache line, and every way out of the kernel's code has
+    /// the processor's buffers emptied behind the kernel's last use of them.
+    #[test]
+    fn x_nfr5_the_ways_returns_and_the_emptied_buffers_are_where_they_have_to_be() {
+        let (at, bytes) = written();
+        assert_eq!(at % 64, 0);
+        let first = &raw const dsx_door_out as usize;
+        let place = |name: *const u8| name as usize - first;
+        // `ret; int3`, but for the three of the control, which only processors without the fault run.
+        let own = place(&raw const dsx_door_on)..place(&raw const dsx_door_leave);
+        let again = place(&raw const dsx_door_on_again)..place(&raw const dsx_door_resumes_end);
+        let returns: Vec<_> = (bytes.windows(2).enumerate())
+            .filter(|(at, two)| **two == [0xC3, 0xCC] && !own.contains(at) && !again.contains(at))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(returns.len(), 9, "{returns:x?}");
+        assert!(returns.iter().all(|at| at % 64 >= 32), "{returns:x?}");
+        // verw word ptr gs:[none], and what may be between it and the end.
+        let none = std::mem::offset_of!(Slot, none) as u8;
+        let empties = [0x65, 0x0F, 0x00, 0x2C, 0x25, none, 0, 0, 0];
+        let way = Doorway::get();
+        for (end, between) in [
+            (way.last, 3),
+            (way.last_whole, 3),
+            (way.parting, 3),
+            (way.gone - 1, 0),
+        ] {
+            let from = (end - BASE) as usize - between - empties.len();
+            assert_eq!(bytes[from..][..empties.len()], empties, "{end:#x}");
         }
     }
 

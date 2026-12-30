@@ -63,6 +63,11 @@ KBUILD_LDFLAGS += -m aarch64elf
 else
 UTS_MACHINE := x86_64
 KBUILD_CFLAGS += -m64 -mno-red-zone
+# Every indirect branch and every return is a jump to a function that the host picks for its processor,
+# in lib/branches_x86_64.S. What runs in a program is built without them (vdso/Makefile).
+HOSTED_BRANCHES_CFLAGS := -mretpoline-external-thunk -mfunction-return=thunk-extern
+export HOSTED_BRANCHES_CFLAGS
+KBUILD_CFLAGS += $(HOSTED_BRANCHES_CFLAGS)
 KBUILD_AFLAGS += -m64
 KBUILD_LDFLAGS += -m elf_x86_64
 endif
@@ -275,6 +280,9 @@ endif
 
 # The tables whose size follows the memory are sized for what the kernel uses, in mm/init.c.
 LDFLAGS_vmlinux += --wrap=alloc_large_system_hash
+
+# An object is not made much larger to begin with a cache line of the processor, in mm/lines.c.
+LDFLAGS_vmlinux += --wrap=__kmem_cache_create_args
 
 # The records of the kernel's pages are there only for pages in use, in mm/records.c: it hears of
 # the memory the start hands to the allocator, of the blocks the allocator splits, and of who walks

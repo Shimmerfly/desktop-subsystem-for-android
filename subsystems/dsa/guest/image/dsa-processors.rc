@@ -1,0 +1,15 @@
+# Has the app in front go before the work behind it.
+#
+# Android puts the threads of each process into a group for what the process is to the user (top-app,
+# foreground, background), and leaves it to each device what a group has of the processors. On a phone
+# the work behind is kept to the slow ones. Here every group has all processors and the same share, so
+# a job that was started behind an app that opens took as much of them as that app.
+#
+# 52 is a twentieth of the 1024 that every other group has, the share that Android gave this group
+# before it left it to the devices. It only counts where both want the same processor: with nothing
+# else to do there, the work behind has all of it, and it always goes on.
+#
+# A system script, because only init itself may write the file. "on init" comes after the groups were
+# made in the same stage, by the first of the scripts.
+on init
+    write /dev/cpuctl/background/cpu.shares 52

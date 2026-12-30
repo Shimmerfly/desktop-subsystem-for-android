@@ -35,14 +35,21 @@ config HOSTED
 	select ARCH_HAS_VDSO_TIME_DATA
 	select ARCH_STACKWALK
 	select ARCH_USES_PG_ARCH_2 if HOSTED_ARM64
+	# A name or another object is held and let go of by one change of its lock and count together, while
+	# the lock is nobody's. Otherwise all who open files of one folder wait for its lock in turn.
+	select ARCH_USE_CMPXCHG_LOCKREF
 	select ARCH_WANT_DEFAULT_BPF_JIT if !HOSTED_WASM
 	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT if HOSTED_ARM64
 	select ARCH_WANT_FRAME_POINTERS if !HOSTED_WASM
+	# A path is read by words (asm/word-at-a-time.h).
+	select DCACHE_WORD_ACCESS
 	select GENERIC_CPU_DEVICES
 	select GENERIC_GETTIMEOFDAY
 	select GENERIC_IRQ_SHOW
 	select GENERIC_TIME_VSYSCALL
 	select GENERIC_VDSO_OVERFLOW_PROTECT
+	# The records of two words that change together are at multiples of their size (asm/cmpxchg_x86_64.h).
+	select HAVE_ALIGNED_STRUCT_PAGE if HOSTED_X86_64
 	select HAVE_ARCH_MMAP_RND_BITS
 	select HAVE_ARCH_SECCOMP_FILTER
 	select HAVE_ARCH_TRACEHOOK
@@ -144,9 +151,10 @@ config GENERIC_HWEIGHT
 config STACKTRACE_SUPPORT
 	def_bool y
 
+# The tables of pages are small, and so there is one level more of them (asm/pgtable.h).
 config PGTABLE_LEVELS
 	int
-	default 4
+	default 5
 
 config SMP
 	bool "More than one processor"
@@ -176,6 +184,8 @@ config HOSTED_LOCK_WAIT
 	bool "Sleep on the host while a lock is another processor's" if !HOSTED_INSIDE
 	depends on SMP
 	default y if HOSTED_INSIDE
+	# Who wants a mutex or a semaphore waits awake for a moment while its holder runs, before it sleeps.
+	select ARCH_SUPPORTS_ATOMIC_RMW
 	select TRACEPOINTS
 	help
 	  For a kernel whose code runs in the processes of its programs, where the host may keep the
@@ -224,7 +234,8 @@ config NR_CPUS
 	  many as the host has processors, in all its groups. 8192 is the most any of Linux's
 	  architectures allows (x86-64 with CPUMASK_OFFSTACK). Above 256 the masks of processors
 	  are allocated, as ARM64 has them, as large as the processors there are, so that one is
-	  not too large for a kernel stack.
+	  not too large for a kernel stack. The record of each thread has a mask of its own that
+	  is as long as this number says, whatever processors there are.
 
 config HOSTED_GRANULE_16K
 	bool "The host maps the kernel's memory in pages of 16 KiB"
@@ -457,7 +468,8 @@ config HOSTED_TEST_SHORTAGE
 	bool "Choose what the kernel does as the host's memory runs short"
 	depends on PAGE_REPORTING && MMU && !HOSTED_WASM
 	help
-	  With hosted_shortage_test= on its command line the kernel does only some of what it does then,
+	  With hosted_shortage_test= on its command line the kernel does only some of what it does then, each
+	  time and however little there is to take,
 	  to find which of them something comes of: "files" drops files that nobody used lately, "walks"
 	  gives back new pages that no program used, and "round" tells the host at once of what is free.
 	  Several are named with commas between them, and "none" is none of them. With "used" files that

@@ -360,10 +360,15 @@ impl Visits {
     /// The thread left its own code for [`Exit::Stopped`], as an interrupt waits for the kernel's processor
     /// that runs it. Its next run is the kernel's code, which takes the interrupt, and then its own.
     pub(super) fn takes_interrupts(&self, on: &mut impl Processor) -> Result<(), Error> {
-        let [at, state, elr, spsr] =
-            on.get(&[Reg::Pc, Reg::Pstate, Reg::ElrEl1, Reg::SpsrEl1])?[..]
-        else {
-            unreachable!("four registers")
+        const WANTED: [Reg; 5] = [
+            Reg::Pc,
+            Reg::Pstate,
+            Reg::ElrEl1,
+            Reg::SpsrEl1,
+            Reg::SctlrEl1,
+        ];
+        let [at, state, elr, spsr, sctlr] = on.get(&WANTED)?[..] else {
+            unreachable!("five registers")
         };
         let (at, state) = goes_on(at, state, elr, spsr);
         on.set(&[
@@ -371,7 +376,7 @@ impl Visits {
             (Reg::SpsrEl1, state),
             (Reg::FarEl1, 0),
             (Reg::Pc, Doorway::get().interrupt),
-            (Reg::Pstate, aarch64::EL1_MASKED),
+            (Reg::Pstate, aarch64::el1_state(sctlr)),
         ])
     }
 }
@@ -569,6 +574,7 @@ mod tests {
                 (Reg::Pstate, _) if self.el1 => aarch64::EL1_MASKED,
                 (Reg::Pstate, _) => self.cpu.system[&way::SPSR],
                 (Reg::TpidrEl0, _) => 0,
+                (Reg::SctlrEl1, _) => aarch64::SCTLR,
                 other => panic!("{other:?} is not read here"),
             }
         }

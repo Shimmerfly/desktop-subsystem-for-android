@@ -129,7 +129,7 @@ fn nfr5_a_process_that_answers_something_else_is_ended() {
     let lies = vec![Request::Spawned, Request::Renewed];
     assert!(ends(lies, |control| assert!(!control.settle())));
     let lies = vec![Request::Applied];
-    assert!(ends(lies, |control| assert!(!control.ask(Reply::Proxy(0)))));
+    assert!(ends(lies, |control| assert!(!control.ask(Reply::Files(0)))));
     let honest = vec![Request::Spawned, Request::Applied, Request::Spawned];
     assert!(!ends(honest, |control| assert!(control.settle())));
 }
@@ -639,6 +639,8 @@ impl Process for FakeProcess {
     fn waiting(&self) -> Option<(Arc<Channel>, u32)> {
         None
     }
+
+    fn makes_next(self: Arc<Self>) {}
 
     fn none_waits(&self) {}
 

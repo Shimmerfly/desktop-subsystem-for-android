@@ -2,6 +2,7 @@
 #ifndef _ASM_HOSTED_DIRECT_H
 #define _ASM_HOSTED_DIRECT_H
 
+#include <linux/nospec.h>
 #include <linux/types.h>
 
 #include <asm/inside.h>
@@ -66,10 +67,29 @@ bool hosted_ring(unsigned long cpu);
  */
 void hosted_direct_out(unsigned long *words);
 /*
- * hosted_entry_new() (asm/change_queue.h), where the compartment's first page is at `base`: 0 when it was done.
+ * As hosted_direct_out(), for a thread that waits in the host: it returns true in the compartment when that
+ * has it go on there, and false in the kernel's process, or when nothing was done.
  */
-unsigned long hosted_direct_entry(unsigned long guest, unsigned long beside, unsigned long offset,
-				  unsigned long base);
+bool hosted_direct_waits(unsigned long *words);
+/*
+ * hosted_entry_new() (asm/change_queue.h), where the compartment's first page is at `base`: 0 when it was done.
+ * What is before that is for nothing.
+ */
+unsigned long hosted_direct_entry(unsigned long guest, unsigned long entry, unsigned long, unsigned long base);
+/* hosted_entry_of_room(), the same way: the entry goes to `*entry`. */
+unsigned long hosted_direct_room(unsigned long beside, unsigned long *entry, unsigned long, unsigned long base);
+/* hosted_entry_taken(). */
+unsigned long hosted_direct_taken(unsigned long guest, unsigned long, unsigned long, unsigned long base);
+/* hosted_entry_written(), as above. `base` is where the other has it, and what is between is for nothing. */
+unsigned long hosted_direct_written(unsigned long guest, unsigned long, unsigned long, unsigned long base);
+/*
+ * In a compartment: has the kernel's code reach at `at` the page that the program would have by the entry `page`, by
+ * the entry at `entry` of a table that the program has no way to. With `page` 0 nothing is there any more. 0 when it
+ * was done.
+ */
+unsigned long hosted_direct_show(unsigned long *entry, unsigned long page, unsigned long at);
+/* hosted_entry_unwritten(), the same way. */
+unsigned long hosted_direct_unwritten(unsigned long guest, unsigned long, unsigned long, unsigned long base);
 /*
  * The thread's floating point and vector registers, all that XCR0 has, into an XSAVE area of the standard
  * form at a multiple of 64 bytes, and from there. False outside, or when it was not done. Nobody looks
@@ -94,6 +114,12 @@ extern const struct hosted_direct_way hosted_direct_ways[], hosted_direct_ways_e
 #endif
 
 /*
+ * Copies the page of the program's at `from` into the new page that it will have by the entry `page`, before it has
+ * that. False when it was not done: with `*begun` some of it may have been.
+ */
+bool hosted_direct_fill(unsigned long from, unsigned long page, bool *begun);
+
+/*
  * Whether the window shows all of the `count` bytes from `address`, for a program whose addresses end
  * at `end`. An address behind them would lead to the kernel's own.
  */
@@ -102,6 +128,19 @@ static inline bool hosted_direct_has(unsigned long address, unsigned long count,
 	if (address >= end || count > end - address)
 		return false;
 	return address + count <= HOSTED_INSIDE_GAP || address >= HOSTED_INSIDE_GAP_END;
+}
+
+/*
+ * `address` where hosted_direct_has() said that the window shows it, and 0 where it did not, by no branch:
+ * for the processor, which goes on before it knows what was said.
+ */
+static inline unsigned long hosted_direct_masked(unsigned long address, unsigned long end)
+{
+	unsigned long before = array_index_mask_nospec(address, HOSTED_INSIDE_GAP);
+	unsigned long behind = array_index_mask_nospec(address - HOSTED_INSIDE_GAP_END,
+						       end - HOSTED_INSIDE_GAP_END);
+
+	return address & (before | behind);
 }
 
 #endif

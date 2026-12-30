@@ -62,6 +62,12 @@ void hosted_run_tell(struct mm_struct *mm, struct hosted_run *run);
 void hosted_run_end(struct mm_struct *mm, struct hosted_run *run);
 
 /*
+ * Whether the program has a small page of its own process's at `address` already, and with `write` one that is its
+ * alone: the fault asks nothing of the host, and copies nothing. It is what is likely, and decides nothing but the
+ * way.
+ */
+bool hosted_space_has(struct vm_area_struct *vma, unsigned long address, bool write);
+/*
  * The same for a fault in memory a driver gave the program whole when it was mapped: with the
  * page, attaches every page of its table that the driver put there. With `told` the fault told the host of
  * the page already. False for other memory.

@@ -25,6 +25,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-channeld.rc` | The service that runs the control channel daemon, and the trigger that drops the guest's caches when it asks |
 | `dsa-keymint-key.rc` | Makes the tmpfs folder for KeyMint's root key and starts the daemon's mode that fetches it from the host, on init |
 | `dsa-cacerts.rc` | Binds tmpfs copies of Android's system certificate folders over the originals before the zygote starts, so the daemon can add the root certificates the host added beside Android's |
+| `dsa-data-disk.rc` | Makes `/data`'s disk ready before `/data` is mounted (the template of a new one, the journal's replay, the inode tables), one after another beside the rest of the start |
 | `dsa-watchlist.rc` | Puts the hashes of the image's own apps where Android's network watchlist service looks for them, in place of any older ones, so it does not read every app |
 | `dsa-memory.rc` | Tunes the kernel's memory settings, keeps the base device's zram off, and hands the kernel's drivers the memory the host shares |
 | `dsa-display.rc` | Starts SurfaceFlinger, and so every app, at the density the boot names (the user's main monitor's) |
@@ -33,6 +34,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-arm-translation.rc`, `arm-translation-on.prop`, `arm-translation-off.prop` | Use an ARM translation package (the one the user installed, or the image's default one), only on a boot the host marks (`../arm-translation/README.md`) |
 | `dsa-gapps.rc`, `gapps-on.prop`, `gapps-microg.prop`, `gapps-off.prop` | Lay the Google apps the user installed (`dsa gapps install`), or microG (`dsa stores install microg`), over the app and configuration folders of `/product` and `/system_ext`, only on a boot the host marks |
 | `dsa-app-memory.rc`, `app-compile.sh` | Take, as the shell, an app an earlier version compiled with `speed` back to `speed-profile`, once, when the agent asks (`sepolicy/app-memory.cil`) |
+| `dsa-processors.rc` | Gives the processes behind the app in front a twentieth of its share of the processors, where both want the same one |
 | `sepolicy/` | Policy added to the image: the host's GPU for system_server and gpuservice, the control daemon's domain and binder service, the memory controls (`memory.cil`), the audio module's socket to the host (`audio.cil`), and what the agent needs to force Doze (`agent.cil`) |
 
 ```
@@ -77,6 +79,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The oemlock, UWB, Bluetooth and Thread HAL APEXes are removed. Their devices
   (Cuttlefish's virtio consoles, radios) do not exist in DSA, they abort in a loop, and
   system_server waits for the oemlock HAL forever. Bluetooth comes back as a host HAL.
+- The VNDK APEXes (`com.android.vndk.v31` to `v34`) are removed. They hold the libraries of older
+  Androids for a `/vendor` made for one of them, and the image's own `/vendor` names none.
+  `check-image.py` refuses an image with a partition that does.
 - `unavailable-features.xml` withdraws the Bluetooth features, so system_server does not
   start a Bluetooth stack that has no controller to talk to, and the UWB feature, so nothing
   waits for its removed HAL. It withdraws AiSeal too (`android.software.aiseal`): AiSeal runs
@@ -346,9 +351,16 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   read how many clients each service has; this one does so only while a service that ends with its
   last client has one. It also has init end `credstore`, the identity HAL and the boot HAL when
   the device rests (the screen has gone off, or a wake in Doze has ended) and nobody holds them,
-  and start each again when somebody asks for it. `gatekeeperd`,
-  `cameraserver` and the camera HAL run with the screen in the same way: they start when the
-  screen goes on. The build's `libcamera2ndk` waits for `cameraserver` when it does not run. `sepolicy/on-call.cil` lets it.
+  and start each again when somebody asks for it; the ClearKey HAL is one more. `gatekeeperd`,
+  `cameraserver`, the camera HAL, `mediaserver`, `media.swcodec` and `dsa-codec2` run with the
+  screen in the same way: they start when the screen goes on. A service that somebody still holds
+  as the device rests ends when the holder's process does. The build's `libcamera2ndk` waits for
+  `cameraserver` when it does not run. `sepolicy/on-call.cil` lets it. `servicemanager` says in
+  the log which of them run on while the device rests, and how many hold each
+  (`logcat -d -s servicemanager`).
+- The framework's `services.jar` lets go of `android.ext.services` when the device rests: the
+  notification assistant is bound again by the next notification, which is posted without waiting
+  for it and adjusted once it is there, and the text classifier by the next request.
 - The same Framework build makes DSA's KeyMint, `dsa-keymint`. The KeyMint APEX the published
   build selects wraps every key under a fixed all-zero root key, so a copy of the guest's disk
   gives up every key on it. `dsa-keymint` is the same nonsecure KeyMint, patched to take its
@@ -481,7 +493,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The control channel daemon (`/vendor/bin/dsa-channeld`) is added and runs in its own
   SELinux domain, the only one that may read `/proc/bootconfig`, where the host puts the
   boot's secret. It connects to the host, and tells the host when Android has finished booting
-  (`vendor.dsa.boot_completed`, which init sets) and whether the agent is connected. The host
+  (`vendor.dsa.boot_completed`, which init sets before its other work for a finished boot) and whether the agent is connected. The host
   calls Android active only then.
 - The daemon registers the binder service `io.github.thisisthepy.dsa.channel.IChannel/default`,
   which the agent and the hwcomposer call. `dsa-channel-manifest.xml` declares it in the
@@ -526,10 +538,10 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The root certificates a user or administrator added to the host (an internet filter's or a
   company proxy's) become system certificates, beside Android's own. Android reads its system
   certificates from `/apex/com.android.conscrypt/cacerts` and `/system/etc/security/cacerts`,
-  which are read only. `dsa-cacerts.rc` makes the tmpfs folder `/dev/dsa_cacerts` at
-  post-fs-data and has `dsa-channeld --cacerts-setup` copy both folders into it while init goes
-  on. At dsa-before-zygote, right before the zygote starts, it waits for the copy to be done and binds
-  each over the original, so every app's mount namespace has them.
+  which are read only. `make-image.py` has `init.rc` make the tmpfs folder `/dev/dsa_cacerts` at
+  post-fs-data, as soon as the APEXes are in place, and start `dsa-channeld --cacerts-setup`, which
+  copies both folders into it while init goes on. At dsa-before-zygote, right before the zygote
+  starts, `dsa-cacerts.rc` has init wait for the copy to be done and binds each over the original, so every app's mount namespace has them.
   The daemon then writes each root the host sends there, named as Android names its own
   (`<subject hash>.<n>`), and takes away those the host no longer names, or all of them when
   the user turns the setting off. It lists what it added in `/dev/dsa_cacerts/host-added`, so
@@ -537,6 +549,13 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   and the agent then has the running apps forget the trust anchors they looked up.
   `cacerts.cil` labels the folder `dsa_cacerts_file`, which only the daemon writes and every
   domain reads; `check-image.py` refuses an image that lets any other domain write it.
+- Every image has a fingerprint of its own, so Android takes the first start of each for an upgrade: it
+  threw away what it had parsed of the installed apps and parsed them all again. `make-image.py` writes
+  one hash of all its parser depends on beside the apps' own files (`/system/etc/dsa/package-parser`:
+  the framework, its resources, the features, permissions and flags), and the patched framework keeps
+  the results of the installed apps in `/data/system/package_cache/dsa-apps-<hash>` until that hash
+  changes. The image's own apps are parsed again in every image, as before. `check-image.py` refuses
+  an image whose hash is not of its own files.
 - Android's network watchlist service reports the SHA-256 of every app's APK once a day, and at once
   on a new `/data`, and reads each app whole for it: some 500 MiB of the system's disk. The image
   turns on the service's own cache (`config_watchlistUseFileHashesCache`) and fills it. Android 16
@@ -681,6 +700,10 @@ on, because the framework and the image carry it already.
 
    `dsa logcat -d -b all > start.txt` saves the log, and `boot-record.py start.txt` reads it later.
 
+Android's heaps are not collected in the background while it starts. With
+`androidboot.hardware.dsa_start_collects=1` in `kernel_cmdline` they are, to compare the two in one
+image.
+
 Processes are counted in steps of 10 ms, and so is the kernel's part of a step. The record itself
 costs a little of one processor at the end of each stage, when it reads what every process has
 run. A framework without DSA's patches writes no steps, only the stages.
@@ -691,7 +714,8 @@ In `subsystems/dsa/target/image/<version>/`:
 
 - `system.vhdx`: the read-only system disk (dynamic). It holds `super` with Android and
   its verified boot data, shared by every user.
-- `initrd.img`: the vendor ramdisk followed by the generic one.
+- `initrd.img`: the vendor ramdisk followed by the generic one. Of the vendor ramdisk only what a
+  normal start reads is there: its recovery, 15 of the 18 MB, is never started.
 - `apps.zip`: the image's apps, each with its name in every language and its icon as a PNG of
   256 pixels (`app_list.py`). Android says what its apps are only once it runs, and the first
   of them have started by then, so the host makes their programs from this list. The icons are

@@ -1,11 +1,12 @@
 # Copyright 2026 The DSA Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# dsa-power, dsa-health and dsa-fingerprint for x86_64 Android, built with the NDK by build.sh, which fetches
+# dsa-power and dsa-fingerprint for x86_64 Android, built with the NDK by build.sh, which fetches
 # the pinned sources into SCRATCH_DIR and generates the binder code into AIDL_GEN_DIR first.
 #
-# They are three programs because each HAL runs in its own SELinux domain (hal_power_default,
-# hal_health_default, dsa_fingerprint). Each links nothing but the platform's C
+# dsa-power serves the power, health and thermal HALs, since each process costs the host memory of
+# its own. The fingerprint HAL is a program apart, in an SELinux domain of its own
+# (dsa_fingerprint), because it holds the key that signs its tokens. Each links nothing but the platform's C
 # libraries (libc, libbinder_ndk, liblog, and for the fingerprint HAL libcrypto): C++ is the
 # NDK's, linked in statically, as for the hwcomposer.
 
@@ -81,6 +82,7 @@ set_target_properties(crypto_stub PROPERTIES
 # Each HAL's generated binder code, and the control channel's, which both use.
 file(GLOB_RECURSE POWER_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/android/hardware/power/*.cpp")
 file(GLOB_RECURSE HEALTH_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/android/hardware/health/*.cpp")
+file(GLOB_RECURSE THERMAL_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/android/hardware/thermal/*.cpp")
 file(GLOB_RECURSE COMMON_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/android/hardware/common/*.cpp")
 file(GLOB_RECURSE CHANNEL_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/io/*.cpp")
 file(GLOB_RECURSE FINGERPRINT_AIDL_SOURCES CONFIGURE_DEPENDS
@@ -98,23 +100,20 @@ add_library(dsa_power_common STATIC
 )
 
 # The channel client logs, so each program builds it with its own log tag.
-add_executable(dsa-power src/power_main.cpp src/power_service.cpp ${CHANNEL_CLIENT}
-    ${POWER_AIDL_SOURCES} ${COMMON_AIDL_SOURCES})
-add_executable(dsa-health src/health_main.cpp src/health_service.cpp ${CHANNEL_CLIENT}
-    ${HEALTH_AIDL_SOURCES})
+add_executable(dsa-power src/power_main.cpp src/power_service.cpp src/health_service.cpp src/thermal_service.cpp
+    ${CHANNEL_CLIENT} ${POWER_AIDL_SOURCES} ${COMMON_AIDL_SOURCES} ${HEALTH_AIDL_SOURCES} ${THERMAL_AIDL_SOURCES})
 add_executable(dsa-fingerprint src/fingerprint_main.cpp src/fingerprint_service.cpp src/fingerprint_core.cpp
     ${CHANNEL_CLIENT} ${FINGERPRINT_AIDL_SOURCES})
 target_compile_definitions(dsa-power PRIVATE LOG_TAG="dsa-power")
 target_compile_definitions(dsa-fingerprint PRIVATE LOG_TAG="dsa-fingerprint")
 target_include_directories(dsa-fingerprint SYSTEM PRIVATE ${SCRATCH_DIR}/boringssl/src/include)
-target_compile_definitions(dsa-health PRIVATE LOG_TAG="dsa-health")
 
 # DSA's own sources build without warnings; the fetched and generated ones are not ours to fix.
 file(GLOB DSA_POWER_SOURCES CONFIGURE_DEPENDS src/*.cpp)
 list(APPEND DSA_POWER_SOURCES ${CHANNEL_LINK} ${CHANNEL_CLIENT})
 set_source_files_properties(${DSA_POWER_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
-foreach(target dsa_power_common dsa-power dsa-health dsa-fingerprint)
+foreach(target dsa_power_common dsa-power dsa-fingerprint)
     target_include_directories(${target} PRIVATE src ${CHANNEL_LINK_DIR})
     target_include_directories(${target} SYSTEM PRIVATE
         ${AIDL_GEN_DIR}/include
@@ -138,7 +137,7 @@ foreach(target dsa_power_common dsa-power dsa-health dsa-fingerprint)
     )
 endforeach()
 
-foreach(target dsa-power dsa-health dsa-fingerprint)
+foreach(target dsa-power dsa-fingerprint)
     target_link_options(${target} PRIVATE -Wl,--gc-sections -Wl,--as-needed -s)
     target_link_libraries(${target} PRIVATE dsa_power_common libprotobuf-lite binder_ndk_stub log)
 endforeach()

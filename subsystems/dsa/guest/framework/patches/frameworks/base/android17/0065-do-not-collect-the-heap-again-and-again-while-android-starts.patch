@@ -1,0 +1,199 @@
+Subject: ZygoteInit, SystemServer: do not collect the heap again and again while Android starts
+
+The image's heaps keep between 256 KiB and 4 MiB free, so that no process holds memory that it does not
+use. While Android starts, the zygote and system_server allocate that much several times a second. In a
+restart of Android 17 on a Linux host, system_server's heap was collected 24 times between 2.4 s after its
+fork and the end of the start, for 6.7 of those 8.8 s: 105 to 555 ms each, for a live heap of 8 to 16 MB. The
+first freed 33 MB, every later one one to seven. The zygote's was collected three times in the 1.2 s in
+which it preloads classes. On a Windows PC the thread that is most likely the heap's ran 3.1 of the 7.4 s from the
+ready package manager to the shown screen.
+
+A collection of the concurrent mark-compact collector moves every live object, with each page faulted in
+again by whichever thread needs it first, so the threads that start the services pay for it as well.
+
+DsaStartHeap stops ART's heap thread in the zygote before it preloads (the fork ends that thread anyway and
+starts another after it) and in system_server as it begins. An allocation past the size the heap aims at
+then asks once and goes on. As sys.boot_completed is set, one collection runs on a thread of its own, which is
+the heap thread from then on.
+
+Memory: the garbage of the start stays until that collection. All collections of that restart together freed
+93 MB, so the heap reaches about 110 MB before the start ends, where it reached about 45 before the first
+collection. The host has it back once the one collection is done. Afterwards the heap is what it is without
+this: the collection is a full one, and the limits on free space do not change.
+
+What still collects meanwhile: the heap's hard limit, on the thread that reaches it, and System.gc. Were the
+start never to end, the heap would grow to that limit, 512 MB, and be collected there. Threads' stacks are
+asked for with a wait of up to 0.1 s while no heap thread runs (TaskProcessor::WaitForThread).
+
+ART's methods for this are java.lang.Daemons' own and not in the framework's API, so they are looked up by
+name. A runtime without them collects as before and says so in the log. With
+androidboot.hardware.dsa_start_collects=1 on the kernel command line everything is as before, so the two can
+be compared in one image.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/core/java/com/android/internal/os/DsaStartHeap.java b/core/java/com/android/internal/os/DsaStartHeap.java
+new file mode 100644
+--- /dev/null
++++ b/core/java/com/android/internal/os/DsaStartHeap.java
+@@ -0,0 +1,105 @@
++/*
++ * Copyright (C) 2026 The DSA Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.internal.os;
++
++import android.annotation.Nullable;
++import android.os.SystemProperties;
++import android.util.Slog;
++
++import dalvik.system.VMRuntime;
++
++import java.lang.reflect.Method;
++
++/**
++ * DSA: puts off the heap's background collections while the zygote or the system server starts.
++ *
++ * <p>A heap keeps little free space here, so that no process holds memory it does not use. While it
++ * starts, the system server allocates that much several times a second, and its heap was collected
++ * without a pause from two seconds after its fork to the end of the start: each collection moves
++ * all objects, and every thread that starts a service faults their pages in again. What it frees is
++ * a few megabytes each time.
++ *
++ * <p>ART's heap thread runs those collections. While it is stopped, an allocation past the size the
++ * heap aims at asks for a collection once and goes on; the heap's hard limit still collects, on the
++ * thread that reaches it, and so does {@link System#gc}.
++ *
++ * @hide
++ */
++public final class DsaStartHeap {
++    private static final String TAG = "DsaStartHeap";
++
++    /** What the heap thread runs again after {@link #hold}, or null when nothing is put off. */
++    @Nullable
++    private static Runnable sHeapTasks;
++
++    private DsaStartHeap() {}
++
++    /**
++     * Puts the zygote's collections off until it forks. The fork stops the heap thread itself, and
++     * parent and child each start one of their own after it.
++     */
++    public static void holdUntilFork() {
++        stop();
++    }
++
++    /** Puts this process's collections off until {@link #release}. */
++    public static synchronized void hold() {
++        if (sHeapTasks == null) sHeapTasks = stop();
++    }
++
++    /**
++     * Collects once, on a thread of its own, and has that thread be the heap thread from then on.
++     * All that the start left behind goes with it.
++     */
++    public static synchronized void release() {
++        if (sHeapTasks == null) return;
++        final Runnable heapTasks = sHeapTasks;
++        sHeapTasks = null;
++        final Thread thread = new Thread(() -> {
++            System.gc();
++            heapTasks.run();
++        }, "HeapTaskDaemon");
++        thread.setDaemon(true);
++        thread.start();
++    }
++
++    /** Stops the heap thread. Returns what runs it again, or null when it still runs. */
++    @Nullable
++    private static Runnable stop() {
++        // For comparing the two ways in one image.
++        if ("1".equals(SystemProperties.get("ro.boot.hardware.dsa_start_collects"))) return null;
++        final VMRuntime runtime = VMRuntime.getRuntime();
++        try {
++            // What java.lang.Daemons does with its HeapTaskDaemon. All are looked up before the
++            // first is called, so a runtime without one of them keeps its heap thread.
++            final Method start = VMRuntime.class.getMethod("startHeapTaskProcessor");
++            final Method run = VMRuntime.class.getMethod("runHeapTasks");
++            VMRuntime.class.getMethod("stopHeapTaskProcessor").invoke(runtime);
++            return () -> {
++                try {
++                    start.invoke(runtime);
++                    run.invoke(runtime);
++                } catch (ReflectiveOperationException e) {
++                    Slog.wtf(TAG, "The heap has no thread any more", e);
++                }
++            };
++        } catch (ReflectiveOperationException e) {
++            Slog.w(TAG, "The heap is collected during the start", e);
++            return null;
++        }
++    }
++}
+diff --git a/core/java/com/android/internal/os/ZygoteInit.java b/core/java/com/android/internal/os/ZygoteInit.java
+--- a/core/java/com/android/internal/os/ZygoteInit.java
++++ b/core/java/com/android/internal/os/ZygoteInit.java
+@@ -899,6 +899,10 @@ public class ZygoteInit {
+                 bootTimingsTraceLog.traceBegin("ZygotePreload");
+                 EventLog.writeEvent(LOG_BOOT_PROGRESS_PRELOAD_START,
+                         SystemClock.uptimeMillis());
++                if (startSystemServer) {
++                    // DSA: the fork is right behind it, and collects what the preload leaves.
++                    DsaStartHeap.holdUntilFork();
++                }
+                 preload(bootTimingsTraceLog);
+                 EventLog.writeEvent(LOG_BOOT_PROGRESS_PRELOAD_END,
+                         SystemClock.uptimeMillis());
+diff --git a/services/core/java/com/android/server/am/ActivityManagerService.java b/services/core/java/com/android/server/am/ActivityManagerService.java
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -478,6 +478,7 @@ import com.android.internal.os.BinderInternal;
+ import com.android.internal.os.BinderInternal.BinderProxyCountEventListener;
+ import com.android.internal.os.BinderTransactionNameResolver;
+ import com.android.internal.os.ByteTransferPipe;
++import com.android.internal.os.DsaStartHeap;
+ import com.android.internal.os.IResultReceiver;
+ import com.android.internal.os.ProcessCpuTracker;
+ import com.android.internal.os.SomeArgs;
+@@ -6038,6 +6039,7 @@ public class ActivityManagerService extends IActivityManager.Stub
+             // Tell anyone interested that we are done booting!
+             SystemProperties.set("sys.boot_completed", "1");
+             SystemProperties.set("dev.bootcomplete", "1");
++            DsaStartHeap.release();
+ 
+             // Start PSI monitoring in LMKD if it was skipped earlier.
+             ProcessList.startPsiMonitoringAfterBoot();
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -110,6 +110,7 @@ import com.android.internal.annotations.GuardedBy;
+ import com.android.internal.notification.SystemNotificationChannels;
+ import com.android.internal.os.ApplicationSharedMemory;
+ import com.android.internal.os.BinderInternal;
++import com.android.internal.os.DsaStartHeap;
+ import com.android.internal.os.RuntimeInit;
+ import com.android.internal.os.logging.MetricsLoggerWrapper;
+ import com.android.internal.pm.RoSystemFeatures;
+@@ -925,6 +926,8 @@ public final class SystemServer implements Dumpable {
+ 
+             // Mmmmmm... more memory!
+             VMRuntime.getRuntime().clearGrowthLimit();
++            // DSA: until the activity manager says that Android has booted.
++            DsaStartHeap.hold();
+ 
+             // Some devices rely on runtime fingerprint generation, so make sure
+             // we've defined it before booting further.

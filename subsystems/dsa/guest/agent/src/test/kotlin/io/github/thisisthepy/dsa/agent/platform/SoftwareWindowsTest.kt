@@ -11,7 +11,8 @@ import org.w3c.dom.Element
  * The agent's process held a GPU device in the host's graphics renderer (35 MiB) and color
  * buffers for the pictures of the desktop widgets. Its own windows show nothing anyone sees,
  * so they draw in software, and so does every widget whose picture software draws exactly.
- * What is drawn for an app (its starting window and its toasts) keeps the GPU, and so does a
+ * So does an app's starting window, a color and an icon, for which opening the guest's graphics
+ * driver took longer than the app's own start. An app's toasts keep the GPU, and so does a
  * widget that needs the GPU, exactly as it was drawn before.
  *
  * The agent's tests run on the JVM without a framework, so these read the manifest and the
@@ -62,7 +63,7 @@ class SoftwareWindowsTest {
     }
 
     @Test
-    fun nfr1_only_starting_windows_and_widgets_that_need_the_gpu_ask_for_it() {
+    fun nfr1_nfr4_only_widgets_that_need_the_gpu_ask_for_it() {
         val asking = sources()
             .filter { file ->
                 val text = file.readText()
@@ -70,7 +71,10 @@ class SoftwareWindowsTest {
             }
             .map { it.name }
             .toSet()
-        assertEquals(setOf("AndroidStartingWindows.kt", "AndroidWidgets.kt"), asking)
+        assertEquals(setOf("AndroidWidgets.kt"), asking)
+        // Nothing about a starting window opens a renderer in this process.
+        val starting = File("src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/AndroidStartingWindows.kt").readText()
+        assertTrue("HardwareRenderer" !in starting && "Bitmap.Config.HARDWARE" !in starting)
         // A widget's window asks for the GPU only when the widget is drawn with it.
         val asks = widgets.lines().filter { "FLAG_HARDWARE_ACCELERATED" in it && !it.trimStart().startsWith("//") }
         assertEquals(1, asks.size)

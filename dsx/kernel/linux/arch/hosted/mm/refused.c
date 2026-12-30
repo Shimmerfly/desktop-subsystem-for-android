@@ -451,7 +451,9 @@ struct folio *__wrap___folio_alloc_noprof(gfp_t gfp, unsigned int order, int nid
 									nodemask));
 	/* It is filled in the process's memory (UFFDIO_COPY), so the kernel's is not made ready for it. */
 	current->thread.leaves_page = true;
-	page = __wrap___alloc_pages_noprof(gfp | __GFP_COMP, order, nid, nodemask);
+	page = hosted_page_of_room();
+	if (!page)
+		page = __wrap___alloc_pages_noprof(gfp | __GFP_COMP, order, nid, nodemask);
 	current->thread.leaves_page = false;
 	if (page)
 		hosted_page_to_fill(page_address(page));
