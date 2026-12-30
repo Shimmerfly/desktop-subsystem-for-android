@@ -247,7 +247,7 @@ kernel_abi! {
 /// it moves to the host thread's stack: the processor is in the host until it is back through
 /// [`dsx_kernel_back`]. It reads two words and writes one.
 pub(crate) fn call_entered(_frame: u64) -> u64 {
-    #[cfg(all(windows, debug_assertions))]
+    #[cfg(all(windows, any(debug_assertions, feature = "callers")))]
     if let Some(left) = LEFT_AT.get(crate::time::processor()) {
         left.store(_frame, Ordering::Relaxed);
     }
