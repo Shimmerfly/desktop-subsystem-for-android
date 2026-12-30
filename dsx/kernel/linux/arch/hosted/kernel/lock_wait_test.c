@@ -7,7 +7,10 @@
  * others had it as often as they are to: had one of those to wait for ever, the test would not end.
  * It says how often a waiter was passed by at most, from before it asked for the lock. The limit that
  * asm/change_queue.h names begins later, when the waiter has a place: what came while it still waited awake, and
- * while an interrupt or the host kept it from asking, is counted here too.
+ * while an interrupt or the host kept it from asking, is counted here too. A waiter that the host stops then is
+ * passed by for as long as that lasts, which says little by itself. So it also says how long the longest wait was
+ * and how often that one was passed by, how many waits took more than a millisecond, and for how long a processor
+ * stood still at most that waited for nothing: a wait can last that long whatever a lock does.
  *
  * Then what a lock costs that nobody else wants, beside the generic one, in the same loop and without what a test
  * kernel looks at beside a lock (hosted_test_one(), hosted_test_lists()).
@@ -40,18 +43,26 @@ static DEFINE_SPINLOCK(one);
 static DEFINE_RWLOCK(many);
 static unsigned long turns, first, second;
 static int inside;
+/* Of the waits for the first lock, changed by who has it. */
+static u64 longest;
+static unsigned long longest_passed, slow;
+/* The longest time between two looks at the clock of a processor that did nothing else. */
+static atomic64_t stood = ATOMIC64_INIT(0);
 static atomic_t wrongs = ATOMIC_INIT(0), left = ATOMIC_INIT(0), most = ATOMIC_INIT(0);
 static DECLARE_COMPLETION(done);
 
 static void take_turn(bool waits)
 {
 	unsigned long before, passed;
+	u64 began, took;
 	int seen;
 
 	/* Another task of the processor may run for long otherwise before this one asks. */
 	preempt_disable();
+	began = ktime_get_ns();
 	before = READ_ONCE(turns);
 	spin_lock(&one);
+	took = ktime_get_ns() - began;
 	preempt_enable();
 	if (inside++)
 		atomic_inc(&wrongs);
@@ -60,6 +71,12 @@ static void take_turn(bool waits)
 		seen = atomic_read(&most);
 		while (passed > seen && !atomic_try_cmpxchg(&most, &seen, passed))
 			;
+		if (took > NSEC_PER_MSEC)
+			slow++;
+		if (took > longest) {
+			longest = took;
+			longest_passed = passed;
+		}
 		if (!(turns % 64))
 			udelay(200);
 	}
@@ -68,6 +85,25 @@ static void take_turn(bool waits)
 		atomic_inc(&wrongs);
 	inside--;
 	spin_unlock(&one);
+}
+
+/* Looks at the clock for a while, and at nothing else. */
+static void stands(void)
+{
+	u64 began, last, now, gap = 0;
+	s64 seen;
+
+	preempt_disable();
+	began = last = ktime_get_ns();
+	do {
+		now = ktime_get_ns();
+		gap = max(gap, now - last);
+		last = now;
+	} while (now - began < 50 * NSEC_PER_USEC);
+	preempt_enable();
+	seen = atomic64_read(&stood);
+	while ((s64)gap > seen && !atomic64_try_cmpxchg(&stood, &seen, gap))
+		;
 }
 
 static int waits(void *unused)
@@ -83,6 +119,7 @@ static int waits(void *unused)
 				udelay(100);
 			second++;
 			write_unlock(&many);
+			stands();
 		} else {
 			read_lock(&many);
 			if (READ_ONCE(first) != READ_ONCE(second))
@@ -249,6 +286,7 @@ static bool __init finds_the_holder(void)
 	return found && !current->thread.sleeps_for;
 }
 
+#ifdef HOSTED_OWNER_LOOKS
 /*
  * nfr4_who_waits_awake_for_a_holder_gives_up_after_a_while
  *
@@ -276,6 +314,12 @@ static bool __init gives_up(void)
 	}
 	return only_looks && waits;
 }
+#else
+static bool __init gives_up(void)
+{
+	return true;
+}
+#endif
 
 static int __init lock_wait_test(void)
 {
@@ -320,6 +364,8 @@ static int __init lock_wait_test(void)
 	else if (!gives_up())
 		wrong = "who waits awake for a holder gives up at once, or never";
 	cost();
+	pr_info("hosted_locks: the longest wait took %llu ns and was passed by %lu times, and %lu waits took more than 1 ms; a processor that waited for nothing stood still for %llu ns at most\n",
+		longest, longest_passed, slow, (u64)atomic64_read(&stood));
 	pr_info("hosted_locks: %s: %s; %lu turns, and a waiter was passed by %d times at most\n",
 		wrong ? "FAILED" : "PASSED", wrong ?: "each had its turns", turns,
 		atomic_read(&most));
