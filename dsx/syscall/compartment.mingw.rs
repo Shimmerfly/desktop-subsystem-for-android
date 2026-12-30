@@ -2066,6 +2066,29 @@ mod tests {
         }
     }
 
+    /// Whether `pool` holds just `pages` of the piece at `piece` right after `act`. It says what is in the
+    /// process's working set, which the host may make smaller at any moment, as when its memory is short: what
+    /// `act` brought in may be out again by the look. So it is done a few times, and has to be so once.
+    fn holds_after(
+        pool: &dsx_memory::Pool,
+        piece: u64,
+        pages: u16,
+        mut act: impl FnMut(),
+    ) -> Result<(), String> {
+        let mut seen = Vec::new();
+        for _ in 0..10 {
+            act();
+            let held = pool.piece_held(piece);
+            if held == pages {
+                return Ok(());
+            }
+            seen.push(held);
+        }
+        Err(format!(
+            "{pages:#b} was to be held at {piece:#x}, and it was {seen:x?}"
+        ))
+    }
+
     /// Taking up makes no page of a process's own out of one that all have: what the kernel's code writes
     /// after it is in the maker's memory and in another process's, and what the maker writes is what that
     /// code finds. So it is for code, for what is read alone, and for data.
@@ -2104,10 +2127,10 @@ mod tests {
         // A compartment that rests has nothing to take up.
         let _awake = compartment.awake().unwrap();
         let mut thread = compartment.thread(0x40_0000, 0x60_0000).unwrap();
-        let all = [0, TO_READ, TO_WRITE].map(|piece| (piece, maker.piece_held(piece)));
-        assert!(all.iter().all(|one| one.1 != 0));
-        compartment.take_up_kernel(&all);
-        assert_eq!(theirs.piece_held(TO_WRITE), all[2].1, "it was taken up");
+        // The pages that were written above. The maker's process says which it holds, and may hold fewer.
+        let all = [(0, 0b1), (TO_READ, 0b1), (TO_WRITE, 0b11)];
+        holds_after(&theirs, TO_WRITE, 0b11, || compartment.take_up_kernel(&all))
+            .expect("it is taken up");
         let word = |pool: &dsx_memory::Pool, at: u64| {
             let mut bytes = [0; 8];
             pool.read(at, &mut bytes).unwrap();
@@ -2128,6 +2151,14 @@ mod tests {
                 [101; 3]
             );
         }
+        // None of the piece is named, as where its maker's process holds none of it just then, and nothing changes.
+        compartment.take_up_kernel(&[(TO_WRITE, 0), (TO_READ, 0)]);
+        enter_kernel(&thread, &kernel, kernel.base + TO_WRITE);
+        assert_eq!(thread.run().unwrap(), HALTED);
+        assert_eq!(
+            [&maker, &theirs, &others].map(|pool| word(pool, TO_WRITE)),
+            [102; 3]
+        );
         // What is read alone is read as the maker has it, and the write behind that is refused.
         for value in [40, 70] {
             set(TO_READ, value);
@@ -2143,7 +2174,7 @@ mod tests {
         maker.write(3, &[0x48, 0xFF, 0xC8]).unwrap();
         enter_kernel(&thread, &kernel, kernel.base + TO_WRITE);
         assert_eq!(thread.run().unwrap(), HALTED);
-        assert_eq!([&maker, &others].map(|pool| word(pool, TO_WRITE)), [100; 2]);
+        assert_eq!([&maker, &others].map(|pool| word(pool, TO_WRITE)), [101; 2]);
         drop(thread);
         for piece in [0, TO_READ, TO_WRITE] {
             compartment.detach_kernel(piece, VIEW as usize).unwrap();
@@ -2303,20 +2334,26 @@ mod tests {
         let maker = dsx_memory::Pool::create(4 * VIEW).unwrap();
         let theirs = dsx_memory::Pool::open(maker.len()).unwrap();
         maker.commit(2 * VIEW, 2 * VIEW).unwrap();
-        for piece in [2 * VIEW, 3 * VIEW] {
+        let used = |piece: u64| {
             for page in [0, 1, 5] {
                 maker.write(piece + page * PAGE, b"used").unwrap();
             }
+        };
+        for piece in [2 * VIEW, 3 * VIEW] {
+            used(piece);
             give_to(&maker, &theirs, piece);
         }
         const THERE: u16 = 0b10_0011;
-        assert_eq!(maker.piece_held(2 * VIEW), THERE);
+        holds_after(&maker, 2 * VIEW, THERE, || used(2 * VIEW)).unwrap();
         assert_eq!(theirs.piece_held(2 * VIEW), 0);
         // SAFETY: the pool outlives the compartment's use of it, which ends with this test.
         unsafe { compartment.attach_kernel(2 * VIEW, theirs.address(2 * VIEW), VIEW as usize) }
             .unwrap();
-        compartment.take_up_kernel(&[(2 * VIEW, THERE), (3 * VIEW, THERE)]);
-        assert_eq!(theirs.piece_held(2 * VIEW), THERE);
+        // What the process holds beside those that were named would be more than these each time.
+        holds_after(&theirs, 2 * VIEW, THERE, || {
+            compartment.take_up_kernel(&[(2 * VIEW, THERE), (3 * VIEW, THERE)])
+        })
+        .unwrap();
         assert_eq!(theirs.piece_held(3 * VIEW), 0, "it is not attached");
         compartment.detach_kernel(2 * VIEW, VIEW as usize).unwrap();
     }
