@@ -3207,6 +3207,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # What the kernel's code takes from a program is not noted where the host had some of it out of the tables.
+          if ! grep -a "hosted_takes: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a page that went could be in a program's tables again" >&2
+            grep -a "hosted_takes" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Each block of a disk is read into the page of a folio it belongs to, for every size.
           if ! grep -a "hosted_folio: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "a block of a disk was read into the wrong page of its folio" >&2
