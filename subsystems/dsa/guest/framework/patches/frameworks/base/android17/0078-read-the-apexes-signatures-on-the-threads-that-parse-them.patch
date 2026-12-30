@@ -1,0 +1,175 @@
+Subject: PackageManagerService: read the APEXes' signatures on the threads that parse them
+
+PackageManager keeps no APEX in packages.xml, so it has nothing to compare one with and reads the signature of each
+in every start: 58 of them, one after another on system_server's main thread. In four starts on a Windows PC
+that took 0.27 to 0.30 s ("changed; collecting certs").
+
+The four threads that have just parsed the APEXes read the signatures now, and the main thread goes on with the
+first APEX meanwhile. Where it read a signature itself it waits for that one. It gets what the same call gives:
+the details, the error or the exception, so an APEX whose signature cannot be read stops the start at the same
+place in the same way. Each signature is read once in every start, as before, with the same check: the APEXes of the
+image are read as files of a verified partition, and an updated one is verified as a whole. No answer is kept.
+
+Every other package is read as before.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/services/core/java/com/android/server/pm/InstallPackageHelper.java b/services/core/java/com/android/server/pm/InstallPackageHelper.java
+--- a/services/core/java/com/android/server/pm/InstallPackageHelper.java
++++ b/services/core/java/com/android/server/pm/InstallPackageHelper.java
+@@ -247,6 +247,8 @@
+     private final SharedLibrariesImpl mSharedLibraries;
+     private final PackageManagerServiceInjector mInjector;
+     private final UpdateOwnershipHelper mUpdateOwnershipHelper;
++    // DSA: the signatures of the APEXes that are being scanned.
++    private final SigningDetailsBeside mSigningDetailsBeside = new SigningDetailsBeside();
+ 
+     private final Object mInternalLock = new Object();
+     @GuardedBy("mInternalLock")
+@@ -3912,6 +3914,12 @@
+         for (int i = 0; i < parsingApexInfo.size(); i++) {
+             ParallelPackageParser.ParseResult parseResult = parallelPackageParser.take();
+             parseResults.add(parseResult);
++            if (parseResult.throwable == null) {
++                // DSA: with the check that the scan below asks for.
++                mSigningDetailsBeside.ask(executorService, parseResult.parsedPackage,
++                        parsingApexInfo.get(parseResult.scanFile).isFactory
++                                && (parseFlags & ParsingPackageUtils.PARSE_IS_SYSTEM_DIR) != 0);
++            }
+         }
+         // Sort the list to ensure we always process factory packages first
+         Collections.sort(parseResults, (a, b) -> {
+@@ -3955,6 +3963,7 @@
+             }
+         }
+ 
++        mSigningDetailsBeside.clear();
+         return results;
+     }
+ 
+@@ -4696,7 +4705,7 @@
+             final boolean skipVerify = scanSystemPartition;
+             ScanPackageUtils.collectCertificatesLI(pkgSetting, parsedPackage,
+                     mPm.getSettingsVersionForPackage(parsedPackage), forceCollect, skipVerify,
+-                    mPm.isPreNMR1Upgrade());
++                    mPm.isPreNMR1Upgrade(), mSigningDetailsBeside);
+ 
+             // Populate the InitAppScanMetrics object since all the variables are defined now.
+             metrics.setIsFsiEnabled(forceCollect)
+diff --git a/services/core/java/com/android/server/pm/ScanPackageUtils.java b/services/core/java/com/android/server/pm/ScanPackageUtils.java
+--- a/services/core/java/com/android/server/pm/ScanPackageUtils.java
++++ b/services/core/java/com/android/server/pm/ScanPackageUtils.java
+@@ -1042,7 +1042,7 @@
+ 
+     public static void collectCertificatesLI(PackageSetting ps, ParsedPackage parsedPackage,
+             Settings.VersionInfo settingsVersionForPackage, boolean forceCollect,
+-            boolean skipVerify, boolean isPreNMR1Upgrade)
++            boolean skipVerify, boolean isPreNMR1Upgrade, SigningDetailsBeside beside)
+             throws PackageManagerException {
+         // When upgrading from pre-N MR1, verify the package time stamp using the package
+         // directory and not the APK file.
+@@ -1075,9 +1075,12 @@
+ 
+         try {
+             Trace.traceBegin(TRACE_TAG_PACKAGE_MANAGER, "collectCertificates");
+-            final ParseTypeImpl input = ParseTypeImpl.forDefaultParsing();
+-            final ParseResult<SigningDetails> result = ParsingPackageUtils.getSigningDetails(
+-                    input, parsedPackage, skipVerify);
++            // DSA: the APEXes' are read on the threads that parsed them.
++            ParseResult<SigningDetails> result = beside.take(parsedPackage, skipVerify);
++            if (result == null) {
++                final ParseTypeImpl input = ParseTypeImpl.forDefaultParsing();
++                result = ParsingPackageUtils.getSigningDetails(input, parsedPackage, skipVerify);
++            }
+             if (result.isError()) {
+                 throw new PackageManagerException(
+                         result.getErrorCode(), result.getErrorMessage(), result.getException());
+diff --git a/services/core/java/com/android/server/pm/SigningDetailsBeside.java b/services/core/java/com/android/server/pm/SigningDetailsBeside.java
+new file mode 100644
+--- /dev/null
++++ b/services/core/java/com/android/server/pm/SigningDetailsBeside.java
+@@ -0,0 +1,82 @@
++package com.android.server.pm;
++
++import android.annotation.Nullable;
++import android.content.pm.SigningDetails;
++import android.content.pm.parsing.result.ParseResult;
++import android.content.pm.parsing.result.ParseTypeImpl;
++
++import com.android.internal.pm.parsing.pkg.ParsedPackage;
++import com.android.internal.pm.pkg.parsing.ParsingPackageUtils;
++
++import java.util.IdentityHashMap;
++import java.util.concurrent.ExecutionException;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Future;
++
++/**
++ * DSA: has the signatures of packages read on the threads that parse them, for the thread that scans.
++ *
++ * <p>That thread asks for each package's, and takes the answer where it read the signature itself
++ * before. There it waits, and gets what the same call would have given it: the details, the error, or
++ * what the call threw. Nothing is kept from one start to the next, and nothing is left out. Only the
++ * thread that scans uses an object of this class.
++ */
++final class SigningDetailsBeside {
++    private static final class Asked {
++        final boolean mSkipVerify;
++        final Future<ParseResult<SigningDetails>> mAnswer;
++
++        Asked(boolean skipVerify, Future<ParseResult<SigningDetails>> answer) {
++            mSkipVerify = skipVerify;
++            mAnswer = answer;
++        }
++    }
++
++    private final IdentityHashMap<ParsedPackage, Asked> mAsked = new IdentityHashMap<>();
++
++    /** Has {@code threads} read the signature of {@code pkg}, as it is now. */
++    void ask(ExecutorService threads, ParsedPackage pkg, boolean skipVerify) {
++        // Read here: the scan may change the package while the other thread runs.
++        final String baseApkPath = pkg.getBaseApkPath();
++        final boolean isStaticSharedLibrary = pkg.isStaticSharedLibrary();
++        final int targetSdkVersion = pkg.getTargetSdkVersion();
++        final String[] splitCodePaths = pkg.getSplitCodePaths();
++        mAsked.put(pkg, new Asked(skipVerify, threads.submit(() ->
++                ParsingPackageUtils.getSigningDetails(ParseTypeImpl.forDefaultParsing(),
++                        baseApkPath, isStaticSharedLibrary, targetSdkVersion, splitCodePaths,
++                        skipVerify))));
++    }
++
++    /**
++     * What reading the signature of {@code pkg} gave, once it is there. Null when nobody asked for it, or
++     * asked for another check than {@code skipVerify} says: the caller then reads it itself.
++     */
++    @Nullable
++    ParseResult<SigningDetails> take(ParsedPackage pkg, boolean skipVerify) {
++        final Asked asked = mAsked.remove(pkg);
++        if (asked == null || asked.mSkipVerify != skipVerify) {
++            return null;
++        }
++        try {
++            return asked.mAnswer.get();
++        } catch (InterruptedException e) {
++            // As ParallelPackageParser.take(): there is no going on without the answer.
++            Thread.currentThread().interrupt();
++            throw new IllegalStateException(e);
++        } catch (ExecutionException e) {
++            final Throwable cause = e.getCause();
++            if (cause instanceof RuntimeException) {
++                throw (RuntimeException) cause;
++            }
++            if (cause instanceof Error) {
++                throw (Error) cause;
++            }
++            throw new IllegalStateException(cause);
++        }
++    }
++
++    /** Forgets the packages nobody took the answer for. */
++    void clear() {
++        mAsked.clear();
++    }
++}

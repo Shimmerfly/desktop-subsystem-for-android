@@ -28,6 +28,7 @@ uv run subsystems/dsa/guest/framework/test_assistant_rest_patches.py
 uv run subsystems/dsa/guest/framework/test_secure_layer_patches.py
 uv run subsystems/dsa/guest/framework/test_window_id_patches.py
 uv run subsystems/dsa/guest/framework/test_more_steps_beside_patches.py
+uv run subsystems/dsa/guest/framework/test_apex_signatures_patches.py
 uv run subsystems/dsa/guest/framework/test_apexd_ahead_patches.py
 uv run subsystems/dsa/guest/framework/test_boot_record_patches.py
 uv run subsystems/dsa/guest/framework/test_forced_density_views_patches.py
