@@ -213,6 +213,8 @@ if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     "clang$suffix" "${alone[@]}" -o "$out/test-init/spawns" "$here/tests/spawns.c"
     # And of one whose threads sleep and wake each other.
     "clang$suffix" "${alone[@]}" -o "$out/test-init/wakes" "$here/tests/wakes.c"
+    # And of one whose programs have filters for their calls.
+    "clang$suffix" "${alone[@]}" -o "$out/test-init/filters" "$here/tests/filters.c"
     # And of one whose programs have a file mapped while its pages are dropped.
     "clang$suffix" "${alone[@]}" -o "$out/test-init/shortage" "$here/tests/shortage.c"
     # With the console's node, as a guest's own first files have it: the kernel opens it for
