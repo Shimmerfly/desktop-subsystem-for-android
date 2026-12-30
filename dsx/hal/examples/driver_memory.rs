@@ -13,6 +13,10 @@
 //! count what it asks for; and a heap for each device that goes with it. A driver may ask for little of what it
 //! takes that way.
 //!
+//! A device that nothing was submitted to has little yet. So each one's queue then runs command buffers, few and
+//! many, and the pool they are from is reset, trimmed (`vkTrimCommandPool`) and destroyed, to see which of these
+//! gives back what a device has more after it drew.
+//!
 //! The loader loads every driver of the computer, and the first device is used. The renderer has it load one
 //! alone, as this program does with the path of that driver's file in `VK_DRIVER_FILES`.
 //!
@@ -87,12 +91,21 @@ mod windows_only {
     const INSTANCE: u32 = 1;
     const QUEUE: u32 = 2;
     const DEVICE: u32 = 3;
+    const SUBMIT: u32 = 4;
     const MEMORY: u32 = 5;
     const SHADER: u32 = 16;
     const STAGE: u32 = 18;
     const COMPUTE_PIPELINE: u32 = 29;
     const LAYOUT: u32 = 30;
+    const POOL: u32 = 39;
+    const BUFFERS: u32 = 40;
+    const BEGIN: u32 = 42;
     const COMPUTE: u32 = 0x20;
+    /// What a program that draws gives a queue at a time, and a large one.
+    const FEW: usize = 4;
+    const MANY: usize = 64;
+    /// How many times each command buffer binds its pipeline and runs it.
+    const RUNS: usize = 2000;
 
     #[repr(C)]
     struct Application {
@@ -189,6 +202,44 @@ mod windows_only {
         layout: Handle,
         base: Handle,
         base_index: i32,
+    }
+
+    #[repr(C)]
+    struct MakePool {
+        kind: u32,
+        next: *const c_void,
+        flags: u32,
+        family: u32,
+    }
+
+    #[repr(C)]
+    struct MakeBuffers {
+        kind: u32,
+        next: *const c_void,
+        pool: Handle,
+        level: u32,
+        count: u32,
+    }
+
+    #[repr(C)]
+    struct Begin {
+        kind: u32,
+        next: *const c_void,
+        flags: u32,
+        inherits: *const c_void,
+    }
+
+    #[repr(C)]
+    struct Submit {
+        kind: u32,
+        next: *const c_void,
+        waits: u32,
+        wait: *const c_void,
+        wait_stages: *const c_void,
+        buffers: u32,
+        buffer: *const Handle,
+        signals: u32,
+        signal: *const c_void,
     }
 
     /// What the driver allocates with, and where from.
@@ -335,12 +386,22 @@ mod windows_only {
         heap: HANDLE,
         callbacks: Option<Box<Callbacks>>,
         made: [Handle; 4],
+        /// The pool its command buffers are from, or 0.
+        pool: Handle,
     }
 
     impl Device {
         fn callbacks(&self) -> *const Callbacks {
             self.callbacks.as_deref().map_or(null(), |calls| calls)
         }
+    }
+
+    /// What is done with a pool of command buffers.
+    #[derive(Clone, Copy)]
+    enum Ends {
+        Reset,
+        Trimmed,
+        Destroyed,
     }
 
     struct Vulkan {
@@ -413,7 +474,7 @@ mod windows_only {
                     device_function.expect("the devices' functions"),
                 ),
             };
-            for round in 1..=3 {
+            for round in 1..=2 {
                 let mut devices = Vec::new();
                 for number in 1..=DEVICES {
                     let began = Instant::now();
@@ -425,6 +486,22 @@ mod windows_only {
                     .iter_mut()
                     .for_each(|device| vulkan.use_device(device));
                 step(&format!("round {round}: each with a pipeline"), began);
+                for count in [FEW, MANY] {
+                    let began = Instant::now();
+                    devices
+                        .iter_mut()
+                        .for_each(|device| vulkan.submits(device, count));
+                    step(&format!("round {round}: each ran {count} buffers"), began);
+                }
+                for (name, ends) in [
+                    ("reset", Ends::Reset),
+                    ("trimmed", Ends::Trimmed),
+                    ("destroyed", Ends::Destroyed),
+                ] {
+                    let began = Instant::now();
+                    (devices.iter_mut()).for_each(|device| vulkan.ends_pool(device, ends));
+                    step(&format!("round {round}: the pools {name}"), began);
+                }
                 for left in (0..DEVICES).rev() {
                     let began = Instant::now();
                     vulkan.destroy(devices.pop().expect("a device"));
@@ -538,6 +615,7 @@ mod windows_only {
                     heap,
                     callbacks,
                     made: [0; 4],
+                    pool: 0,
                 };
                 let code = call!(
                     self.get,
@@ -652,6 +730,173 @@ mod windows_only {
                     pipeline
                 );
                 ok("vkCreateComputePipelines", code);
+            }
+        }
+
+        /// Runs `count` command buffers on the device's queue, from a pool that stays, and waits for them.
+        unsafe fn submits(&self, made: &mut Device, count: usize) {
+            let (get, device, calls) = (self.device_function, made.device, made.callbacks());
+            // SAFETY: the structures live across the calls, and the queue is done before this returns.
+            unsafe {
+                if made.pool == 0 {
+                    // Each buffer may be begun again, as those of the guest's programs.
+                    let make = MakePool {
+                        kind: POOL,
+                        next: null(),
+                        flags: 2,
+                        family: 0,
+                    };
+                    let code = call!(
+                        get,
+                        device,
+                        c"vkCreateCommandPool",
+                        (Handle, *const MakePool, *const Callbacks, *mut Handle),
+                        device,
+                        &make,
+                        calls,
+                        &mut made.pool
+                    );
+                    ok("vkCreateCommandPool", code);
+                }
+                let make = MakeBuffers {
+                    kind: BUFFERS,
+                    next: null(),
+                    pool: made.pool,
+                    level: 0,
+                    count: count as u32,
+                };
+                let mut buffers = vec![0; count];
+                let code = call!(
+                    get,
+                    device,
+                    c"vkAllocateCommandBuffers",
+                    (Handle, *const MakeBuffers, *mut Handle),
+                    device,
+                    &make,
+                    buffers.as_mut_ptr()
+                );
+                ok("vkAllocateCommandBuffers", code);
+                for &buffer in &buffers {
+                    let begin = Begin {
+                        kind: BEGIN,
+                        next: null(),
+                        flags: 0,
+                        inherits: null(),
+                    };
+                    let code = call!(
+                        get,
+                        device,
+                        c"vkBeginCommandBuffer",
+                        (Handle, *const Begin),
+                        buffer,
+                        &begin
+                    );
+                    ok("vkBeginCommandBuffer", code);
+                    for _ in 0..RUNS {
+                        call!(
+                            get,
+                            device,
+                            c"vkCmdBindPipeline",
+                            (Handle, u32, Handle),
+                            buffer,
+                            1,
+                            made.made[3]
+                        );
+                        call!(
+                            get,
+                            device,
+                            c"vkCmdDispatch",
+                            (Handle, u32, u32, u32),
+                            buffer,
+                            1,
+                            1,
+                            1
+                        );
+                    }
+                    let code = call!(get, device, c"vkEndCommandBuffer", (Handle), buffer);
+                    ok("vkEndCommandBuffer", code);
+                }
+                let mut queue = 0;
+                call!(
+                    get,
+                    device,
+                    c"vkGetDeviceQueue",
+                    (Handle, u32, u32, *mut Handle),
+                    device,
+                    0,
+                    0,
+                    &mut queue
+                );
+                let submit = Submit {
+                    kind: SUBMIT,
+                    next: null(),
+                    waits: 0,
+                    wait: null(),
+                    wait_stages: null(),
+                    buffers: count as u32,
+                    buffer: buffers.as_ptr(),
+                    signals: 0,
+                    signal: null(),
+                };
+                let code = call!(
+                    get,
+                    device,
+                    c"vkQueueSubmit",
+                    (Handle, u32, *const Submit, Handle),
+                    queue,
+                    1,
+                    &submit,
+                    0
+                );
+                ok("vkQueueSubmit", code);
+                let code = call!(get, device, c"vkQueueWaitIdle", (Handle), queue);
+                ok("vkQueueWaitIdle", code);
+            }
+        }
+
+        /// Has the driver take back what the device's command buffers grew to, one way or another.
+        unsafe fn ends_pool(&self, made: &mut Device, ends: Ends) {
+            let (get, device, calls) = (self.device_function, made.device, made.callbacks());
+            // SAFETY: the queue is done with every buffer of the pool.
+            unsafe {
+                match ends {
+                    // The pool keeps what it has for the next buffers.
+                    Ends::Reset => {
+                        let code = call!(
+                            get,
+                            device,
+                            c"vkResetCommandPool",
+                            (Handle, Handle, u32),
+                            device,
+                            made.pool,
+                            0
+                        );
+                        ok("vkResetCommandPool", code);
+                    }
+                    Ends::Trimmed => {
+                        call!(
+                            get,
+                            device,
+                            c"vkTrimCommandPool",
+                            (Handle, Handle, u32),
+                            device,
+                            made.pool,
+                            0
+                        );
+                    }
+                    Ends::Destroyed => {
+                        call!(
+                            get,
+                            device,
+                            c"vkDestroyCommandPool",
+                            (Handle, Handle, *const Callbacks),
+                            device,
+                            made.pool,
+                            calls
+                        );
+                        made.pool = 0;
+                    }
+                }
             }
         }
 
