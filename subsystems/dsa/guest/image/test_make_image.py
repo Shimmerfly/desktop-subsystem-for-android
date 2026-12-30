@@ -4259,6 +4259,17 @@ class GuestMemoryTests(unittest.TestCase):
         self.assertFalse(make_image.removed("SYSTEM/bin/update_verifier"))
         self.assertFalse(make_image.removed("SYSTEM/etc/init/update_verifier.rc"))
 
+    def test_nfr1_the_program_that_hands_on_random_numbers_is_gone(self):
+        # BoringSSL seeds itself from the kernel where it finds no such program. Both releases have
+        # the same two files, and no other init script names the service.
+        self.assertTrue(make_image.removed("SYSTEM/etc/init/prng_seeder.rc"))
+        self.assertTrue(make_image.removed("SYSTEM/bin/prng_seeder"))
+        # What it read is the host's, and so is what the kernel's own random numbers grow from.
+        hosted = Path(__file__).parents[4] / "dsx/kernel/linux/arch/hosted"
+        self.assertIn("return hosted_random(words, count);",
+                      (hosted / "include/asm/archrandom.h").read_text(encoding="utf-8"))
+        self.assertIn("hosted_random(words", (hosted / "kernel/hwrng.c").read_text(encoding="utf-8"))
+
     def test_nfr1_the_service_that_gathers_media_statistics_is_removed_and_nothing_waits_for_it(self):
         # Nothing in Android reads what it gathers.
         self.assertTrue(make_image.removed("SYSTEM/etc/init/mediametrics.rc"))

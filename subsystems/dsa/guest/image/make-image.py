@@ -630,8 +630,14 @@ ADB_SWITCHED_ON_AT_BOOT = ["SYSTEM_EXT/etc/init/set_adb.rc", "SYSTEM_EXT/bin/set
 # libraries look for it only while MEDIA_METRICS_PROPS does not say it is off, so without it they
 # wait for nothing.
 MEDIA_METRICS_SERVICE = ["SYSTEM/etc/init/mediametrics.rc", "SYSTEM/bin/mediametrics"]
+# prng_seeder: it reads /dev/hw_random, which in this guest is the host's random numbers, and hands
+# them on to each process's BoringSSL, which seeds itself with them. The kernel's own random numbers
+# grow from the same source (arch/hosted), and a BoringSSL that finds no such socket when it first
+# looks seeds itself from the kernel and from the processor for as long as its process runs. Nothing
+# else asks this program, and no init script names it but its own.
+PRNG_SEEDER = ["SYSTEM/etc/init/prng_seeder.rc", "SYSTEM/bin/prng_seeder"]
 REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_engine",
-                        *ADB_SWITCHED_ON_AT_BOOT, *MEDIA_METRICS_SERVICE]
+                        *ADB_SWITCHED_ON_AT_BOOT, *MEDIA_METRICS_SERVICE, *PRNG_SEEDER]
 
 # Programs of the published build that ran from every boot to its end and that nothing in the
 # guest or on the host uses, by the Android release whose build has them:
