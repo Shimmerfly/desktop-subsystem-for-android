@@ -142,7 +142,7 @@ pub trait Host: Send + Sync + 'static {
     }
 
     /// As [`Spaces::kernel_rings`]. The processes started from here on have them.
-    fn kernel_rings(&self, _rings: &[usize]) -> bool {
+    fn kernel_rings(&self, _rings: &[spaces::Ring]) -> bool {
         false
     }
 
@@ -5197,7 +5197,7 @@ impl<H: Host> Spaces for Guests<H> {
         inside
     }
 
-    fn kernel_rings(&self, rings: &[usize]) -> bool {
+    fn kernel_rings(&self, rings: &[spaces::Ring]) -> bool {
         self.host.kernel_rings(rings)
     }
 

@@ -757,6 +757,8 @@ pub(crate) enum Woken {
     Beside,
     /// The time was over.
     Late,
+    /// The host does not let it sleep so, and it did not.
+    Refused,
 }
 
 /// Why the kernel's side stays no longer near a thread that runs on ([`Channel::stay`]).
@@ -2122,6 +2124,15 @@ impl Channel {
             let woken = if let Some(beside) = waits.beside {
                 match self.shared.sleep_beside(side, beside, most) {
                     Woken::Beside => return (state.load(Ordering::SeqCst), slept),
+                    // The host does not let it wait for both. The thread's request goes to the kernel's side as
+                    // any other, and each sleeps for the other alone.
+                    Woken::Refused => {
+                        if matches!(side, Side::Caller) {
+                            self.calls();
+                            return (state.load(Ordering::SeqCst), slept);
+                        }
+                        self.shared.sleep(side, most)
+                    }
                     woken => woken == Woken::Itself,
                 }
             } else if std::mem::take(&mut owes) {
@@ -2433,6 +2444,35 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
             channel.reply(Reply::Return(3));
             assert_eq!(waits.join().unwrap(), Ok(Some(Reply::Return(3))));
+        });
+    }
+
+    /// A thread that the host does not let wait for the event has its request taken by the kernel's side at once,
+    /// and sleeps until the answer: it neither goes round nor waits for a ring that it cannot have.
+    #[cfg(windows)]
+    #[test]
+    fn nfr4_a_thread_that_may_not_wait_for_the_event_asks_as_any_other() {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::DuplicateHandle;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, EVENT_MODIFY_STATE};
+        let near = event();
+        let mut sets = std::ptr::null_mut();
+        // SAFETY: the event is open, and the copy is this test's own.
+        let sets = unsafe {
+            let this = GetCurrentProcess();
+            let own = near.as_raw_handle() as _;
+            let done = DuplicateHandle(this, own, this, &mut sets, EVENT_MODIFY_STATE, 0, 0);
+            assert_ne!(done, 0);
+            OwnedHandle::from_raw_handle(sets as _)
+        };
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        std::thread::scope(|scope| {
+            let waits =
+                scope.spawn(|| channel.request_near(Request::Outside, AWHILE, number_of(&sets)));
+            // Nobody rings anything.
+            assert_eq!(channel.next(), Some(Request::Outside));
+            channel.reply(Reply::Return(4));
+            assert_eq!(waits.join().unwrap(), Ok(Some(Reply::Return(4))));
         });
     }
 

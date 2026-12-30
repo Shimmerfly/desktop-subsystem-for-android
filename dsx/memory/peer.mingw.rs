@@ -94,6 +94,8 @@ pub enum Right {
     Set,
     /// Wait for an event.
     Wait,
+    /// Set an event, and wait for it.
+    SetAndWait,
     /// Read and write a pipe.
     Talk,
 }
@@ -105,6 +107,7 @@ impl Right {
             Right::MapWrite => FILE_MAP_READ | FILE_MAP_WRITE,
             Right::Set => EVENT_MODIFY_STATE,
             Right::Wait => SYNCHRONIZATION_SYNCHRONIZE,
+            Right::SetAndWait => EVENT_MODIFY_STATE | SYNCHRONIZATION_SYNCHRONIZE,
             Right::Talk => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
         }
     }
@@ -475,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn x_fr2_an_event_is_given_to_set_or_to_wait_for_and_not_for_both() {
+    fn x_fr2_an_event_is_given_to_set_or_to_wait_for_and_to_both_only_where_that_is_asked() {
         // SAFETY: an event of this test's own, and handles that are closed once.
         unsafe {
             let own = CreateEventW(std::ptr::null(), 1, 1, std::ptr::null());
@@ -486,7 +489,10 @@ mod tests {
             assert_eq!(SetEvent(waits), 0);
             assert_eq!(WaitForSingleObject(waits, 0), WAIT_OBJECT_0);
             assert_ne!(WaitForSingleObject(sets, 0), WAIT_OBJECT_0);
-            for handle in [sets, waits, own] {
+            let both = itself().give(own as usize, Right::SetAndWait).unwrap() as HANDLE;
+            assert_ne!(SetEvent(both), 0);
+            assert_eq!(WaitForSingleObject(both, 0), WAIT_OBJECT_0);
+            for handle in [sets, waits, both, own] {
                 CloseHandle(handle);
             }
         }

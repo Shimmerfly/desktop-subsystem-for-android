@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 use crate::asks::{Ask, Asks};
 use crate::lock_wait::Seats;
+use crate::spaces::Ring;
 use crate::waits::Wait;
 use dsx_memory::{Pool, PAGE};
 
@@ -364,6 +365,17 @@ impl Shared {
             numbers.push(self.changed.number()?);
         }
         Some(numbers)
+    }
+
+    /// [`Shared::rings`], and which of them programs' threads sleep on.
+    pub(crate) fn rings_given(&self) -> Option<Vec<Ring>> {
+        let first = self.rings.len();
+        let slept_on = first..first + self.nears.len();
+        let given = |(at, number)| Ring {
+            number,
+            is_slept_on: slept_on.contains(&at),
+        };
+        Some(self.rings()?.into_iter().enumerate().map(given).collect())
     }
 
     /// Whether programs' threads carry processors: the guest's processes have what they sleep on.
@@ -1230,6 +1242,10 @@ mod tests {
         stopped.store(1 << second, Ordering::SeqCst);
         assert!(shared.ring_of(0).is_some());
         assert_eq!(near(0), second);
+        // A guest's process may wait for these and no others: it could take what is for the kernel's.
+        let given = shared.rings_given().unwrap();
+        let slept_on: Vec<_> = given.iter().map(|ring| ring.is_slept_on).collect();
+        assert_eq!(slept_on, [false, false, true, true, true, true, false]);
         // One that stopped at once gives its own back.
         shared.leaves_near(0, Box::new(|| false));
         assert_eq!(near(0), second);

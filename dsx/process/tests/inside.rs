@@ -1101,9 +1101,10 @@ fn x_fr33_the_process_rings_a_processor_that_sleeps_and_its_call_goes_on() {
     let base = pool.address(0) as u64;
     let kernel = [base, pool.len(), code, code + PAGE, 0, 0, 0, 0, 0];
     let events = [event(), event()];
-    let rings = events
-        .each_ref()
-        .map(|event| event.as_raw_handle() as usize);
+    let rings = events.each_ref().map(|event| dsx_kernel::spaces::Ring {
+        number: event.as_raw_handle() as usize,
+        is_slept_on: false,
+    });
     let guest = Waiting::start(
         None,
         Path::new(HOST),

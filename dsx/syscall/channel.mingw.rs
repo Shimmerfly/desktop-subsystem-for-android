@@ -259,6 +259,8 @@ impl Shared {
         match unsafe { WaitForMultipleObjects(2, both.as_ptr(), 0, most) } {
             BESIDE => Woken::Beside,
             WAIT_TIMEOUT => Woken::Late,
+            // Nobody slept: whoever took this for a wake would wait again at once, and never sleep.
+            WAIT_FAILED => Woken::Refused,
             _ => Woken::Itself,
         }
     }

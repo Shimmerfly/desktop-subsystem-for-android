@@ -88,6 +88,15 @@ impl Entrance {
     pub const STATE: u64 = 0;
 }
 
+/// What a processor of the kernel's sleeps on, or a program's thread in its place ([`Spaces::kernel_rings`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ring {
+    /// The host's number of it in this process.
+    pub number: usize,
+    /// Programs' threads sleep on it: a guest's process has to be let wait for it, and not only set it.
+    pub is_slept_on: bool,
+}
+
 /// What the kernel's host does for the address spaces of the guest's processes. The kernel
 /// calls it from its own thread, with a space named by the number [`Spaces::open`] gave.
 pub trait Spaces: Sync {
@@ -115,13 +124,13 @@ pub trait Spaces: Sync {
     }
 
     /// The kernel's code in a compartment may have an interrupt for a processor that sleeps. Processor n
-    /// sleeps on the event of this process whose handle is `rings[n]`, which is good for as long as the
+    /// sleeps on the event of this process whose number is that of `rings[n]`, which is good for as long as the
     /// kernel runs: the guest's processes started from here on are to set it when that code halts with n
     /// (`dsx_syscall::Exit::Rings`). `false` where they do not.
     ///
     /// Where programs' threads may carry processors as many handles follow, on which the threads sleep that do, and
     /// one more, for a time that is asked for before the one that the kernel's process sleeps until.
-    fn kernel_rings(&self, _rings: &[usize]) -> bool {
+    fn kernel_rings(&self, _rings: &[Ring]) -> bool {
         false
     }
 

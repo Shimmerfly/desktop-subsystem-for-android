@@ -17,6 +17,7 @@ use crate::tie::Tie;
 use crate::Start;
 use dsx_kernel::apart::Done;
 use dsx_kernel::links::{Fetch, PipeEnd};
+use dsx_kernel::spaces::Ring;
 use dsx_memory::file::Held;
 use dsx_memory::peer::Right;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
@@ -473,7 +474,7 @@ impl Waiting {
         pool: &Arc<Pool>,
         asked: &Asked,
         kernel: [u64; crate::start::KERNEL],
-        rings: &[usize],
+        rings: &[Ring],
         ahead: bool,
     ) -> Result<Self> {
         let mut steps = Steps::new();
@@ -522,7 +523,7 @@ impl Waiting {
             barriers: 0,
             kernel,
             rings: (rings.iter())
-                .map(|&ring| peer.give(ring, Right::Set))
+                .map(|ring| peer.give(ring.number, right_of(ring)))
                 .collect::<Result<_>>()?,
             platform,
         };
@@ -1205,6 +1206,14 @@ impl crate::guests::Process for Guest {
 
 /// The process's own handles of `channel`: it sets the event the kernel sleeps on, and sleeps on
 /// the other.
+/// What a guest's process may do with `ring`. A thread of it that sleeps in a processor's place waits for one.
+fn right_of(ring: &Ring) -> Right {
+    match ring.is_slept_on {
+        true => Right::SetAndWait,
+        false => Right::Set,
+    }
+}
+
 fn give(peer: &Peer, channel: &Channel) -> Result<[usize; 3]> {
     let [call, kernel, caller] = channel.handles();
     Ok([
