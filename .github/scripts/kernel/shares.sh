@@ -5,7 +5,7 @@
 #   shares.sh <kernel out> <file for what it says> <the kernel's program, after what limits its time>...
 #
 # The kernel has PROCESSORS processors, 4 if nothing is said, as a small computer has. When a change does not end the
-# kernel says what each hosted: processor  of the host is at, and this shows it.
+# kernel says what each processor's thread of the host is at, and this shows it.
 set -euo pipefail
 # Git Bash on Windows makes a path of its own of what looks like one, and this one is the guest's.
 export MSYS2_ARG_CONV_EXCL="rdinit="
