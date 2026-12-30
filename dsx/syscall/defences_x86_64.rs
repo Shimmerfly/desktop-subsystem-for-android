@@ -49,6 +49,23 @@ pub enum Branches {
     SafeReturn19 = 3,
 }
 
+impl Branches {
+    /// The kind that `said` names by its number, for a test of the others' functions on this processor. Only for
+    /// one that needs none of its own of returns, and only one with more of them: nothing is left out so.
+    pub fn or_asked(self, said: Option<&str>) -> Self {
+        let asked = match said {
+            Some("1") => Self::Unforeseen,
+            Some("2") => Self::SafeReturn17,
+            Some("3") => Self::SafeReturn19,
+            _ => return self,
+        };
+        match self {
+            Self::Plain | Self::Unforeseen if asked as u32 > self as u32 => asked,
+            _ => self,
+        }
+    }
+}
+
 /// What the way into the kernel does before any code that branches indirectly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Way {
@@ -239,6 +256,25 @@ mod tests {
             ..intel(0x5E, 3, false, false)
         };
         assert_eq!(Defences::of(&without).branches, Branches::Unforeseen);
+    }
+
+    /// A test may have the kernel branch as on another processor, and never with less than this one needs.
+    #[test]
+    fn x_nfr5_a_kind_of_branches_that_is_asked_for_takes_nothing_away() {
+        use Branches::*;
+        for (own, said, used) in [
+            (Plain, None, Plain),
+            (Plain, Some("1"), Unforeseen),
+            (Plain, Some("2"), SafeReturn17),
+            (Unforeseen, Some("3"), SafeReturn19),
+            (Unforeseen, Some("0"), Unforeseen),
+            (Unforeseen, Some("1"), Unforeseen),
+            (SafeReturn17, Some("3"), SafeReturn17),
+            (SafeReturn19, Some("1"), SafeReturn19),
+            (Plain, Some("4"), Plain),
+        ] {
+            assert_eq!(own.or_asked(said), used, "{own:?}, {said:?}");
+        }
     }
 
     #[test]
