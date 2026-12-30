@@ -1,7 +1,8 @@
 # Builds SurfaceFlinger, libhwui and libEGL with DSA's GPU device loss recovery,
 # libandroid_runtime, which tells the host which app each process is of and has system_server wait
 # for the network's programs, libinputflinger, which puts the guest's mouse pointer where the host says it is, servicemanager, which sleeps while Android
-# does, libcamera2ndk, which waits for cameraserver, and DSA's KeyMint, whose root key of key blobs comes from the DSA host, and
+# does, libcamera2ndk, which waits for cameraserver, libfs_mgr, with which init asks vold for a restore of /data only
+# when there is one, and DSA's KeyMint, whose root key of key blobs comes from the DSA host, and
 # services.jar, whose window manager gives a dialog no caption bar inset, with framework.jar,
 # whose views a task set to forced system scaling rebuilds at a new density (the patches in
 # subsystems/dsa/guest/framework/patches), for each Android version in subsystems/dsa/guest/framework/framework-lock.json
@@ -260,8 +261,9 @@ jobs:
           find "$out" -type f -exec ls -l {} +
           echo "out=$out" >> "$GITHUB_OUTPUT"
 
-      # libinputflinger carries the input of every app and only one of its mappers is changed, so
-      # it is held against the published build's own, which is made from this processor's target:
+      # libinputflinger carries the input of every app and only one of its mappers is changed, and the
+      # published init loads libfs_mgr, without which nothing starts. So
+      # each is held against the published build's own, which is made from this processor's target:
       # no exported symbol gone, the same libraries needed, and about the same size.
       - name: Compare with the published library
         run: |

@@ -369,6 +369,10 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   `cameraserver` when it does not run. `sepolicy/on-call.cil` lets it. `servicemanager` says in
   the log which of them run on while the device rests, and how many hold each
   (`logcat -d -s servicemanager`).
+- The build's `libfs_mgr` looks at the start of `/data`'s partition before init asks vold to put back what an
+  update that was cut had changed. Without the marks of such an update there is nothing to put back, and
+  init does not run and wait for `vdc`. The init that loads it is the published one, so the build compares the
+  library with the published one's symbols.
 - The framework's `services.jar` starts Settings for a change of the battery's level only when the
   battery is charged, the one level its receiver does anything for.
 - The framework's `services.jar` lets go of `android.ext.services` when the device rests: the

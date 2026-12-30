@@ -5,9 +5,10 @@ libandroid_runtime, which tells the host which app each process is of and has sy
 for the network's programs,
 libinputflinger, which puts the guest's mouse pointer where the host says it is,
 servicemanager, which sleeps while no service waits for its last client to go,
-libcamera2ndk, which waits for cameraserver, and DSA's KeyMint, whose root key of key blobs comes
+libcamera2ndk, which waits for cameraserver, libfs_mgr, with which init mounts /data without asking vold
+for a restore there is not, and DSA's KeyMint, whose root key of key blobs comes
 from the DSA host (the patches in
-patches/<project>/<android>/). The image takes the first seven in place of the published build's
+patches/<project>/<android>/). The image takes the first eight in place of the published build's
 own, and installs the KeyMint in place of the build's KeyMint APEX (make-image.py --framework).
 Their neighbours in the image stay the published ones, so each must be built from the exact
 source of the build the image is made from.
@@ -93,11 +94,15 @@ OUTPUTS = {
     "SYSTEM/bin/servicemanager": "system/bin/servicemanager",
     # The camera for native code, which waits for cameraserver when it does not run.
     "SYSTEM/lib64/libcamera2ndk.so": "system/lib64/libcamera2ndk.so",
+    # What init and vold mount the partitions with. init is the published one, which loads this library, and
+    # asks vold for a restore of /data only when /data has something to restore.
+    "SYSTEM/lib64/libfs_mgr.so": "system/lib64/libfs_mgr.so",
 }
 # The files the build compares with the published build's own before it keeps them (published.py):
-# libinputflinger carries the input of every app, and only one of its mappers may differ. The
+# libinputflinger carries the input of every app, and only one of its mappers may differ. The published init
+# loads libfs_mgr, and nothing starts without it, so it has to have every symbol the published one has. The
 # lock's "published" pins the build's own file, one for each processor.
-PUBLISHED_OUTPUTS = ["SYSTEM/lib64/libinputflinger.so"]
+PUBLISHED_OUTPUTS = ["SYSTEM/lib64/libinputflinger.so", "SYSTEM/lib64/libfs_mgr.so"]
 
 # DSA's KeyMint: the nonsecure KeyMint service whose TA takes the root key of key blobs from the
 # DSA host (the patches in patches/hardware/interfaces, and in patches/system/keymint for

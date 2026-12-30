@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the patched SurfaceFlinger, libhwui, libEGL, libandroid_runtime, libinputflinger, servicemanager
-# and libcamera2ndk, and DSA's KeyMint (dsa-keymint, whose
+# libcamera2ndk and libfs_mgr, and DSA's KeyMint (dsa-keymint, whose
 # root key of key blobs comes from the DSA host, with the libssl it needs), in a tree
 # fetch-source.py made from subsystems/dsa/guest/framework/framework-lock.json.
 #
