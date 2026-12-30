@@ -13,16 +13,16 @@ Applies to frameworks/base of Android 17, after 0076.
 ---
 --- a/services/core/java/com/android/server/DsaOnCallServices.java
 +++ b/services/core/java/com/android/server/DsaOnCallServices.java
-@@ -51,6 +51,8 @@ public final class DsaOnCallServices {
+@@ -55,6 +55,8 @@ public final class DsaOnCallServices {
  
      private static final List<BooleanSupplier> sHolders = new ArrayList<>();
  
 +    private static volatile Runnable sCredentialStarter;
 +
-     // Whether the device rests, as servicemanager was last told.
-     private static volatile boolean sResting;
+     // What the heap held after a collection, as last seen. Only the background thread touches it.
+     private static long sHeldBytes;
  
-@@ -71,6 +73,20 @@ public final class DsaOnCallServices {
+@@ -78,6 +80,20 @@ public final class DsaOnCallServices {
          }
      }
  
