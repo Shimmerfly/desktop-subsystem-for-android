@@ -168,22 +168,46 @@ bool hosted_queue_drop(struct mm_struct *mm, unsigned long at, unsigned long pag
 	return done;
 }
 
+/*
+ * What an entry says that leads to the process's page at `at`, where it has room for its piece, or 0. The piece, the
+ * address of the page that says so and what that one's entry said belong together: another thread of the process
+ * may go on to its next piece at any time.
+ */
+static unsigned long entry_in_room(struct mm_struct *mm, unsigned long at, bool *told)
+{
+	unsigned long entry = 0;
+
+	spin_lock(&mm->context.lock);
+	*told = mm->context.room_at && mm->context.room_at >> HOSTED_WHOLE_SHIFT == at >> HOSTED_WHOLE_SHIFT;
+	if (*told) {
+		entry = mm->context.room_entry;
+		/* What is at that address is the page of the piece once all that was queued is applied. */
+		if (!entry && !hosted_queue_waits(mm))
+			entry = hosted_entry_of_room(mm->context.room_guest);
+		if (entry)
+			entry += at - mm->context.room_at;
+	}
+	spin_unlock(&mm->context.lock);
+	return entry;
+}
+
 bool hosted_queue_fill(struct mm_struct *mm, unsigned long at, unsigned long from, bool *begun)
 {
-	unsigned long beside = READ_ONCE(mm->context.room_at), entry;
+	unsigned long entry;
+	bool told;
 
 	*begun = false;
-	if (mm != current->mm || !beside || beside >> HOSTED_WHOLE_SHIFT != at >> HOSTED_WHOLE_SHIFT)
+	if (mm != current->mm)
 		return false;
+	entry = entry_in_room(mm, at, &told);
 	/* The process was told of the piece just before, with the page that this call filled first. */
-	if (!READ_ONCE(mm->context.room_entry) && hosted_queue_waits(mm)) {
-		hosted_ring(HOSTED_RINGS_CHANGES);
+	if (!entry && told && hosted_queue_waits(mm) && hosted_ring(HOSTED_RINGS_CHANGES)) {
 		/* The copy that this call queued is made with all the others. */
-		if (hosted_is_inside() && !hosted_queue_waits(mm))
+		if (!hosted_queue_waits(mm))
 			WRITE_ONCE(current->thread.door.owes, 0);
+		entry = entry_in_room(mm, at, &told);
 	}
-	entry = READ_ONCE(mm->context.room_entry) ?: hosted_entry_of_room(READ_ONCE(mm->context.room_guest));
-	return entry && hosted_direct_fill(from, entry + (at - beside), begun);
+	return entry && hosted_direct_fill(from, entry, begun);
 }
 
 bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long from)
