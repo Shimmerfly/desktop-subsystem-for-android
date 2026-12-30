@@ -176,8 +176,12 @@ bool hosted_queue_fill(struct mm_struct *mm, unsigned long at, unsigned long fro
 	if (mm != current->mm || !beside || beside >> HOSTED_WHOLE_SHIFT != at >> HOSTED_WHOLE_SHIFT)
 		return false;
 	/* The process was told of the piece just before, with the page that this call filled first. */
-	if (!READ_ONCE(mm->context.room_entry) && hosted_queue_waits(mm))
+	if (!READ_ONCE(mm->context.room_entry) && hosted_queue_waits(mm)) {
 		hosted_ring(HOSTED_RINGS_CHANGES);
+		/* The copy that this call queued is made with all the others. */
+		if (hosted_is_inside() && !hosted_queue_waits(mm))
+			WRITE_ONCE(current->thread.door.owes, 0);
+	}
 	entry = READ_ONCE(mm->context.room_entry) ?: hosted_entry_of_room(READ_ONCE(mm->context.room_guest));
 	return entry && hosted_direct_fill(from, entry + (at - beside), begun);
 }
@@ -194,6 +198,12 @@ bool hosted_queue_copy(struct mm_struct *mm, unsigned long at, unsigned long fro
 	local_irq_save(flags);
 	WRITE_ONCE(door->turn, 1);
 	done = hosted_queue_copied(queue, at, from);
+	/*
+	 * The bytes are those of this call. The program may write others to `from` as soon as it goes on, and what
+	 * is queued would wait until somebody touches the new page.
+	 */
+	if (done)
+		WRITE_ONCE(door->owes, 1);
 	WRITE_ONCE(door->turn, 0);
 	local_irq_restore(flags);
 	return done;
