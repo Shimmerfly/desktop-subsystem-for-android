@@ -24,6 +24,9 @@ uv run subsystems/dsa/guest/framework/test_storage_ahead_patches.py
 uv run subsystems/dsa/guest/framework/test_storage_opens_uncollected_patches.py
 uv run subsystems/dsa/guest/framework/test_still_colours_patches.py
 uv run subsystems/dsa/guest/framework/test_battery_level_patches.py
+uv run subsystems/dsa/guest/framework/test_assistant_rest_patches.py
+uv run subsystems/dsa/guest/framework/test_secure_layer_patches.py
+uv run subsystems/dsa/guest/framework/test_window_id_patches.py
 uv run subsystems/dsa/guest/framework/test_more_steps_beside_patches.py
 uv run subsystems/dsa/guest/framework/test_apexd_ahead_patches.py
 uv run subsystems/dsa/guest/framework/test_boot_record_patches.py
