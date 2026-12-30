@@ -32,6 +32,7 @@ pub mod background;
 pub mod bluetooth;
 pub mod clipboard;
 pub mod committed;
+pub mod memory_kinds;
 pub use dsx_window::compositor::device_recovery;
 // The Windows calls behind the render GPU choice, in the shared device layer.
 pub use dsx_hal::gamepads::host::game_input;
