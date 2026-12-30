@@ -343,6 +343,63 @@ impl Partition {
         self.set_value(index, name, WHV_REGISTER_VALUE { Reg64: word })
     }
 
+    /// Has processor `index` look up segments, handlers and its state where ring 0 has them, or nowhere. They
+    /// are the same for every thread. A processor begins with a table of 64 KiB at address 0 for each, which
+    /// is where a program has its memory.
+    fn set_tables(&self, index: u32) -> Result<(), Error> {
+        let table = |(base, limit)| WHV_REGISTER_VALUE {
+            Table: WHV_X64_TABLE_REGISTER {
+                Base: base,
+                Limit: limit,
+                ..Default::default()
+            },
+        };
+        let segment = |limit, attributes| {
+            let mut held = WHV_X64_SEGMENT_REGISTER {
+                Limit: limit,
+                ..Default::default()
+            };
+            held.Anonymous.Attributes = attributes;
+            WHV_REGISTER_VALUE { Segment: held }
+        };
+        // Its last byte's place is 0, so that no entry is whole.
+        const NONE: (u64, u16) = (0, 0);
+        let (segments, gates) = match self.inside {
+            true => (crate::door::SEGMENTS_REGISTER, crate::door::GATES_REGISTER),
+            false => (NONE, NONE),
+        };
+        let all = [
+            (WHvX64RegisterGdtr, table(segments)),
+            (WHvX64RegisterIdtr, table(gates)),
+            (WHvX64RegisterLdtr, segment(0, LOCAL_SEGMENTS)),
+            // Where `sysenter` goes: without a segment it is an exception.
+            (WHvX64RegisterSysenterCs, WHV_REGISTER_VALUE { Reg64: 0 }),
+            // Each thread has its own where there is a kernel ([`Reg::Tr`]).
+            (
+                WHvX64RegisterTr,
+                segment(crate::door::STATE_SEGMENT_LIMIT, STATE_SEGMENT),
+            ),
+        ];
+        let names = all.map(|(name, _)| name);
+        let mut values = Values::new();
+        for (slot, (_, value)) in values.0.iter_mut().zip(all) {
+            *slot = value;
+        }
+        // SAFETY: both arrays have as many entries as the call is told.
+        check(
+            "WHvSetVirtualProcessorRegisters",
+            host_calls::of(Kind::Write, || unsafe {
+                WHvSetVirtualProcessorRegisters(
+                    self.handle,
+                    index,
+                    names.as_ptr(),
+                    names.len() as u32,
+                    values.0.as_ptr(),
+                )
+            }),
+        )
+    }
+
     fn set_value(
         &self,
         index: u32,
@@ -930,22 +987,7 @@ unsafe impl partition::Hypervisor for Partition {
         if index == 0 {
             (self.steps).time("time stamp", || self.set_time_stamp())?;
         }
-        if self.inside {
-            // The same for every thread, so they are the processor's and no thread's own.
-            for (name, (base, limit)) in [
-                (WHvX64RegisterGdtr, crate::door::SEGMENTS_REGISTER),
-                (WHvX64RegisterIdtr, crate::door::GATES_REGISTER),
-            ] {
-                let mut value = WHV_REGISTER_VALUE::default();
-                value.Table = WHV_X64_TABLE_REGISTER {
-                    Base: base,
-                    Limit: limit,
-                    ..Default::default()
-                };
-                self.set_value(index, name, value)?;
-            }
-        }
-        Ok(())
+        self.set_tables(index)
     }
 
     /// A processor goes with its partition.
@@ -1462,6 +1504,8 @@ fn is_base(register: Reg) -> bool {
 pub(crate) const BASE_ATTRIBUTES: u16 = 0xC0F3;
 /// A state segment of 64 bits that a processor has loaded.
 const STATE_SEGMENT: u16 = 0x008B;
+/// The segments of a program's own, which none has here.
+const LOCAL_SEGMENTS: u16 = 0x0082;
 
 /// The most registers one call reads or writes.
 const MOST_AT_ONCE: usize = 48;
@@ -1563,6 +1607,138 @@ mod tests {
         }
         eprintln!("skipped: this computer's hypervisor is off");
         None
+    }
+
+    /// What a program writes at the low addresses is no table of the processor's: neither its handlers, its
+    /// segments, its own segments nor its state are looked up there. Each instruction that asks for one is an
+    /// exception where it stands, and the code that the table would lead to does not run.
+    #[test]
+    fn x_fr2_no_table_that_a_program_writes_leads_anywhere() {
+        const LOW: u64 = 0x1_0000;
+        const POINTER: u64 = CODE + 0x800;
+        const TO: u64 = CODE + 0xC00;
+        let Some(_turn) = hypervisor() else {
+            return;
+        };
+        // A handler, a gate for a call and a segment of 32-bit code, each for ring 3 to use and to `TO`, with
+        // each segment for ring 0's code that there may be.
+        let gate = |kind: u64, selector: u64| {
+            let low =
+                TO & 0xFFFF | selector << 16 | (0xE0 | kind) << 40 | (TO >> 16 & 0xFFFF) << 48;
+            [low, TO >> 32]
+        };
+        let ring0 = u64::from(crate::x86_64::RING0_CODE.selector);
+        let old_code = 0x00CF_FB00_0000_FFFF;
+        let whole_code = 0x00AF_FB00_0000_FFFF;
+        let tables = [
+            gate(0xE, ring0),
+            gate(0xC, ring0),
+            [old_code; 2],
+            [whole_code; 2],
+        ];
+        let far = |instruction: u8| {
+            let mut code = vec![0xFF, instruction, 0x25];
+            code.extend((POINTER as u32).to_le_bytes());
+            code
+        };
+        let mut codes: Vec<(String, Vec<u8>, u16)> = [0, 1, 2, 8, 13, 14, 15, 32, 128, 255]
+            .map(|number| (format!("int {number}"), vec![0xCD, number], 0))
+            .into();
+        codes.push(("sysenter".into(), vec![0x0F, 0x34], 0));
+        // Behind the segments that ring 0 has, of the table that all have and of a program's own.
+        for index in [0, 1, 2, 5, 6, 7, 16, 256, 4095, 8191] {
+            for own in [0, 4] {
+                let selector = index << 3 | own | 3;
+                if index == 0 && own == 0 {
+                    continue;
+                }
+                codes.push((format!("call {selector:#x}"), far(0x1C), selector));
+                codes.push((format!("jmp {selector:#x}"), far(0x2C), selector));
+                let [low, high] = selector.to_le_bytes();
+                // mov eax, selector; mov ds, eax
+                let load = vec![0xB8, low, high, 0, 0, 0x8E, 0xD8];
+                codes.push((format!("mov ds, {selector:#x}"), load, selector));
+            }
+        }
+        let (kernel, mut pieces) = kernel_with(&[]);
+        // With the kernel in it and with a thread that has its way there, as one of the guest's has before its
+        // program runs. Then with one that has none yet, and without a kernel.
+        for (inside, opened) in [(true, true), (true, false), (false, false)] {
+            let compartment = match inside {
+                false => crate::Compartment::new(SyscallTrap::Target).unwrap(),
+                true => match crate::Compartment::resting_with(kernel.clone()).unwrap() {
+                    Some(compartment) => compartment,
+                    None => continue,
+                },
+            };
+            let mut text = Pages::new(1);
+            let mut low = Pages::new(LOW as usize);
+            // SAFETY: both allocations outlive the thread's last run.
+            unsafe {
+                for (at, pages, access) in [
+                    (CODE, &mut text, Access::READ_EXECUTE),
+                    (0, &mut low, Access::READ_WRITE),
+                ] {
+                    let len = pages.len();
+                    let memory = pages.bytes_mut().as_mut_ptr();
+                    compartment.attach(at, memory, len, access).unwrap();
+                }
+                for (pages, from) in pieces.iter_mut().zip([0, PIECE, DATA]).filter(|_| inside) {
+                    let memory = pages.bytes_mut().as_mut_ptr();
+                    compartment
+                        .attach_kernel(from, memory, PIECE as usize)
+                        .unwrap();
+                }
+            }
+            let mut thread = compartment.thread(CODE, LOW - 0x100).unwrap();
+            for table in tables {
+                for (at, word) in low.bytes_mut().chunks_exact_mut(8).enumerate() {
+                    word.copy_from_slice(&table[at % 2].to_le_bytes());
+                }
+                for (name, code, selector) in &codes {
+                    let bytes = text.bytes_mut();
+                    // What is not the instruction is none.
+                    bytes.fill(0x0F);
+                    bytes
+                        .iter_mut()
+                        .skip(1)
+                        .step_by(2)
+                        .for_each(|it| *it = 0x0B);
+                    bytes[..code.len()].copy_from_slice(code);
+                    let pointer = (POINTER - CODE) as usize;
+                    bytes[pointer..pointer + 4].copy_from_slice(&(TO as u32).to_le_bytes());
+                    bytes[pointer + 4..pointer + 6].copy_from_slice(&selector.to_le_bytes());
+                    thread.begin(CODE, LOW - 0x100).unwrap();
+                    if opened {
+                        let door = Door {
+                            stack: kernel.base + DATA + STACK,
+                            state: kernel.base + DATA + STATE,
+                            enter: kernel.base,
+                        };
+                        thread.open(door).unwrap();
+                    }
+                    let left = thread.run().unwrap();
+                    let at = thread.frame().unwrap()[crate::x86_64::FRAME_RIP];
+                    // One that loads a segment stands behind the instruction that chose it.
+                    let stands = CODE + if name.starts_with("mov") { 5 } else { 0 };
+                    let allowed = match name.as_str() {
+                        // One processor has none in 64-bit code.
+                        "sysenter" => [13, 6],
+                        _ => [13, 13],
+                    };
+                    let vector = match left {
+                        Exit::Fault { vector } => vector,
+                        other => {
+                            panic!("{name}, {table:x?}, inside {inside}, opened {opened}: {other:?} at {at:#x}")
+                        }
+                    };
+                    assert!(
+                        allowed.contains(&vector) && at == stands,
+                        "{name}, {table:x?}, inside {inside}, opened {opened}: exception {vector} at {at:#x}"
+                    );
+                }
+            }
+        }
     }
 
     /// How often the thread stopped because the hypervisor had no page for what its code

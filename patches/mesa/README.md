@@ -49,6 +49,9 @@ device, as a desktop embedder of the renderer does.
   only the device extensions vkCreateDevice takes
 - gfxstream: Export a fence as a sync file signalled when the host
   finishes it
+- gfxstream: Name the image that a hardware buffer's or a dma-buf's
+  memory is for whatever memory type is asked for, since the host may
+  have dedicated it to an image
 - gfxstream: Name and log the copies and grants of host-visible memory,
   and give large ones back once their copy is done
 

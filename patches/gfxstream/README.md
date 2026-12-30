@@ -50,6 +50,8 @@ It adds:
   them the key of, where the embedder says which streams are an app's;
 - a color buffer read from the layout a render pass left it in, for a
   guest that presents it without a barrier;
+- external memory on a driver that has it from Vulkan 1.1 and lists no
+  instance extension for it, as Mesa's Dozen;
 - a render thread that sleeps, rather than spins, while it waits for a
   guest call's turn, and stops waiting once the guest process has ended;
 - memory that is returned to the host: retired resources, device
