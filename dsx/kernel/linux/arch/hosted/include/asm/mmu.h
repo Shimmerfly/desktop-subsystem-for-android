@@ -15,6 +15,15 @@ struct task_struct;
 struct xarray;
 
 /*
+ * Where the next tables of an address space are cut from (mm/tables.c): what is left of a page for tables of
+ * pages and of those, and of one for the levels above, or NULL.
+ */
+struct hosted_tables {
+	spinlock_t lock;
+	void *small, *large;
+};
+
+/*
  * What the host keeps for one address space of guest processes: the memory attached to
  * their compartments. The kernel only holds it and hands it back to the host's calls.
  */
@@ -25,6 +34,7 @@ typedef struct {
 	 * and the host would attach a page the kernel has given to something else.
 	 */
 	spinlock_t lock;
+	struct hosted_tables tables;
 	/*
 	 * Under the lock: the tasks that changed the tables and have not told the host of it yet, each
 	 * with where (struct hosted_gather), in the order in which they began, and how many ever did.

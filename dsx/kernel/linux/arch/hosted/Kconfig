@@ -151,9 +151,10 @@ config GENERIC_HWEIGHT
 config STACKTRACE_SUPPORT
 	def_bool y
 
+# The tables of pages are small, and so there is one level more of them (asm/pgtable.h).
 config PGTABLE_LEVELS
 	int
-	default 4
+	default 5
 
 config SMP
 	bool "More than one processor"

@@ -2982,9 +2982,9 @@ jobs:
             exit 1
           fi
           # An object takes no more room than it needs only to begin with a cache line.
-          if ! grep -a "hosted_slabs: PASSED" "$RUNNER_TEMP/tests.txt"; then
+          if ! grep -a "hosted_lines: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "an object of the kernel's takes more room than it needs, or lost its alignment" >&2
-            grep -a "hosted_slabs" "$RUNNER_TEMP/tests.txt" || true
+            grep -a "hosted_lines" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi

@@ -281,7 +281,7 @@ endif
 # The tables whose size follows the memory are sized for what the kernel uses, in mm/init.c.
 LDFLAGS_vmlinux += --wrap=alloc_large_system_hash
 
-# An object is not made much larger to begin with a cache line of the processor, in mm/slabs.c.
+# An object is not made much larger to begin with a cache line of the processor, in mm/lines.c.
 LDFLAGS_vmlinux += --wrap=__kmem_cache_create_args
 
 # The records of the kernel's pages are there only for pages in use, in mm/records.c: it hears of
