@@ -77,7 +77,7 @@ pub fn write_in(folder: &Path, program: &str, profiles: &[TerminalProfile]) -> R
     };
     for entry in entries.map_err(|why| at(folder, why))? {
         let path = entry.path();
-        let is_wanted = wanted.iter().any(|name| *name == *entry.file_name());
+        let is_wanted = wanted.iter().any(|name| **name == *entry.file_name());
         if is_wanted || path.extension().is_none_or(|ending| ending != ENDING) {
             continue;
         }
