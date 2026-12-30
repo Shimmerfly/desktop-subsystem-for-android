@@ -147,14 +147,21 @@ __sched void hosted_carried_home(struct task_struct *task)
 	}
 }
 
-/* Whether another processor has something to run. The last one that has not is to tell the host. */
+/*
+ * Whether another processor has something to run. The last one that has not is to tell the host. One whose
+ * thread was rung is about to, and looks for the others itself before it sleeps again: a task that woke another
+ * one and then sleeps does so here, although nothing else runs.
+ */
 static bool others_work(unsigned int cpu)
 {
 	unsigned int other;
 
-	for_each_online_cpu(other)
-		if (other != cpu && !READ_ONCE(*sleeps_of(other)))
+	for_each_online_cpu(other) {
+		unsigned long sleeps = READ_ONCE(*sleeps_of(other));
+
+		if (other != cpu && (!sleeps || sleeps == HOSTED_SLEEPS_WOKEN))
 			return true;
+	}
 	return false;
 }
 
