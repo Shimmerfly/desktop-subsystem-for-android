@@ -22,6 +22,7 @@
 
 use std::io::{self, Read};
 
+use crate::data_checkpoint;
 use crate::ext4_groups::{self, BlockDevice, Layout, SUPERBLOCK_BYTES, SUPERBLOCK_OFFSET};
 
 /// The command line mode init runs before `/data` is mounted.
@@ -366,9 +367,16 @@ fn fill_random(buf: &mut [u8]) -> io::Result<()> {
 /// The boot's step ([`MODE`]): lays [`TEMPLATE`] (`template` opens it) on `/data`'s partition
 /// (`device` opens it) when that is wiped, and says what it did to `say`. Returns the exit status: 0 whatever happened, since fs_mgr formats a
 /// partition this left wiped, as before.
+///
+/// This program reads the partition's start in every boot, so it also says what else the partition needs
+/// before its mount. An ext4 that was unmounted cleanly has no journal to replay: what is left is to give
+/// back the inode tables an older disk zeroed, which is done here ([`ext4_groups::give_back`]). On any other
+/// `replay` lets init replay the journal first, and the tables wait for the next start. A partition that
+/// holds what `/data` was before an update is left alone ([`data_checkpoint`]).
 pub fn run<T: Read, D: BlockDevice>(
     template: impl FnOnce() -> io::Result<T>,
     device: impl FnOnce() -> io::Result<D>,
+    replay: impl FnOnce() -> Result<(), String>,
     say: &dyn Fn(&str),
 ) -> i32 {
     let mut device = match device() {
@@ -388,7 +396,22 @@ pub fn run<T: Read, D: BlockDevice>(
         ));
         return 0;
     }
+    if data_checkpoint::is_held(&head) {
+        say(
+            "disk: /data's partition holds what /data was before an update that did not start, so \
+             it is left as it is until vold has put that back",
+        );
+        return 0;
+    }
     if !is_wiped(&head) {
+        let clean = dsa_ext4::left_unclean(&mut |at, buf| device.read_at(at, buf)) == Ok(None);
+        if clean {
+            ext4_groups::give_back(&mut device, say);
+        } else if let Err(why) = replay() {
+            say(&format!(
+                "disk: /data's journal is not replayed ahead of its mount: {why}"
+            ));
+        }
         return 0;
     }
     let laid = (|| {

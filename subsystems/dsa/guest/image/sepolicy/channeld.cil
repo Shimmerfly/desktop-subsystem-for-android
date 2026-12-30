@@ -189,7 +189,7 @@
 (allow dsa_channeld adb_keys_file (dir (search)))
 (allow dsa_channeld adb_keys_file (file (open read getattr)))
 
-; /data's inode tables (dsa-channeld --data-itable, dsa-channeld.rc): before /data is mounted,
+; /data's inode tables (dsa-channeld --data-template, dsa-channeld.rc): before /data is mounted,
 ; init runs the daemon's binary as root in this domain, which opens /data's partition
 ; exclusively, reads its superblock and group descriptors, discards the zeroed blocks past each
 ; group's used inodes (BLKDISCARD, 0x1277) and writes the descriptors back. It opens nothing
@@ -218,9 +218,19 @@
 (allow dsa_data_itable vendor_file (dir (search)))
 (allow dsa_data_itable vendor_configs_file (dir (search)))
 (allow dsa_data_itable vendor_configs_file (file (read open getattr)))
+; It sets vendor.dsa.data_journal (vendor_property_contexts) when the journal is to be replayed. init reads it in a
+; system script (dsa-data-disk.rc), and nothing else may set it.
+(type dsa_data_journal_prop)
+(roletype object_r dsa_data_journal_prop)
+(typeattributeset property_type (dsa_data_journal_prop))
+(typeattributeset vendor_property_type (dsa_data_journal_prop))
+(allow dsa_data_itable property_socket (sock_file (write)))
+(allow dsa_data_itable init (unix_stream_socket (connectto)))
+(allow dsa_data_itable dsa_data_journal_prop (property_service (set)))
+(allow dsa_data_itable dsa_data_journal_prop (file (read open getattr map)))
 ;
-; Before the helper, init replays /data's journal with /system/bin/e2fsck (dsa-data-disk.rc), in
-; the platform's fsck domain, which may already read and write userdata_block_device and search
+; After the helper, init replays the journal of a /data that was not unmounted, with
+; /system/bin/e2fsck (dsa-data-disk.rc) in the platform's fsck domain, which may already read and write userdata_block_device and search
 ; /dev/block. It reaches the partition through its by-name link, which is in block_device's
 ; folder; reading the link is the one thing added.
 (allow fsck block_device (lnk_file (read getattr)))

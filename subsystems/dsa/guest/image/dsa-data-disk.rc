@@ -1,24 +1,29 @@
-# /data's disk made ready before /data is mounted: three programs, one after another, that need nothing of the
-# start but the partition and /vendor (dsa-channeld.rc says what the first and the last do, and defines them).
+# /data's disk made ready before /data is mounted, by programs that need nothing of the start but the partition and
+# /vendor.
 #
-# 1. dsa_data_template lays the image's small ext4 on a wiped partition.
-# 2. dsa_data_journal replays the journal. The helper after it changes only a file system that was unmounted
-#    cleanly. A stop of Android leaves one (init unmounts /data before the kernel powers off), but a kernel that
-#    crashed, or that the host ended because it would not stop, or lost with the host's power, does not: /data's
-#    superblock keeps the journal's needs_recovery flag. So the journal is replayed first, by Android's own
-#    e2fsck in the platform's fsck domain: -E journal_only replays it, clears the flag and exits without a check,
-#    as fs_mgr's own mount and unmount would before its check. A journal that could not be replayed leaves the file
-#    system marked not valid, and the helper leaves it alone. fs_mgr then finds the file system clean, so its
-#    check at mount is the plain one.
-# 3. dsa_data_itable gives back inode tables that an older disk zeroed.
+# 1. dsa_data_template (dsa-channeld.rc) reads the partition's start and does what it says. On a wiped partition it
+#    lays the image's small ext4. In an ext4 that was unmounted cleanly, which is what a stop of Android leaves (init
+#    unmounts /data before the kernel powers off), it gives back inode tables that an older disk zeroed. For any
+#    other it sets vendor.dsa.data_journal, and changes nothing itself.
+# 2. dsa_data_journal replays the journal, only in a start where that property is set. A kernel that crashed, or that
+#    the host ended because it would not stop, or lost with the host's power, does not unmount /data, and its
+#    superblock keeps the journal's needs_recovery flag. fs_mgr has the whole file system checked when it finds that
+#    flag. So Android's own e2fsck replays the journal first, in the platform's fsck domain: -E journal_only replays
+#    it, clears the flag and exits without a check. fs_mgr then finds the file system clean, so its check at mount is
+#    the plain one.
 #
-# Together they take about half a second, in which init used to wait. They go on beside the rest of the start
-# instead, and init waits for each right before it starts the next. The first starts at init and not at early-init:
+# After an update that did not start, the partition holds what /data was before it, in free blocks and in notes at
+# its start where the ext4's own first block was (dm-bow's, fstab.dsa's checkpoint=block). fs_mgr has vold put
+# that back as it mounts /data, late in late-fs, and only then checks the file system and replays its journal, as on any
+# device. Before that nothing may write here: e2fsck would open a backup superblock and replay the failed update's
+# journal over it. The first program knows those notes, and neither writes nor sets the property then.
+#
+# init does not wait for the first in place: it starts at init, and what comes after it goes on. Not at early-init:
 # init waits in between until ueventd has made every device's node, and without the partition's this program would
-# leave a wiped /data to be formatted whole. Each opens the partition for itself alone and none begins
-# before the one ahead of it has ended, so what a lost power leaves is what it left when init waited in place.
-# The last is waited for in late-fs, where a vendor script mounts /data (latemount): init runs the scripts of
-# /system/etc/init first in every trigger, so nothing mounts /data before this wait is over.
+# leave a wiped /data to be formatted whole. It is waited for in fs, so that post-fs, whose conditions init reads as
+# it comes to it, sees the property. The journal is waited for in late-fs, where a vendor script mounts /data
+# (latemount): init runs the scripts of /system/etc/init first in every trigger, so nothing mounts /data before this
+# wait is over. Each program opens the partition for itself alone, and the second begins after the first has ended.
 #
 # A program that fails says so in the kernel's log and ends, and the start goes on, as it did. The waits end in
 # every case: init says "running" once a service has started and "stopped" once it has ended, but neither for one
@@ -39,12 +44,9 @@ on init
 on fs
     wait_for_prop init.svc.dsa_data_template stopped
     setprop init.svc.dsa_data_journal stopped
+
+on post-fs && property:vendor.dsa.data_journal=1
     start dsa_data_journal
 
-on post-fs
-    wait_for_prop init.svc.dsa_data_journal stopped
-    setprop init.svc.dsa_data_itable stopped
-    start dsa_data_itable
-
 on late-fs
-    wait_for_prop init.svc.dsa_data_itable stopped
+    wait_for_prop init.svc.dsa_data_journal stopped

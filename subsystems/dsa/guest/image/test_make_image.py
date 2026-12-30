@@ -152,16 +152,14 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("noinit_itable", data[3].split(","))
         self.assertIn(" ".join([data[0], make_image.HOSTED_DATA_LOWER, *data[2:]]), make_image.hosted_fstab(fstab))
         rc = (here / "dsa-channeld.rc").read_text()
-        helper = rc[rc.index("service dsa_data_itable"):]
+        helper = rc[rc.index("service dsa_data_template"):]
         helper = helper[:helper.index("\n\n")]
-        self.assertIn("/vendor/bin/dsa-channeld --data-itable", helper)
         self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
         self.assertIn("user root", helper)
         self.assertIn("oneshot", helper)
-        # Before late-fs, where /data (latemount) is mounted, and waited for. No stop of the VM
-        # unmounts /data, so the journal is replayed first, by Android's e2fsck in the fsck
-        # domain, or the helper would never find the file system clean.
-        # dsa-data-disk.rc keeps the order (test_nfr4_data_s_disk_is_ready_before_data_is_mounted).
+        # The program that looks at the partition's start does it, when /data was unmounted cleanly
+        # (channeld's tests/data_checkpoint.rs). dsa-data-disk.rc keeps the order
+        # (test_nfr4_data_s_disk_is_ready_before_data_is_mounted).
         self.assertNotRegex(rc, r"(?m)^\s+(exec|exec_start|start) .*(e2fsck|dsa_data_itable)")
         cil = (here / "sepolicy" / "channeld.cil").read_text()
         rules = [
@@ -189,10 +187,9 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertEqual([line for line in kept.splitlines() if "by-name/userdata" in line], [own])
         source = (here.parent / "channeld" / "src" / "ext4_groups.rs").read_text()
         self.assertIn("pub const BLKDISCARD: u32 = 0x1277;", source)
-        self.assertIn('pub const MODE: &str = "--data-itable";', source)
         self.assertIn('pub const USERDATA: &str = "/dev/block/by-name/userdata";', source)
         main = (here.parent / "channeld" / "src" / "main.rs").read_text()
-        self.assertIn("Device::open_unmounted(ext4_groups::system::USERDATA)", main)
+        self.assertIn("Device::open_unmounted(USERDATA)", main)
 
     # The types the /data template names, in each supported release's platform policy.
     TEMPLATE_TYPES_BY_ANDROID = {
@@ -231,8 +228,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn('pub const TEMPLATE: &str = "/vendor/etc/dsa/userdata-8g.img";', source)
 
     def test_nfr9_the_data_template_is_laid_before_data_is_mounted(self):
-        # Before the journal replay and the inode table helper, in that helper's domain, which may
-        # open the partition, read its size and the template. /data's ext4 holds only names and
+        # Before the journal replay, in a domain which may open the partition, read its size and the template. /data's ext4 holds only names and
         # attributes, so a wiped /data gets the template's 128 MiB journal, not one mke2fs sizes
         # after the volume.
         here = Path(__file__).parent
@@ -4476,6 +4472,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.GOOGLE_DEVICE_ID_PROPERTY_CONTEXT + "\n"
             + make_image.SHELL_PROPERTY_CONTEXT + "\n"
             + make_image.NETWORK_PROGRAMS_PROPERTY_CONTEXT + "\n"
+            + make_image.DATA_JOURNAL_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.GAPPS_COMPILE_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.APP_MEMORY_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.ADB_KEY_PROPERTY_CONTEXTS.values())
@@ -10198,7 +10195,8 @@ on post-fs-data
                 running = None
         self.assertIsNone(running, "/data would be mounted beside it")
         self.assertEqual([trigger for trigger, _ in make_image.DATA_DISK_SCRIPT],
-                         ["on init", "on fs", "on post-fs", "on late-fs"])
+                         ["on init", "on fs", f"on post-fs && property:{make_image.DATA_JOURNAL_PROPERTY}=1",
+                          "on late-fs"])
 
         def one(name, old, new):
             self.assertIn(old, files[name])
@@ -10212,12 +10210,18 @@ on post-fs-data
         self.assertIn("in its order", one(make_image.DATA_DISK_RC, "on init\n", "on early-init\n"))
         self.assertIn("in its order", one(make_image.DATA_DISK_RC, "on late-fs\n", "on post-fs-data\n"))
         self.assertIn("in its order", one(make_image.DATA_DISK_RC,
-                                          "    setprop init.svc.dsa_data_itable stopped\n", ""))
+                                          "    setprop init.svc.dsa_data_journal stopped\n", ""))
         self.assertIn("lacks", one(make_image.DATA_DISK_RC, "-E journal_only", "-E discard"))
+        # What /data was before an update is put back by vold first, and a clean /data has nothing to replay: the
+        # journal waits for the word of who looked, which is there before init reads post-fs's condition.
+        self.assertIn("in its order", one(make_image.DATA_DISK_RC,
+                                          "on post-fs && property:vendor.dsa.data_journal=1\n", "on post-fs\n"))
+        self.assertIn("in its order", one(make_image.DATA_DISK_RC,
+                                          "    wait_for_prop init.svc.dsa_data_template stopped\n", ""))
         self.assertIn("lacks", one(make_image.CHANNELD_RC, "--data-template\n", "--data\n"))
         vendor = "VENDOR/etc/init/init.cutf_cvm.rc"
         self.assertIn("mounts /data at \"on post-fs\"", one(vendor, "on late-fs", "on post-fs"))
-        self.assertIn("runs dsa_data_itable", one(vendor, "on fs\n", "on fs\n    exec_start dsa_data_itable\n"))
+        self.assertIn("runs dsa_data_journal", one(vendor, "on fs\n", "on fs\n    exec_start dsa_data_journal\n"))
         # A script of the system's comes before the wait, or may.
         system = {"SYSTEM/etc/init/a.rc": "on late-fs\n    mount_all /vendor/etc/fstab --late\n"}
         self.assertEqual(len(problems(**system)), 1)
@@ -10229,6 +10233,78 @@ on post-fs-data
         without = {name: text for name, text in files.items() if name != make_image.DATA_DISK_RC}
         self.assertIn("is missing", make_image.data_disk_problems(
             list(without), lambda name: without[name].encode())[0])
+
+    def test_nfr5_the_boot_goes_on_whatever_becomes_of_the_programs_on_data_s_disk(self):
+        # As init does it: a trigger's condition is read when init comes to the trigger, a service that has started
+        # is "running" and then "stopped" however it ends, and nothing is said of one that cannot be started.
+        script = (Path(__file__).parent / "dsa-data-disk.rc").read_text()
+        asked = f"property:{make_image.DATA_JOURNAL_PROPERTY}=1"
+
+        def boot(script, template, journal, asks):
+            """The services that ran, or the wait that holds the boot for ever. `template` and `journal` say what
+            becomes of each: "cannot start", "dies" or "ends"; `asks` whether the template's sets the property."""
+            properties, ran = {}, []
+            for trigger, commands in make_image.rc_sections(script):
+                if not trigger.startswith("on "):
+                    continue
+                if any(properties.get(part.removeprefix("property:").split("=")[0]) != part.split("=")[1]
+                       for part in trigger.split() if part.startswith("property:")):
+                    continue
+                for command in commands:
+                    name, *words = command.split()
+                    if name == "setprop":
+                        properties[words[0]] = words[1]
+                    elif name == "wait_for_prop":
+                        if properties.get(words[0]) != words[1]:
+                            return command
+                    else:
+                        self.assertEqual(name, "start", command)
+                        becomes = {"dsa_data_template": template, "dsa_data_journal": journal}[words[0]]
+                        if becomes == "cannot start":
+                            continue
+                        ran.append(words[0])
+                        properties[f"init.svc.{words[0]}"] = "stopped"
+                        if words[0] == "dsa_data_template" and becomes == "ends" and asks:
+                            properties[make_image.DATA_JOURNAL_PROPERTY] = "1"
+            return ran
+
+        self.assertIn(asked, script)
+        # Nothing to replay, or a partition that vold has to put back first: the property is not set.
+        self.assertEqual(boot(script, "ends", "ends", False), ["dsa_data_template"])
+        # A journal to replay, by a program that ends well, one that dies, and one init cannot start.
+        for journal in ["ends", "dies"]:
+            self.assertEqual(boot(script, "ends", journal, True), ["dsa_data_template", "dsa_data_journal"])
+        self.assertEqual(boot(script, "ends", "cannot start", True), ["dsa_data_template"])
+        # Who looks at the partition is not there, or dies: nobody asked for the journal.
+        self.assertEqual(boot(script, "dies", "ends", True), ["dsa_data_template"])
+        self.assertEqual(boot(script, "cannot start", "ends", True), [])
+        # Without what the script says itself, each of them would hold the boot.
+        for service, case in [("dsa_data_template", ("cannot start", "ends", True)),
+                              ("dsa_data_journal", ("ends", "cannot start", True)),
+                              ("dsa_data_journal", ("ends", "ends", False))]:
+            unsaid = script.replace(f"    setprop init.svc.{service} stopped\n", "")
+            self.assertEqual(boot(unsaid, *case), f"wait_for_prop init.svc.{service} stopped")
+
+    def test_fr51_only_who_looked_at_the_partition_has_its_journal_replayed(self):
+        here = Path(__file__).parent
+        self.assertIn(make_image.DATA_JOURNAL_PROPERTY_CONTEXT,
+                      make_image.update_vendor_property_contexts("").splitlines())
+        rules = [line for sd in (here / "sepolicy").glob("*.cil")
+                 for line in sd.read_text().splitlines() if not line.lstrip().startswith(";")]
+        setters = re.findall(r"\(allow\s+(\S+)\s+dsa_data_journal_prop\s+\(\s*property_service\s+\(([^)]*)\)",
+                             "\n".join(rules))
+        self.assertEqual(setters, [("dsa_data_itable", "set")])
+        # The program and the script mean the same property.
+        source = (here.parent / "channeld/src/data_checkpoint.rs").read_text()
+        self.assertIn(f'JOURNAL_PROPERTY: &str = "{make_image.DATA_JOURNAL_PROPERTY}"', source)
+        # No other script starts it or sets the property.
+        for script in here.glob("*.rc"):
+            if script.name == "dsa-data-disk.rc":
+                continue
+            for _, commands in make_image.rc_sections(script.read_text()):
+                for command in commands:
+                    self.assertNotIn(command, ["start dsa_data_journal", "exec_start dsa_data_journal"], script.name)
+                    self.assertFalse(command.startswith(f"setprop {make_image.DATA_JOURNAL_PROPERTY}"), script.name)
 
     # The part of aconfigd.rc that each Android release runs at post-fs, and Android 17 at early-init too.
     FLAGS_16 = """\
@@ -10257,7 +10333,7 @@ on early-init
                 self.assertEqual(dict(sections)["on post-fs"], [
                     "mkdir /metadata/aconfig/boot 0775 root system",
                     "setprop init.svc.system_aconfigd_platform_init stopped", "start system_aconfigd_platform_init"])
-                # Android 17 has the flags there for the programs of early-init, which init goes on waiting for.
+                # What Android 17 runs at early-init has a test of its own.
                 self.assertEqual("on early-init" in dict(sections), android == "17")
                 self.assertEqual([s for s in sections if s[0] != "on post-fs"],
                                  [s for s in make_image.rc_sections(flags_rc) if s[0] != "on post-fs"])
@@ -10285,11 +10361,45 @@ on early-init
         self.assertFalse(make_image.flags_go_beside(""))
         self.assertEqual(make_image.with_flags_beside(other), other)
 
+    def test_nfr4_the_early_flags_are_there_before_the_first_service_starts(self):
+        first = "\non init\n    chmod 0660 /sys/power/state\n    start logd\n    start lmkd\n"
+        init = make_image.with_self_tests_beside(make_image.with_work_beside(self.WAITED_17 + first, True))
+        self.assertTrue(make_image.early_flags_go_beside(self.FLAGS_17, init))
+        flags = make_image.with_flags_beside(self.FLAGS_17, True)
+        self.assertEqual(make_image.with_flags_beside(flags, True), flags)
+        self.assertEqual(dict(make_image.rc_sections(flags))["on early-init"], [
+            "mkdir /metadata/aconfig/boot 0775 root system",
+            "setprop init.svc.early_system_aconfigd_platform_init stopped",
+            "start early_system_aconfigd_platform_init"])
+        waited = make_image.with_early_flags_waited(init)
+        self.assertEqual(make_image.with_early_flags_waited(waited), waited)
+        self.assertEqual(dict(make_image.rc_sections(waited))["on init"], [
+            "chmod 0660 /sys/power/state", "wait_for_prop init.svc.early_system_aconfigd_platform_init stopped",
+            "start logd", "start lmkd"])
+
+        def problems(init, flags):
+            files = {make_image.INIT_RC: init.encode(), make_image.FLAGS_RC: flags.encode()}
+            return make_image.work_beside_problems(list(files), files.__getitem__)
+
+        self.assertEqual(problems(waited, flags), [])
+        self.assertIn("without waiting", problems(init, flags)[0])
+        self.assertIn("in place", problems(init, make_image.with_flags_beside(self.FLAGS_17))[0])
+        self.assertIn("for ever", problems(waited, make_image.with_flags_beside(self.FLAGS_16))[0])
+        unsaid = flags.replace("    setprop init.svc.early_system_aconfigd_platform_init stopped\n", "")
+        self.assertIn("for ever", problems(waited, unsaid)[0])
+        # Android 16 runs none that early, and an init.rc that does not say where its first service starts is waited
+        # with as before.
+        self.assertFalse(make_image.early_flags_go_beside(self.FLAGS_16, init))
+        self.assertFalse(make_image.early_flags_go_beside(self.FLAGS_17, self.WAITED_17))
+        with self.assertRaises(ValueError):
+            make_image.with_early_flags_waited(self.WAITED_17)
+
     def test_nfr4_an_image_is_made_whose_flags_script_comes_before_init_rc_or_after(self):
         # A member that was copied into the new archive cannot be read from the old one any more, and what
         # init.rc waits for depends on the other script. The whole way from one archive to the other, therefore.
         for android, flags_rc, waited in [("16", self.FLAGS_16, self.WAITED_16), ("17", self.FLAGS_17, self.WAITED_17)]:
-            scripts = {make_image.FLAGS_RC: flags_rc, make_image.INIT_RC: waited + self.ANDROID_17_INIT_RC}
+            first = "\non init\n    start logd\n"
+            scripts = {make_image.FLAGS_RC: flags_rc, make_image.INIT_RC: waited + self.ANDROID_17_INIT_RC + first}
             for names in (list(scripts), list(reversed(scripts))):
                 with self.subTest(android=android, first=names[0]), tempfile.TemporaryDirectory() as tmp:
                     source, modified = Path(tmp) / "target-files.zip", Path(tmp) / "modified.zip"
@@ -10306,15 +10416,60 @@ on early-init
                     make_image.modify(source, modified, channeld=daemon)
                     with zipfile.ZipFile(modified) as archive:
                         self.assertEqual(archive.read(make_image.FLAGS_RC).decode(),
-                                         make_image.with_flags_beside(flags_rc))
+                                         make_image.with_flags_beside(flags_rc, android == "17"))
                         sections = make_image.rc_sections(archive.read(make_image.INIT_RC).decode())
                         late = next(commands for trigger, commands in sections if trigger == "on late-fs")
                         self.assertIn("wait_for_prop init.svc.system_aconfigd_platform_init stopped",
                                       late[:late.index("class_start early_hal")])
+                        self.assertEqual("wait_for_prop init.svc.early_system_aconfigd_platform_init stopped" in
+                                         [command for _, commands in sections for command in commands],
+                                         android == "17")
                         self.assertEqual(archive.read(make_image.DATA_DISK_RC),
                                          Path(make_image.__file__).with_name("dsa-data-disk.rc").read_bytes())
                         self.assertIn("system/etc/init/dsa-data-disk.rc 0 0 644 capabilities=0x0",
                                       archive.read(make_image.SYSTEM_FS_CONFIG).decode().splitlines())
+
+    def test_nfr4_init_runs_no_program_that_only_turns_off_a_demonstration_apex(self):
+        # As the base device's is: libbase's words around the one property and its value.
+        demo = b"\x7fELF\0libbase.so\0ro.boot.vendor.apex.com.google.cf.disabled\0none\0"
+        own = demo + b"ro.boot.vendor.apex.com.android.hardware.gnss\0"
+        self.assertTrue(make_image.only_turns_off_the_demo_apex(demo))
+        self.assertFalse(make_image.only_turns_off_the_demo_apex(own))
+        self.assertFalse(make_image.only_turns_off_the_demo_apex(b"\x7fELF"))
+
+        def early_init(program):
+            with tempfile.TemporaryDirectory() as tmp:
+                source, modified = Path(tmp) / "target-files.zip", Path(tmp) / "modified.zip"
+                with zipfile.ZipFile(source, "w") as archive:
+                    archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
+                    archive.writestr(make_image.INIT_RC, self.WAITED_17 + self.ANDROID_17_INIT_RC)
+                    if program is not None:
+                        archive.writestr(make_image.DEVICE_CONFIG, program)
+                make_image.modify(source, modified)
+                with zipfile.ZipFile(modified) as archive:
+                    sections = make_image.rc_sections(archive.read(make_image.INIT_RC).decode())
+            return [line for trigger, lines in sections if trigger == "on early-init" for line in lines]
+
+        without, kept = early_init(demo), early_init(own)
+        self.assertNotIn(make_image.DEVICE_CONFIG_RUN, without)
+        # Nothing else goes with it, and a program that says more runs where it did.
+        self.assertEqual([line for line in kept if line != make_image.DEVICE_CONFIG_RUN], without)
+        self.assertLess(kept.index(make_image.DEVICE_CONFIG_RUN), kept.index("exec_start apexd-bootstrap"))
+        self.assertIn(make_image.DEVICE_CONFIG_RUN, early_init(None))
+
+        def problems(program, init_rc):
+            files = {make_image.INIT_RC: init_rc.encode(), make_image.DEVICE_CONFIG: program}
+            return [p for p in make_image.work_beside_problems(set(files), files.__getitem__)
+                    if make_image.DEVICE_CONFIG in p]
+
+        self.assertEqual(len(problems(demo, self.ANDROID_17_INIT_RC)), 1)
+        self.assertEqual(problems(own, self.ANDROID_17_INIT_RC), [])
+        self.assertEqual(problems(demo, make_image.without_demo_config(self.ANDROID_17_INIT_RC)), [])
+        # The kernel command line turns the APEX off in its place.
+        for with_ours in (False, True):
+            words = make_image.kernel_cmdline("blkdevparts=x:1@0(misc)", hwcomposer=with_ours, camera=with_ours,
+                                              keymint=with_ours).split()
+            self.assertEqual(words.count("androidboot.vendor.apex.com.google.cf.disabled=none"), 1)
 
     def test_nfr5_no_code_of_a_module_runs_before_keymint_has_the_modules_hashes(self):
         # Android says why in init.rc: a module's code could interfere in the measurement of the modules.
@@ -13038,7 +13193,7 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
                 sections.insert(0, ("on post-fs-data", make_image.CACERTS_START))
             waits += sum(c.startswith("wait_for_prop init.svc.dsa_") for _, commands in sections for c in commands)
             self.assertEqual(make_image.endless_waits(script.name, sections), [])
-        self.assertEqual(waits, 6)
+        self.assertEqual(waits, 5)
         for text in ["on a\n    start dsa_x\non b\n    wait_for_prop init.svc.dsa_x stopped\n",
                      "on a\n    start dsa_x\n    setprop init.svc.dsa_x stopped\n"
                      "on b\n    wait_for_prop init.svc.dsa_x stopped\n"]:

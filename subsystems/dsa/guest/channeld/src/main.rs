@@ -6,7 +6,6 @@
 //!     dsa-channeld --apk-hashes
 //!     dsa-channeld --memory-report
 //!     dsa-channeld --page-cache-files
-//!     dsa-channeld --data-itable
 //!     dsa-channeld --data-template
 //!     dsa-channeld --data-fill
 //!
@@ -23,10 +22,10 @@
 //! With `--memory-report` it only writes what the guest kernel's memory is made of (as root,
 //! when the shell asks) and exits. With `--page-cache-files`, which the memory report runs, it
 //! only writes to standard output what the page cache holds of each file and loop device, and
-//! exits. With `--data-itable` (as root, before `/data` is mounted) it only gives back the
-//! zeroed, unused part of `/data`'s inode tables (`ext4_groups`) and exits. With
-//! `--data-template` (as root, before `/data` is mounted) it only lays the small ext4 the image
-//! carries on a wiped `/data` partition (`data_template`), and exits.
+//! exits. With `--data-template` (as root, before `/data` is mounted) it only lays the small ext4
+//! the image carries on a wiped `/data` partition (`data_template`), or gives back the zeroed,
+//! unused part of the inode tables of one that was unmounted cleanly (`ext4_groups`), or has init
+//! replay the journal of one that was not, and exits.
 //! With `--data-fill` (as root, after `/data` is mounted) it only grows `/data`'s file system to
 //! its partition (`data_fill`), and exits.
 //! Messages go to standard error, which init sends to the kernel log.
@@ -737,21 +736,15 @@ mod daemon {
         if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::apk_hashes::MODE) {
             return dsa_guest_channeld::apk_hashes::run(&say_line);
         }
-        if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::ext4_groups::MODE) {
-            use dsa_guest_channeld::ext4_groups::{self, system::Device};
-            // Runs before /data is mounted (dsa-channeld.rc); the open fails while it is.
-            return match Device::open_unmounted(ext4_groups::system::USERDATA) {
-                Ok(mut device) => ext4_groups::run(Ok(&mut device), &say_line),
-                Err(e) => ext4_groups::run(Err(e), &say_line),
-            };
-        }
         if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::data_template::MODE) {
+            use dsa_guest_channeld::data_checkpoint::JOURNAL_PROPERTY;
             use dsa_guest_channeld::data_template;
             use dsa_guest_channeld::ext4_groups::system::{Device, USERDATA};
             // Runs before /data is mounted (dsa-channeld.rc); the open fails while it is.
             return data_template::run(
                 || std::fs::File::open(data_template::TEMPLATE),
                 || Device::open_unmounted(USERDATA),
+                || set_property(JOURNAL_PROPERTY, "1"),
                 &say_line,
             );
         }

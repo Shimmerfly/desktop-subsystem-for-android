@@ -358,6 +358,51 @@ fn nfr9_zeroed_tables_are_discarded_past_their_used_inodes_and_lose_the_mark() {
     assert!(disk.discards.is_empty());
 }
 
+/// The one program that reads the partition before the mount: on a clean disk it gives the tables back itself, and
+/// has no journal replayed. One that was not unmounted, or in which the kernel found errors, it changes in
+/// nothing, and has its journal replayed.
+#[test]
+fn nfr4_only_a_disk_that_was_not_unmounted_has_its_journal_replayed() {
+    let looked = |disk: &mut Memory| {
+        let replayed = std::cell::Cell::new(false);
+        let ended = dsa_guest_channeld::data_template::run(
+            || -> io::Result<io::Empty> { panic!("the partition is not wiped") },
+            || Ok(disk),
+            || {
+                replayed.set(true);
+                Ok(())
+            },
+            &|_| {},
+        );
+        assert_eq!(ended, 0);
+        replayed.get()
+    };
+    let groups = vec![(5, BG_INODE_ZEROED); GROUPS as usize];
+    let mut clean = file_system(&groups, true);
+    assert!(!looked(&mut clean));
+    assert!(!clean.discards.is_empty() && clean.flushed);
+    clean.discards.clear();
+    clean.writes.clear();
+    assert!(!looked(&mut clean));
+    assert!(clean.discards.is_empty() && clean.writes.is_empty());
+
+    let mut recover = file_system(&groups, true);
+    // INCOMPAT_RECOVER: the journal holds what is not in its place yet.
+    recover
+        .write_at(SUPERBLOCK_OFFSET + 0x60, &4u32.to_le_bytes())
+        .unwrap();
+    recover.writes.clear();
+    let mut errors = file_system(&groups, true);
+    errors
+        .write_at(SUPERBLOCK_OFFSET + 0x3A, &3u16.to_le_bytes())
+        .unwrap();
+    errors.writes.clear();
+    for mut disk in [recover, errors, file_system(&groups, false)] {
+        assert!(looked(&mut disk));
+        assert!(disk.discards.is_empty() && disk.writes.is_empty());
+    }
+}
+
 /// The host's power is lost while the tables are given back. What is in use is there, every descriptor is one
 /// the kernel takes, and the next start does the rest.
 #[test]

@@ -5959,6 +5959,11 @@ SIGNING_ENDS = ["wait_for_prop odsign.key.done 1", "setprop keystore.boot_level 
 # need them after that is the keystore, which late-fs starts.
 FLAGS_RC = "SYSTEM/etc/init/aconfigd.rc"
 FLAGS_SERVICE = "system_aconfigd_platform_init"
+# Android 17's own run for them at early-init, and the first program that could ask for a flag after it: init.rc
+# starts the log before any other service. What early-init and init do until then is init's own work, and BoringSSL's
+# self tests, which ask for none.
+EARLY_FLAGS_SERVICE = "early_system_aconfigd_platform_init"
+FIRST_SERVICE = ("on init", "start logd")
 # What runs from an APEX that can be updated. None starts before the keystore gave KeyMint the hashes of the
 # modules: code of a module could otherwise say something else there of what the device runs.
 MODULE_HASH = "wait_for_prop keystore.module_hash.sent true"
@@ -5988,16 +5993,45 @@ def with_self_tests_beside(rc):
     return "\n".join(lines) + "\n"
 
 
-def with_flags_beside(flags_rc):
-    """The flags' script with init going on beside the program it waited for at post-fs. One that does not run it
-    there is returned as it is."""
+def early_flags_go_beside(flags_rc, init_rc):
+    """Whether init can go on beside the flags' program of early-init: it runs one there, and init.rc says where
+    the first service starts, which is where it has to be waited for."""
+    section, command = FIRST_SERVICE
+    return (any(trigger == "on early-init" and
+                {f"exec_start {EARLY_FLAGS_SERVICE}", f"start {EARLY_FLAGS_SERVICE}"} & set(commands)
+                for trigger, commands in rc_sections(flags_rc)) and
+            any(trigger == section and command in commands for trigger, commands in rc_sections(init_rc)))
+
+
+def with_early_flags_waited(init_rc):
+    """The system's init.rc with a wait for the flags' program of early-init right before the first service. One
+    that has it is returned as it is."""
+    wait = f"    wait_for_prop init.svc.{EARLY_FLAGS_SERVICE} stopped"
+    lines = init_rc.splitlines()
+    if wait in lines:
+        return init_rc
+    section = None
+    for at, line in enumerate(lines):
+        if line.startswith(("on ", "service ", "import ")):
+            section = line.strip()
+        elif (section, line.strip()) == FIRST_SERVICE:
+            lines.insert(at, wait)
+            return "\n".join(lines) + "\n"
+    raise ValueError(f'init.rc has no "{FIRST_SERVICE[1]}" to wait for the early flags before')
+
+
+def with_flags_beside(flags_rc, early=False):
+    """The flags' script with init going on beside the program it waited for at post-fs, and with `early` beside the
+    one it waited for at early-init. One that does not run them there is returned as it is."""
+    beside = {"on post-fs": FLAGS_SERVICE, **({"on early-init": EARLY_FLAGS_SERVICE} if early else {})}
     lines = []
     section = None
     for line in flags_rc.splitlines():
         if line.startswith(("on ", "service ", "import ")):
             section = line.strip()
-        if section == "on post-fs" and line.strip() == f"exec_start {FLAGS_SERVICE}":
-            lines += [f"    setprop init.svc.{FLAGS_SERVICE} stopped", f"    start {FLAGS_SERVICE}"]
+        service = beside.get(section)
+        if service and line.strip() == f"exec_start {service}":
+            lines += [f"    setprop init.svc.{service} stopped", f"    start {service}"]
         else:
             lines.append(line)
     return "\n".join(lines) + "\n"
@@ -6006,6 +6040,27 @@ def with_flags_beside(flags_rc):
 def flags_go_beside(flags_rc):
     """Whether [`with_flags_beside`] has init wait for the program later, so that init.rc has to."""
     return f"start {FLAGS_SERVICE}" in dict(rc_sections(with_flags_beside(flags_rc))).get("on post-fs", [])
+
+
+# Android 17 has a device's own program run before apexd's first start, to say which APEXes the device takes
+# (init_dev_config). The base device's does one thing, and to show how: it turns off an APEX that is there to be
+# turned off. init waited 65 ms for that. The kernel command line says the same, as it does of the other APEXes
+# (VENDOR_APEX_BOOTCONFIG), so init does not run a program that says nothing else.
+DEVICE_CONFIG = "VENDOR/bin/init_dev_config"
+DEVICE_CONFIG_RUN = "exec_start init_dev_config"
+DEMO_APEX_MODULE = "com.google.cf.disabled"
+DEMO_APEX_PROPERTY = f"ro.boot.vendor.apex.{DEMO_APEX_MODULE}"
+
+
+def only_turns_off_the_demo_apex(program):
+    """Whether the device's configuration program (its bytes) names the demonstration APEX's property and no
+    other. One that sets anything more has to run."""
+    return set(re.findall(rb"(?:ro|persist|sys|vendor|ctl|debug)\.[\w.]+", program)) == {DEMO_APEX_PROPERTY.encode()}
+
+
+def without_demo_config(init_rc):
+    """The system's init.rc with no wait for the device's configuration program."""
+    return "\n".join(line for line in init_rc.splitlines() if line.strip() != DEVICE_CONFIG_RUN) + "\n"
 
 
 def with_work_beside(init_rc, flags_beside=False):
@@ -6185,6 +6240,10 @@ def work_beside_problems(names, read):
         for section, command, service, *_ in WORK_BESIDE:
             if command in commands.get(section, []):
                 problems.append(f"init.rc waits for {service} in place ({command})")
+        if DEVICE_CONFIG_RUN in commands.get("on early-init", []) and DEVICE_CONFIG in names and \
+                only_turns_off_the_demo_apex(read(DEVICE_CONFIG)):
+            problems.append(f"init.rc waits for {DEVICE_CONFIG}, which only turns off an APEX that the kernel "
+                            "command line turns off")
         problems += [p for service in {entry[2] for entry in WORK_BESIDE}
                      for p in endless_waits(INIT_RC, sections, service)]
         late, before = (commands.get(section, []) for section in ("on post-fs-data", f"on {BEFORE_ZYGOTE}"))
@@ -6196,8 +6255,9 @@ def work_beside_problems(names, read):
         problems += endless_waits(INIT_RC, sections, CLASS_PATH)
         problems += module_code_problems(late)
         if FLAGS_RC in names:
-            problems += flags_problems(rc_sections(read(FLAGS_RC).decode(errors="replace")),
-                                       commands.get("on late-fs", []))
+            flags = read(FLAGS_RC).decode(errors="replace")
+            problems += flags_problems(rc_sections(flags), commands.get("on late-fs", []))
+            problems += early_flags_problems(flags, read(INIT_RC).decode(errors="replace"))
     return problems
 
 
@@ -6232,6 +6292,28 @@ def flags_problems(flags, late_fs):
                         "whose flags they read")
     if not starts and wait in late_fs:
         problems.append(f"init.rc waits for {FLAGS_SERVICE}, which nothing starts, for ever")
+    return problems
+
+
+def early_flags_problems(flags_rc, init_rc):
+    """What is wrong with how init waits for the flags' program of early-init."""
+    early = [command for trigger, commands in rc_sections(flags_rc) if trigger == "on early-init" for command in commands]
+    section, first = FIRST_SERVICE
+    init = [command for trigger, commands in rc_sections(init_rc) if trigger == section for command in commands]
+    ahead = init[:init.index(first)] if first in init else []
+    starts, wait = f"start {EARLY_FLAGS_SERVICE}", f"wait_for_prop init.svc.{EARLY_FLAGS_SERVICE} stopped"
+    problems = []
+    if f"exec_start {EARLY_FLAGS_SERVICE}" in early and early_flags_go_beside(flags_rc, init_rc):
+        problems.append(f"{FLAGS_RC} waits for {EARLY_FLAGS_SERVICE} in place")
+    if starts in early:
+        if f"setprop init.svc.{EARLY_FLAGS_SERVICE} stopped" not in early[:early.index(starts)]:
+            problems.append(f"{FLAGS_RC} does not say that {EARLY_FLAGS_SERVICE} is stopped before its start, so one "
+                            "init cannot start holds the boot for ever")
+        if wait not in ahead:
+            problems.append(f"init.rc starts its first service without waiting for {EARLY_FLAGS_SERVICE}, whose "
+                            "flags a service may read")
+    elif wait in init:
+        problems.append(f"init.rc waits for {EARLY_FLAGS_SERVICE}, which nothing starts, for ever")
     return problems
 
 
@@ -6631,7 +6713,7 @@ CHANNELD_BINARY = "VENDOR/bin/dsa-channeld"
 CHANNELD_RC = "VENDOR/etc/init/dsa-channeld.rc"
 CHANNELD_CONTEXT = "/vendor/bin/dsa-channeld u:object_r:dsa_channeld_exec:s0"
 # /data's partition, which dsa-channeld reads (its group descriptors) and dsa-channeld
-# --data-itable changes before /data is mounted (dsa-channeld.rc). ueventd gives the device node the
+# --data-template changes before /data is mounted (dsa-channeld.rc). ueventd gives the device node the
 # label of its by-name link. A build whose vendor file_contexts already names the link keeps its
 # own line (a second one for the same path would conflict); one that has none gets this, since the
 # node would otherwise be block_device, which Android keeps to the kernel, init and recovery.
@@ -6644,21 +6726,23 @@ CHANNEL_MANIFEST = "VENDOR/etc/vintf/manifest/dsa-channel.xml"
 VENDOR_SERVICE_CONTEXTS = "VENDOR/etc/selinux/vendor_service_contexts"
 CHANNEL_SERVICE_CONTEXT = f"{CHANNEL_INSTANCE} u:object_r:dsa_channel_service:s0"
 # /data's disk made ready beside the start (dsa-data-disk.rc). What these programs do needs the order: the ext4 of a
-# wiped partition, the journal's replay, the inode tables, and only then the mount.
+# wiped partition or the inode tables of a clean one, the journal of any other, and only then the mount.
 DATA_DISK_RC = "SYSTEM/etc/init/dsa-data-disk.rc"
 DATA_DISK_SERVICES = {
-    CHANNELD_RC: ["service dsa_data_template /vendor/bin/dsa-channeld --data-template",
-                  "service dsa_data_itable /vendor/bin/dsa-channeld --data-itable"],
+    CHANNELD_RC: ["service dsa_data_template /vendor/bin/dsa-channeld --data-template"],
     DATA_DISK_RC: ["service dsa_data_journal /system/bin/e2fsck -y -E journal_only /dev/block/by-name/userdata"],
 }
+# dsa-channeld --data-template sets this to 1 when /data was not unmounted cleanly, and never while the partition holds
+# what /data was before an update: vold has to put that back before anything else writes there (data_checkpoint.rs).
+DATA_JOURNAL_PROPERTY = "vendor.dsa.data_journal"
+DATA_JOURNAL_PROPERTY_CONTEXT = f"{DATA_JOURNAL_PROPERTY} u:object_r:dsa_data_journal_prop:s0 exact bool"
 DATA_DISK_SCRIPT = [
     # Not at early-init: the partition's node may not be there before init, which waits for ueventd.
     ("on init", ["setprop init.svc.dsa_data_template stopped", "start dsa_data_template"]),
-    ("on fs", ["wait_for_prop init.svc.dsa_data_template stopped", "setprop init.svc.dsa_data_journal stopped",
-               "start dsa_data_journal"]),
-    ("on post-fs", ["wait_for_prop init.svc.dsa_data_journal stopped", "setprop init.svc.dsa_data_itable stopped",
-                    "start dsa_data_itable"]),
-    ("on late-fs", ["wait_for_prop init.svc.dsa_data_itable stopped"]),
+    # The property is read when init comes to post-fs, so the program that sets it has ended in fs.
+    ("on fs", ["wait_for_prop init.svc.dsa_data_template stopped", "setprop init.svc.dsa_data_journal stopped"]),
+    (f"on post-fs && property:{DATA_JOURNAL_PROPERTY}=1", ["start dsa_data_journal"]),
+    ("on late-fs", ["wait_for_prop init.svc.dsa_data_journal stopped"]),
 ]
 # KeyMint's root key from the host: dsa-channeld --keymint-key, which dsa-channeld.rc defines,
 # writes it to a tmpfs folder that a system script makes and starts it for on init (as init:
@@ -7956,7 +8040,8 @@ def update_vendor_property_contexts(text):
         lines.append(GOOGLE_DEVICE_ID_PROPERTY_CONTEXT)
     for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS,
                           **ADB_KEY_PROPERTY_CONTEXTS, **MEDIA_METRICS_PROPERTY_CONTEXTS,
-                          NETWORK_PROGRAMS_PROPERTY: NETWORK_PROGRAMS_PROPERTY_CONTEXT}.items():
+                          NETWORK_PROGRAMS_PROPERTY: NETWORK_PROGRAMS_PROPERTY_CONTEXT,
+                          DATA_JOURNAL_PROPERTY: DATA_JOURNAL_PROPERTY_CONTEXT}.items():
         if not any(line.split()[:1] == [name] for line in lines):
             lines.append(context)
     return "\n".join(lines) + "\n"
@@ -8505,7 +8590,7 @@ def data_disk_problems(names, read):
     """Returns what an image lacks for /data's disk to be ready, step by step, before /data is mounted."""
     if DATA_DISK_RC not in names:
         return [f"{DATA_DISK_RC} is missing, so a new /data is formatted as large as the host's volume and a journal "
-                "is not replayed before the inode tables are looked at"]
+                "that was not unmounted has all of it checked"]
     problems = []
     for name, services in DATA_DISK_SERVICES.items():
         sections = dict(rc_sections(read(name).decode(errors="replace"))) if name in names else {}
@@ -8516,8 +8601,8 @@ def data_disk_problems(names, read):
                 problems.append(f"{name} would run {service.split()[1]} at other times than {DATA_DISK_RC} says")
     sections = rc_sections(read(DATA_DISK_RC).decode(errors="replace"))
     if [section for section in sections if section[0].startswith("on ")] != DATA_DISK_SCRIPT:
-        problems.append(f"{DATA_DISK_RC} does not make /data's disk ready in its order: the template, the journal, "
-                        "the inode tables, and the wait for them in late-fs")
+        problems.append(f"{DATA_DISK_RC} does not make /data's disk ready in its order: the template, the journal "
+                        "when there is one to replay, and the wait for it in late-fs")
     problems += endless_waits(DATA_DISK_RC, sections)
     for name in names:
         # The scripts init reads: any other file by this name is nobody's.
@@ -8531,7 +8616,7 @@ def data_disk_problems(names, read):
                         "fstab.postinstall") and (trigger != "on late-fs" or name.startswith("SYSTEM/")):
                     problems.append(f"{name} mounts /data at \"{trigger}\", which may be before its disk is ready")
                 if name != DATA_DISK_RC and words[0] in ("start", "restart", "exec_start") and (
-                        words[-1] in ("dsa_data_template", "dsa_data_journal", "dsa_data_itable")):
+                        words[-1] in ("dsa_data_template", "dsa_data_journal")):
                     problems.append(f"{name} runs {words[-1]} at \"{trigger}\", beside what {DATA_DISK_RC} does")
     return problems
 
@@ -9180,6 +9265,10 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     and cellular_app_member(apk) is None}
         # Read here for the same reason: init.rc is changed by it, and is copied after it.
         flags_rc = zin.read(FLAGS_RC).decode() if FLAGS_RC in names else ""
+        early_flags = INIT_RC in names and early_flags_go_beside(flags_rc, zin.read(INIT_RC).decode())
+        demo_config = DEVICE_CONFIG in names and only_turns_off_the_demo_apex(zin.read(DEVICE_CONFIG))
+        if DEVICE_CONFIG in names and not demo_config:
+            print(f"{DEVICE_CONFIG} says more than the base device's did, so init runs it and waits for it")
         # The apps of a boot with the computer's SIM, from where the build has them to where only
         # such a boot finds them.
         cellular_members = {name: target for name in sorted(names) if (target := cellular_app_member(name))}
@@ -9425,9 +9514,13 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             if name.split("/", 1)[0] in PARTITION_DIRS and name.endswith((".apex", ".capex")):
                 data = with_host_paged_payload(data, name, names, otatools, Path(dest).parent, presigned)
             if name == INIT_RC:
+                if demo_config:
+                    data = without_demo_config(data.decode()).encode()
                 # The Widevine module's image, laid over /vendor/apex before apexd-bootstrap.
                 data = with_work_beside(with_self_tests_beside(with_widevine_early(data.decode())),
                                         flags_go_beside(flags_rc))
+                if early_flags:
+                    data = with_early_flags_waited(data)
                 # The zygote starts before the network's BPF programs are loaded, where the
                 # framework's system_server waits for them.
                 data = with_zygote_first(
@@ -9436,7 +9529,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = with_cacerts_early(with_boot_told_first(data))
                 data = data.encode()
             elif name == FLAGS_RC:
-                data = with_flags_beside(data.decode()).encode()
+                data = with_flags_beside(data.decode(), early_flags).encode()
             elif SELF_TEST_RC.match(name):
                 data = with_self_tests_beside(data.decode()).encode()
             info.compress_type = zipfile.ZIP_STORED
@@ -12399,6 +12492,8 @@ def kernel_cmdline(partition_cmdline, hwcomposer=False, camera=False, keymint=Fa
     if keymint:
         # apexd activates none of a module's APEXes whose selection is "none".
         apexes = {**apexes, KEYMINT_APEX_MODULE: "none"}
+    # What the base device's configuration program would say (DEVICE_CONFIG).
+    apexes = {**apexes, DEMO_APEX_MODULE: "none"}
     return " ".join([
         # No audit=1, as on Android devices: SELinux denials reach logd's auditd without it.
         # With it, the kernel also audited every iptables change and BPF program load with

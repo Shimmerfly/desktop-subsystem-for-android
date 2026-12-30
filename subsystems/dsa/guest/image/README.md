@@ -25,7 +25,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-channeld.rc` | The service that runs the control channel daemon, and the trigger that drops the guest's caches when it asks |
 | `dsa-keymint-key.rc` | Makes the tmpfs folder for KeyMint's root key and starts the daemon's mode that fetches it from the host, on init |
 | `dsa-cacerts.rc` | Binds tmpfs copies of Android's system certificate folders over the originals before the zygote starts, so the daemon can add the root certificates the host added beside Android's |
-| `dsa-data-disk.rc` | Makes `/data`'s disk ready before `/data` is mounted (the template of a new one, the journal's replay, the inode tables), one after another beside the rest of the start |
+| `dsa-data-disk.rc` | Makes `/data`'s disk ready before `/data` is mounted (the template of a new one, the inode tables of a clean one, the journal of one that was not unmounted), beside the rest of the start |
 | `dsa-watchlist.rc` | Puts the hashes of the image's own apps where Android's network watchlist service looks for them, in place of any older ones, so it does not read every app |
 | `dsa-memory.rc` | Tunes the kernel's memory settings, keeps the base device's zram off, and hands the kernel's drivers the memory the host shares |
 | `dsa-display.rc` | Starts SurfaceFlinger, and so every app, at the density the boot names (the user's main monitor's) |
@@ -82,6 +82,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The VNDK APEXes (`com.android.vndk.v31` to `v34`) are removed. They hold the libraries of older
   Androids for a `/vendor` made for one of them, and the image's own `/vendor` names none.
   `check-image.py` refuses an image with a partition that does.
+- init does not run Android 17's `init_dev_config`, a program with which a device says before apexd's first
+  start which APEXes it takes. The base device's only turns off an APEX made to show that, and init waited
+  65 ms for it. The kernel command line turns the APEX off instead. A program that sets anything else is run.
 - `unavailable-features.xml` withdraws the Bluetooth features, so system_server does not
   start a Bluetooth stack that has no controller to talk to, and the UWB feature, so nothing
   waits for its removed HAL. It withdraws AiSeal too (`android.software.aiseal`): AiSeal runs
