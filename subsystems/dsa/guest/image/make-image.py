@@ -5247,7 +5247,8 @@ GPU_RESET_RULE = "(allow surfaceflinger debug_prop (property_service (set)))"
 # them when they are asked for. Without the rules they would run all the time, or an ended one
 # would never come back.
 ON_CALL_RULES = ["(allow servicemanager ctl_start_prop (property_service (set)))",
-                 "(allow servicemanager ctl_stop_prop (property_service (set)))"]
+                 "(allow servicemanager ctl_stop_prop (property_service (set)))",
+                 "(allow servicemanager binderfs_logs_proc (file (read open getattr)))"]
 
 # DSA's KeyMint, from the same Framework build: the nonsecure KeyMint service whose root key of
 # key blobs comes from the DSA host (dsa-channeld --keymint-key leaves it in
