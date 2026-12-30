@@ -94,20 +94,6 @@ static void say(const char *text)
 	call(WRITE, 1, (long)text, (long)length, 0, 0, 0);
 }
 
-static void say_number(const char *before, long number, const char *behind)
-{
-	char digits[24];
-	word at = sizeof(digits) - 1;
-
-	digits[at] = 0;
-	do
-		digits[--at] = (char)('0' + number % 10);
-	while (number /= 10);
-	say(before);
-	say(digits + at);
-	say(behind);
-}
-
 static void fail(const char *what)
 {
 	say("filters: failed: ");
