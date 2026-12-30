@@ -18,10 +18,7 @@ code waits for it (frameworks/av 0041).
 
 0060: mediaserver, media.swcodec and dsa-codec2 are three more, which start with the screen. The
 system server says again that the device rests when an app's process has ended (frameworks/base
-0060).
-
-0061: the media extractor and incidentd are two more. What they gave out is asked of the kernel's
-binder. Whether the patches apply to the pinned source is checked by
+0060). Whether the patches apply to the pinned source is checked by
 .github/scripts/framework/check-patches.sh in the framework build; these tests check what they
 change."""
 
@@ -258,26 +255,9 @@ class MediaTests(unittest.TestCase):
             self.assertIn("if (onCallDied && mDeviceRests) restOnCallServices();", source, android)
             self.assertIn("mDeviceRests = code == kDsaDeviceRests;", source, android)
 
-    def test_nfr1_the_extractor_and_incidentd_end_only_when_nobody_holds_what_they_gave_out(self):
-        self.assertEqual(changed(patch("android16", "0061"), "+"), changed(patch("android17", "0061"), "+"))
+    def test_nfr1_the_extractor_whose_use_is_not_seen_is_never_ended(self):
         for android in VERSIONS:
-            text = patch(android, "0061")
-            source = changed(text, "+")[SOURCE]
-            for name, program in (("media.extractor", "mediaextractor"), ("incident", "incidentd")):
-                self.assertIn(f'{{"{name}", "{program}", nullptr, true, true, true}},', source, android)
-            self.assertIn("if (!used && onCall.givesOut && holdsForOthers(it->second.ctx.debugPid)) {", source)
-            # A kernel that says nothing of the process is taken as if somebody held something.
-            asks = source[source.index("static bool holdsForOthers("):]
-            self.assertRegex(asks, r"ReadFileToString\([^{]+\{\n[^}]+return true;\n    \}")
-            self.assertIn("return !said;", asks, android)
-            # It is asked before the service is marked as ending, and what it holds keeps it.
-            self.assertLess(text.index("holdsForOthers(it->second"), text.index("if (!used) ended.push_back"))
-
-    def test_nfr1_native_code_that_only_checks_has_them_started(self):
-        for android in VERSIONS:
-            source = changed(patch(android, "0061"), "+")[SOURCE]
-            self.assertIn('{"media.player", "media", nullptr, true, false, true},', source, android)
-            self.assertIn("tryGetService(name, onCall != nullptr && onCall->startsOnCheck);", source, android)
+            self.assertNotIn("media.extractor", self._source(android), android)
 
     def test_nfr1_the_rest_is_told_again_when_a_process_has_ended_and_never_with_the_screen_on(self):
         self.assertEqual(changed(patch("android16", "0060", "frameworks/base"), "+"),

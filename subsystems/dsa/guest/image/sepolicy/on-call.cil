@@ -5,8 +5,3 @@
 ; (ctl.interface_start); it may now also set ctl.start and ctl.stop, by a service's name.
 (allow servicemanager ctl_start_prop (property_service (set)))
 (allow servicemanager ctl_stop_prop (property_service (set)))
-; Before it has the media extractor or incidentd ended, it reads what the kernel's binder says of
-; that process: whether anybody still holds an object the process gave out.
-(allow servicemanager binderfs_logs (dir (search)))
-(allow servicemanager binderfs_logs_proc (dir (search)))
-(allow servicemanager binderfs_logs_proc (file (read open getattr)))

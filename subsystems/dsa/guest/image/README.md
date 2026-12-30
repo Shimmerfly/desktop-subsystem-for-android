@@ -357,9 +357,8 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   last client has one. It also has init end `credstore`, the identity HAL and the boot HAL when
   the device rests (the screen has gone off, or a wake in Doze has ended) and nobody holds them,
   and start each again when somebody asks for it; the ClearKey HAL is one more. `gatekeeperd`,
-  `cameraserver`, the camera HAL, `mediaserver`, `media.swcodec`, `dsa-codec2`, the media extractor
-  and `incidentd` run with the screen in the same way: they start when the screen goes on. The last
-  two run on while anybody holds an object they gave out, which `servicemanager` reads from binderfs. A service that somebody still holds
+  `cameraserver`, the camera HAL, `mediaserver`, `media.swcodec` and `dsa-codec2` run with the
+  screen in the same way: they start when the screen goes on. A service that somebody still holds
   as the device rests ends when the holder's process does. The build's `libcamera2ndk` waits for
   `cameraserver` when it does not run. `sepolicy/on-call.cil` lets it. `servicemanager` says in
   the log which of them run on while the device rests, and how many hold each
