@@ -5,7 +5,7 @@
 #   shares.sh <kernel out> <file for what it says> <the kernel's program, after what limits its time>...
 #
 # The kernel has PROCESSORS processors, 4 if nothing is said, as a small computer has. When a change does not end the
-# kernel says what each processor's thread of the host is at, and this shows it.
+# kernel says what each hosted: processor  of the host is at, and this shows it.
 set -euo pipefail
 # Git Bash on Windows makes a path of its own of what looks like one, and this one is the guest's.
 export MSYS2_ARG_CONV_EXCL="rdinit="
@@ -18,7 +18,7 @@ status=0
 echo "the kernel's program ended with $status (124: it was still running when its time was up)"
 grep -a "^shares: \|shares: " "$said" || true
 if [ "$status" -ne 0 ] || ! grep -qaF "shares: every change ended, and every program went on" "$said"; then
-  grep -a "on the host\|processor's thread\|rcu: \|kernel's code: " "$said" | head -n 200 >&2 || true
+  grep -a "on the host\|hosted: processor \|rcu: \|kernel's code: " "$said" | head -n 200 >&2 || true
   echo "a change of a cgroup's share did not end, or a program did not go on: all of it is in $said" >&2
   exit 1
 fi
