@@ -1260,6 +1260,7 @@ pub fn default_starter(endpoint: Option<&str>) -> Option<Box<dyn ServiceStarter>
     {
         Some(Box::new(dsa_host_windows::scm::WindowsServiceStarter::new(
             "DsaHost",
+            "DSA",
             Duration::from_secs(30),
         )))
     }

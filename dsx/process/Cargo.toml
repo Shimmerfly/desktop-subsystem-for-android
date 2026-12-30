@@ -130,6 +130,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
     "Win32_System_IO",
+    # A service that is started when it is wanted.
+    "Win32_System_Services",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

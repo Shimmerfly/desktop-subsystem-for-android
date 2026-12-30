@@ -421,7 +421,9 @@ mod windows_host {
             return Ok(());
         }
         if start {
-            if let Err(why) = scm::WindowsServiceStarter::new(SERVICE, SERVICE_STOP_WAIT).start() {
+            if let Err(why) =
+                scm::WindowsServiceStarter::new(SERVICE, "DSA", SERVICE_STOP_WAIT).start()
+            {
                 eprintln!("{why}");
             }
             return Ok(());
@@ -453,7 +455,7 @@ mod windows_host {
         for why in dsa_host_windows::installer_actions::stop_dsa_programs(&folder) {
             eprintln!("{why}");
         }
-        scm::WindowsServiceStarter::new(SERVICE, Duration::from_secs(60)).start()?;
+        scm::WindowsServiceStarter::new(SERVICE, "DSA", Duration::from_secs(60)).start()?;
         for name in ["dsa-wm.exe", "dsa-tray.exe"] {
             for why in
                 dsa_host_windows::window_manager::start_for_signed_in_users(&folder.join(name))
