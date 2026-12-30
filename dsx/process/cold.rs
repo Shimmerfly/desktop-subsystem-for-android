@@ -39,7 +39,7 @@ pub(crate) fn may_go(known: Known, sounds: bool) -> bool {
     match known {
         Known::Said(State::Front | State::Noticed) => false,
         Known::Said(State::Unseen) => true,
-        Known::Said(State::Background | State::Cached) => !sounds,
+        Known::Said(State::Background | State::Away | State::Cached) => !sounds,
         Known::Ran(ran) => !ran && !sounds,
     }
 }
@@ -112,6 +112,7 @@ mod tests {
             assert!(may_go(Known::Said(State::Unseen), sounds));
             assert_eq!(may_go(Known::Said(State::Background), sounds), !sounds);
             assert_eq!(may_go(Known::Said(State::Cached), sounds), !sounds);
+            assert_eq!(may_go(Known::Said(State::Away), sounds), !sounds);
             assert!(!may_go(Known::Ran(true), sounds));
             assert_eq!(may_go(Known::Ran(false), sounds), !sounds);
         }

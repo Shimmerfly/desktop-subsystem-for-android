@@ -39,6 +39,7 @@
 //! - [`power`]: the host's power, sleep and memory pressure, which every guest follows, and
 //!   the hub that hands them to every guest's session.
 //! - [`host_name`]: the computer's name, which a guest of Linux's is called by.
+//! - [`proxied`]: whether the host's user goes through a proxy, for a guest that is told of nothing else.
 //! - [`print`]: the documents apps in the guest print, which the host prints, and
 //!   [`print_region`], what the memory of one looks like.
 //!   [`print_job`] is one job's line between the host's print dialog and the guest, and
@@ -94,6 +95,7 @@ pub mod print;
 pub mod print_job;
 pub mod print_link;
 pub mod print_region;
+pub mod proxied;
 pub mod render_gpu;
 pub mod renderer_memory;
 pub mod self_run;

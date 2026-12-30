@@ -77,7 +77,7 @@ impl Level {
     pub fn of(state: State, speed: Speed) -> Level {
         match (state, speed) {
             (State::Cached, _) => Level::Lowest,
-            (State::Background, _) | (_, Speed::Frugal) => Level::Low,
+            (State::Background | State::Away, _) | (_, Speed::Frugal) => Level::Low,
             (State::Front | State::Unseen, Speed::Usual) | (State::Noticed, _) => Level::Usual,
             (State::Front | State::Unseen, Speed::Full) => Level::Raised,
         }
@@ -104,6 +104,8 @@ mod tests {
         assert_eq!(Level::of(State::Front, Speed::Usual), Level::Usual);
         assert_eq!(Level::of(State::Background, Speed::Usual), Level::Low);
         assert_eq!(Level::of(State::Cached, Speed::Usual), Level::Lowest);
+        // So is one of whose windows the user sees none.
+        assert_eq!(Level::of(State::Away, Speed::Usual), Level::Low);
         // What works for all of them goes as those in front do.
         for speed in [Speed::Full, Speed::Usual, Speed::Frugal] {
             assert_eq!(
@@ -134,7 +136,7 @@ mod tests {
         // With the display off and no window, all of the guest saves power.
         assert!(Level::of(State::Front, Speed::Frugal).saves_power());
         for speed in [Speed::Full, Speed::Usual, Speed::Frugal] {
-            for state in [State::Background, State::Cached] {
+            for state in [State::Background, State::Away, State::Cached] {
                 assert!(Level::of(state, speed).saves_power(), "{state:?} {speed:?}");
             }
         }

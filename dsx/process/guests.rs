@@ -7368,7 +7368,10 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn state(&self, space: u64, state: State) {
-        self.says_states.store(true, Ordering::Relaxed);
+        // A guest that only says whose windows are away says nothing of its other processes.
+        if !matches!(state, State::Front | State::Away) {
+            self.says_states.store(true, Ordering::Relaxed);
+        }
         let Some(space) = self.space(space) else {
             return;
         };
@@ -8114,6 +8117,19 @@ mod tests {
         assert_eq!(left(), [8, 0]);
         guests.put_away(0);
         assert_eq!(left(), [0, 0], "it did not run since");
+    }
+
+    /// A distribution that says whose windows are away still says nothing of the others.
+    #[test]
+    fn x_fr17_an_app_that_is_put_away_leaves_the_rest_of_a_distribution_as_it_was() {
+        let guests = Guests::with_host(NoHost);
+        guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
+        let number = guests.open(0, 1).unwrap();
+        guests.state(number, State::Away);
+        guests.state(number, State::Front);
+        assert!(!guests.says_states.load(Ordering::Relaxed));
+        guests.state(number, State::Unseen);
+        assert!(guests.says_states.load(Ordering::Relaxed));
     }
 
     /// What the processes read between two words of the host is not to stay because the round for the

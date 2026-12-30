@@ -36,11 +36,13 @@ CFLAGS_used.o := -DCONFIG_HOSTED_TEST_PAGES_USED=1 -DCONFIG_DEBUG_LIST=1 -DCONFI
 obj-y += aside.o
 obj-$(CONFIG_CROSS_MEMORY_ATTACH) += process_vm.o
 obj-$(CONFIG_PAGE_REPORTING) += away.o let_go.o lists.o report.o shortage.o small.o stacks.o
-obj-$(CONFIG_HOSTED_PROCESS_STATES) += state.o
+obj-$(CONFIG_HOSTED_STATES) += state.o
+obj-$(CONFIG_HOSTED_SAID_STATES) += state_said.o
 obj-$(CONFIG_HOSTED_TEST_PROCESS_STATES) += state_test.o
-# The compile check builds both in a kernel without the option too.
-CFLAGS_state_test.o := -DCONFIG_HOSTED_PROCESS_STATES=1
-CFLAGS_state.o := -DCONFIG_HOSTED_PROCESS_STATES=1
+# The compile check builds these in a kernel without the option too.
+CFLAGS_state_test.o := -DCONFIG_HOSTED_STATES=1
+CFLAGS_state_said.o := -DCONFIG_HOSTED_STATES=1
+CFLAGS_state.o := -DCONFIG_HOSTED_STATES=1
 obj-$(CONFIG_HOSTED_TEST_RESIDENT) += resident.o
 ifeq ($(CONFIG_ANDROID_BINDER_IPC),y)
 obj-$(CONFIG_HOSTED_PROCESS_STATES) += calls.o

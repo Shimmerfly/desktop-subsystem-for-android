@@ -6,7 +6,8 @@
  *
  * The guest's own word is oom_score_adj. Android's activity manager writes it for each process
  * whenever its state changes, so nothing is added to the guest, and it is told once for each change
- * of what it means here.
+ * of what it means here. In a guest that writes it for other reasons it counts for nothing, and the
+ * programs that show the windows and play the sound say what they know (mm/state_said.c).
  *
  * A process that one in front waits for is in front too, for as long (mm/calls.c).
  *
@@ -86,7 +87,8 @@ static bool is_at_hand(struct mm_struct *mm)
 	return found;
 }
 
-static unsigned long state_of(const struct task_struct *task, struct mm_struct *mm)
+/* What oom_score_adj says. */
+static unsigned long rated(const struct task_struct *task, struct mm_struct *mm)
 {
 	short adj = READ_ONCE(task->signal->oom_score_adj);
 
@@ -97,6 +99,17 @@ static unsigned long state_of(const struct task_struct *task, struct mm_struct *
 	if (adj <= NOTICED_MOST)
 		return HOSTED_STATE_NOTICED;
 	return adj < CACHED_LEAST ? HOSTED_STATE_BACKGROUND : HOSTED_STATE_CACHED;
+}
+
+static unsigned long state_of(const struct task_struct *task, struct mm_struct *mm)
+{
+	unsigned long state = HOSTED_STATE_FRONT;
+
+	if (IS_ENABLED(CONFIG_HOSTED_PROCESS_STATES))
+		state = rated(task, mm);
+	if (hosted_in_front(state) && READ_ONCE(mm->context.away))
+		return HOSTED_STATE_AWAY;
+	return state;
 }
 
 /*
@@ -170,6 +183,8 @@ static void score_changed(void *data, struct task_struct *task)
 
 static int __init hosted_states_start(void)
 {
+	if (!IS_ENABLED(CONFIG_HOSTED_PROCESS_STATES))
+		return 0;
 	return register_trace_oom_score_adj_update(score_changed, NULL);
 }
 early_initcall(hosted_states_start);
