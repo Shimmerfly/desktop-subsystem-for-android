@@ -1,0 +1,43 @@
+Subject: BatteryService: start Settings for the battery's level only when it is charged
+
+The battery is the host computer's, and each percent it gains or loses is broadcast. Settings has a
+receiver for that in its manifest, so on a laptop its process started at each percent, also while
+the device rested, and stayed for half a minute or more. At rest on the PC that was a tenth of what
+all of Android's processes held.
+
+The receiver asks one thing of the broadcast: whether the battery is charged (full, or at 100), when
+it begins a new day of the battery usage it shows. At any other level it returns without doing more
+than noting the time for a bug report. So Settings is left out of the broadcast then. Every other
+receiver gets each one as before, and Settings gets the ones that count.
+
+Both versions make the same change. Applies to frameworks/base at
+45034f0663f960d9ee5fb0a101a4732b71f6e2f4 (Android 16).
+
+---
+diff --git a/services/core/java/com/android/server/BatteryService.java b/services/core/java/com/android/server/BatteryService.java
+--- a/services/core/java/com/android/server/BatteryService.java
++++ b/services/core/java/com/android/server/BatteryService.java
+@@ -1137,8 +1137,21 @@ public final class BatteryService extends SystemService {
+         intent.addFlags(Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND);
+         intent.putParcelableArrayListExtra(BatteryManager.EXTRA_EVENTS, events);
+ 
+-        mContext.sendBroadcastAsUser(intent, UserHandle.ALL,
+-                android.Manifest.permission.BATTERY_STATS);
++        // DSA: Settings takes this only when the battery is charged (BatteryStatus.isCharged), to
++        // begin a new day of its battery usage. Its process started at every percent for nothing.
++        final Bundle last = events.isEmpty() ? null : events.get(events.size() - 1);
++        final boolean charged = last == null
++                || last.getInt(BatteryManager.EXTRA_STATUS) == BatteryManager.BATTERY_STATUS_FULL
++                || last.getInt(BatteryManager.EXTRA_LEVEL) >= BATTERY_SCALE;
++        try {
++            ActivityManager.getService().broadcastIntentWithFeature(null, null, intent, null, null,
++                    android.app.Activity.RESULT_OK, null, null,
++                    new String[] {android.Manifest.permission.BATTERY_STATS}, null,
++                    charged ? null : new String[] {"com.android.settings"},
++                    AppOpsManager.OP_NONE, null, false, false, UserHandle.USER_ALL);
++        } catch (RemoteException e) {
++            throw e.rethrowFromSystemServer();
++        }
+         mLastBatteryLevelChangedSentMs = SystemClock.elapsedRealtime();
+     }
+ 

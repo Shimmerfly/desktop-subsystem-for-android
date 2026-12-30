@@ -364,6 +364,8 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   `cameraserver` when it does not run. `sepolicy/on-call.cil` lets it. `servicemanager` says in
   the log which of them run on while the device rests, and how many hold each
   (`logcat -d -s servicemanager`).
+- The framework's `services.jar` starts Settings for a change of the battery's level only when the
+  battery is charged, the one level its receiver does anything for.
 - The framework's `services.jar` lets go of `android.ext.services` when the device rests: the
   notification assistant is bound again by the next notification, which is posted without waiting
   for it and adjusted once it is there, and the text classifier by the next request.
