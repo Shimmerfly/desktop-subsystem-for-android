@@ -409,6 +409,8 @@ static void begins(bool changes_only)
 {
 	struct hosted_door *door = &current->thread.door;
 
+	/* What the calls before this one waited awake is over (asm/vdso/processor.h). */
+	hosted_stack_end()[-HOSTED_STACK_RELAXES] = 0;
 	door->owes = 0;
 	door->changes_only = changes_only;
 	door->lost = 0;
