@@ -89,6 +89,9 @@ struct Seat {
     asked: Mutex<Option<Asked>>,
     /// The processor's own thread, or the thread that has the number now.
     thread: Mutex<Option<Thread>>,
+    /// How often that thread was woken. A park may end without one.
+    #[cfg(test)]
+    wakes: AtomicU32,
 }
 
 impl Seat {
@@ -167,6 +170,8 @@ impl Seat {
     fn wake(&self) {
         let thread = self.thread.lock().unwrap_or_else(|held| held.into_inner());
         if let Some(thread) = &*thread {
+            #[cfg(test)]
+            self.wakes.fetch_add(1, Ordering::SeqCst);
             thread.unpark();
         }
     }
@@ -898,21 +903,19 @@ mod tests {
             seats.let_go(&lock, me);
             seat.word.store(0, Ordering::SeqCst);
             seats.got(0, &lock);
-            // One that was woken comes back at once.
-            let began = std::time::Instant::now();
-            std::thread::park_timeout(Duration::from_millis(200));
-            let woken = began.elapsed() < Duration::from_millis(100);
+            // Not by when a park of this thread is over: a park may end for no wake of its own.
+            let woken = seat.wakes.swap(0, Ordering::SeqCst);
             (lock.load(Ordering::SeqCst), woken)
         };
         let count = |passed: u32| COUNTS | passed << NEXT;
-        assert_eq!(wakes(me | SLEEPS), (SLEEPS, true));
+        assert_eq!(wakes(me | SLEEPS), (SLEEPS, 1));
         let held = SLEEPS | AWAKE | count(3);
-        assert_eq!(wakes(me | held), (held, false));
+        assert_eq!(wakes(me | held), (held, 0));
         let often = SLEEPS | AWAKE | count(WAKES);
-        assert_eq!(wakes(me | often), (often, true));
+        assert_eq!(wakes(me | often), (often, 1));
         // One that was made the next has the lock, whoever is awake.
         let next = me | SLEEPS | AWAKE | 1 << NEXT;
-        assert_eq!(wakes(next), (1 | SLEEPS | AWAKE, true));
+        assert_eq!(wakes(next), (1 | SLEEPS | AWAKE, 1));
     }
 
     /// One that takes the lock beside others that sleep counts that, and only the one that has waited
