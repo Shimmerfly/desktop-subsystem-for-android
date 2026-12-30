@@ -256,6 +256,13 @@ bool hosted_looked_long(int cpu)
 }
 EXPORT_SYMBOL(hosted_looked_long);
 
+#ifdef CONFIG_HOSTED_TEST_LOCK_WAIT
+unsigned int hosted_test_looks(int cpu)
+{
+	return READ_ONCE(per_cpu(hosted_looks.all, cpu));
+}
+#endif
+
 /*
  * Locks of tasks: a mutex, a semaphore. Who waits for one is switched away from, and its processor runs
  * something else, so nobody sleeps on the host for the holder. Before that it waits awake for as long as the

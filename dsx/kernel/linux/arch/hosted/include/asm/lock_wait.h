@@ -137,6 +137,8 @@ extern struct task_struct *hosted_test_sleeper, *hosted_slept_for;
  */
 #define HOSTED_OWNER_LOOKS	(HOSTED_RELAXES / 2)
 bool hosted_looked_long(int cpu);
+/* How often `cpu` looked at another processor so, as it counts itself. For kernel/lock_wait_test.c. */
+unsigned int hosted_test_looks(int cpu);
 #define vcpu_is_preempted	hosted_looked_long
 
 #endif
