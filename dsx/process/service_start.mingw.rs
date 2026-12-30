@@ -58,34 +58,33 @@ impl WindowsServiceStarter {
     /// [`WindowsServiceStarter::start`], for a service that ends by itself: one that is about to end is
     /// waited for, and started again.
     pub fn start_again(&self) -> Result<(), String> {
-        let service = open_service(&self.name, SERVICE_QUERY_STATUS)?;
-        let deadline = Instant::now() + self.timeout;
-        if query_state(&service, &self.name)? == SERVICE_STOP_PENDING
-            && !wait_for_state(
-                &self.name,
-                SERVICE_NOTIFY_STOPPED,
-                &Stop::new(),
-                Some(deadline),
-            )
-        {
+        self.start_again_in(&InWindows::open(&self.name, SERVICE_QUERY_STATUS)?)?;
+        self.start()
+    }
+
+    fn start_again_in(&self, service: &dyn Service) -> Result<(), String> {
+        let ends = service.status()?.dwCurrentState == SERVICE_STOP_PENDING;
+        if ends && !service.comes_to(SERVICE_NOTIFY_STOPPED, Instant::now() + self.timeout) {
             return Err(format!(
                 "timed out waiting for service {:?} to end",
                 self.name
             ));
         }
-        self.start()
+        Ok(())
     }
 
     pub fn start(&self) -> Result<(), String> {
-        let service = open_service(&self.name, SERVICE_START | SERVICE_QUERY_STATUS)?;
-        let state = query_state(&service, &self.name)?;
+        let rights = SERVICE_START | SERVICE_QUERY_STATUS;
+        self.start_in(&InWindows::open(&self.name, rights)?)
+    }
+
+    fn start_in(&self, service: &dyn Service) -> Result<(), String> {
+        let state = service.status()?.dwCurrentState;
         if state == SERVICE_RUNNING {
             return Ok(());
         }
         if state != SERVICE_START_PENDING {
-            // SAFETY: valid service handle, no arguments passed to start.
-            if unsafe { StartServiceW(service.0, 0, std::ptr::null()) } == 0 {
-                let err = std::io::Error::last_os_error();
+            if let Err(err) = service.start() {
                 if err.raw_os_error() == Some(ERROR_SERVICE_DISABLED as i32) {
                     return Err(format!(
                         "the service {:?} is held while setup replaces {}'s files; it starts \
@@ -99,15 +98,14 @@ impl WindowsServiceStarter {
             }
         }
         // The SCM says when the service runs or stops; the time limit bounds that one wait.
-        let deadline = Instant::now() + self.timeout;
         let settled = SERVICE_NOTIFY_RUNNING | SERVICE_NOTIFY_STOPPED;
-        if !wait_for_state(&self.name, settled, &Stop::new(), Some(deadline)) {
+        if !service.comes_to(settled, Instant::now() + self.timeout) {
             return Err(format!(
                 "timed out waiting for service {:?} to start",
                 self.name
             ));
         }
-        let status = status_of(&service, &self.name)?;
+        let status = service.status()?;
         if status.dwCurrentState == SERVICE_RUNNING {
             return Ok(());
         }
@@ -115,6 +113,45 @@ impl WindowsServiceStarter {
             "service {:?} stopped (exit code {})",
             self.name, status.dwWin32ExitCode
         ))
+    }
+}
+
+/// What a start asks of the service manager.
+trait Service {
+    fn status(&self) -> Result<SERVICE_STATUS, String>;
+    fn start(&self) -> std::io::Result<()>;
+    /// Whether the service comes to one of the states of `mask` before `deadline` ([`wait_for_state`]).
+    fn comes_to(&self, mask: u32, deadline: Instant) -> bool;
+}
+
+/// A service that Windows has.
+struct InWindows<'a> {
+    name: &'a str,
+    handle: OwnedScHandle,
+}
+
+impl<'a> InWindows<'a> {
+    fn open(name: &'a str, rights: u32) -> Result<Self, String> {
+        let handle = open_service(name, rights)?;
+        Ok(Self { name, handle })
+    }
+}
+
+impl Service for InWindows<'_> {
+    fn status(&self) -> Result<SERVICE_STATUS, String> {
+        status_of(&self.handle, self.name)
+    }
+
+    fn start(&self) -> std::io::Result<()> {
+        // SAFETY: valid service handle, no arguments passed to start.
+        match unsafe { StartServiceW(self.handle.0, 0, std::ptr::null()) } {
+            0 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
+
+    fn comes_to(&self, mask: u32, deadline: Instant) -> bool {
+        wait_for_state(self.name, mask, &Stop::new(), Some(deadline))
     }
 }
 
@@ -317,4 +354,149 @@ pub fn status_of(service: &OwnedScHandle, name: &str) -> Result<SERVICE_STATUS, 
 /// The state of the service `name` (`SERVICE_*`), which is open.
 pub fn query_state(service: &OwnedScHandle, name: &str) -> Result<u32, String> {
     Ok(status_of(service, name)?.dwCurrentState)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    /// A service that begins to start as it is asked to, and goes through its next states while somebody waits.
+    struct Fake {
+        state: Cell<u32>,
+        next: RefCell<VecDeque<u32>>,
+        /// What a start is answered with, where it is refused.
+        refuses: Option<u32>,
+        starts: Cell<u32>,
+        waits: Cell<u32>,
+    }
+
+    impl Fake {
+        fn new(state: u32, next: &[u32]) -> Fake {
+            Fake {
+                state: Cell::new(state),
+                next: RefCell::new(next.iter().copied().collect()),
+                refuses: None,
+                starts: Cell::default(),
+                waits: Cell::default(),
+            }
+        }
+
+        fn counts(&self) -> (u32, u32) {
+            (self.starts.get(), self.waits.get())
+        }
+    }
+
+    impl Service for Fake {
+        fn status(&self) -> Result<SERVICE_STATUS, String> {
+            Ok(SERVICE_STATUS {
+                dwCurrentState: self.state.get(),
+                dwWin32ExitCode: 7,
+                ..empty_status()
+            })
+        }
+
+        fn start(&self) -> std::io::Result<()> {
+            self.starts.set(self.starts.get() + 1);
+            let refused = |code: u32| std::io::Error::from_raw_os_error(code as i32);
+            if self.refuses != Some(ERROR_SERVICE_DISABLED) {
+                self.state.set(SERVICE_START_PENDING);
+            }
+            self.refuses.map_or(Ok(()), |code| Err(refused(code)))
+        }
+
+        fn comes_to(&self, mask: u32, _: Instant) -> bool {
+            self.waits.set(self.waits.get() + 1);
+            while state_bit(self.state.get()) & mask == 0 {
+                let Some(next) = self.next.borrow_mut().pop_front() else {
+                    return false;
+                };
+                self.state.set(next);
+            }
+            true
+        }
+    }
+
+    fn starter() -> WindowsServiceStarter {
+        WindowsServiceStarter::new("DsxTest", "DSX", LONG)
+    }
+
+    #[test]
+    fn x_fr41_a_service_that_does_not_run_is_started_once_and_waited_for() {
+        let service = Fake::new(SERVICE_START_PENDING, &[SERVICE_RUNNING]);
+        assert_eq!(starter().start_in(&service), Ok(()));
+        assert_eq!(service.counts(), (0, 1), "somebody else started it");
+        let service = Fake::new(SERVICE_STOPPED, &[SERVICE_RUNNING]);
+        assert_eq!(starter().start_in(&service), Ok(()));
+        assert_eq!(service.counts(), (1, 1));
+    }
+
+    #[test]
+    fn x_fr41_a_service_that_runs_is_neither_started_nor_waited_for() {
+        let service = Fake::new(SERVICE_RUNNING, &[]);
+        assert_eq!(starter().start_again_in(&service), Ok(()));
+        assert_eq!(starter().start_in(&service), Ok(()));
+        assert_eq!(service.counts(), (0, 0));
+    }
+
+    #[test]
+    fn x_fr41_a_service_that_is_about_to_end_is_started_after_it_ended() {
+        let service = Fake::new(SERVICE_STOP_PENDING, &[SERVICE_STOPPED]);
+        assert_eq!(starter().start_again_in(&service), Ok(()));
+        assert_eq!(service.state.get(), SERVICE_STOPPED);
+        assert_eq!(service.counts(), (0, 1));
+        let stuck = Fake::new(SERVICE_STOP_PENDING, &[]);
+        let why = starter().start_again_in(&stuck).unwrap_err();
+        assert!(why.contains("to end"), "{why}");
+    }
+
+    /// Two programs of the user's that ask at once: Windows tells the second that it runs.
+    #[test]
+    fn x_fr41_a_service_that_another_program_started_first_is_as_good() {
+        let mut service = Fake::new(SERVICE_STOPPED, &[SERVICE_RUNNING]);
+        service.refuses = Some(ERROR_SERVICE_ALREADY_RUNNING);
+        assert_eq!(starter().start_in(&service), Ok(()));
+        assert_eq!(service.counts(), (1, 1));
+    }
+
+    #[test]
+    fn x_fr41_a_service_that_does_not_come_says_why() {
+        let mut held = Fake::new(SERVICE_STOPPED, &[]);
+        held.refuses = Some(ERROR_SERVICE_DISABLED);
+        let why = starter().start_in(&held).unwrap_err();
+        assert!(why.contains("setup replaces DSX's files"), "{why}");
+        assert_eq!(held.counts(), (1, 0), "nobody waits for it");
+        let ends = Fake::new(SERVICE_START_PENDING, &[SERVICE_STOPPED]);
+        let why = starter().start_in(&ends).unwrap_err();
+        assert!(why.contains("exit code 7"), "{why}");
+        let stuck = Fake::new(SERVICE_START_PENDING, &[]);
+        let why = starter().start_in(&stuck).unwrap_err();
+        assert!(why.contains("timed out"), "{why}");
+    }
+
+    /// Windows' own service for calls between programs runs as long as Windows does.
+    #[test]
+    fn x_fr41_windows_says_the_state_of_a_service() {
+        const ALWAYS: &str = "RpcSs";
+        let comes = |mask, left| {
+            let deadline = Instant::now() + left;
+            wait_for_state(ALWAYS, mask, &Stop::new(), Some(deadline))
+        };
+        assert!(comes(SERVICE_NOTIFY_RUNNING, LONG));
+        assert!(!comes(SERVICE_NOTIFY_STOPPED, Duration::from_millis(1)));
+        let stop = Stop::new();
+        stop.stop();
+        assert!(!wait_for_state(ALWAYS, SERVICE_NOTIFY_STOPPED, &stop, None));
+    }
+
+    #[test]
+    fn x_fr41_a_service_that_is_not_registered_is_refused_at_once() {
+        let begun = Instant::now();
+        let none = WindowsServiceStarter::new("DsxNoSuchService", "DSX", LONG);
+        assert!(none.start().is_err() && none.start_again().is_err());
+        assert!(begun.elapsed() < LONG);
+    }
 }
