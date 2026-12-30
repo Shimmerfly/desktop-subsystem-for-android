@@ -19,6 +19,9 @@ code waits for it (frameworks/av 0041).
 0076: cameraserver no longer starts with the screen: the system server asks for it as an app that may use
 a camera is opened (frameworks/base 0076).
 
+0077: gatekeeperd no longer starts with the screen either: the system server asks for it as the user is asked
+to confirm who they are (frameworks/base 0077).
+
 0060: mediaserver, media.swcodec and dsa-codec2 are three more, which start with the screen. The
 system server says again that the device rests when an app's process has ended (frameworks/base
 0060). Whether the patches apply to the pinned source is checked by
@@ -43,6 +46,7 @@ ACTIVITIES = "services/core/java/com/android/server/am/ActivityManagerService.ja
 CAMERA_PROXY = "services/core/java/com/android/server/camera/CameraServiceProxy.java"
 CAMERA_MANAGER = "core/java/android/hardware/camera2/CameraManager.java"
 LAUNCHES = "services/core/java/com/android/server/wm/ActivityMetricsLogger.java"
+STATUS_BAR = "services/core/java/com/android/server/statusbar/StatusBarManagerService.java"
 CAMERA_NDK = "camera/ndk/impl/ACameraManager.cpp"
 CREDENTIALS = "identity/java/android/security/identity/CredstoreIdentityCredentialStore.java"
 
@@ -176,7 +180,7 @@ class OnCallServicesTests(unittest.TestCase):
 
 
 class GatekeeperTests(unittest.TestCase):
-    def test_nfr1_gatekeeperd_starts_with_the_screen(self):
+    def test_nfr1_servicemanager_hears_when_the_screen_goes_on(self):
         for android in VERSIONS:
             source = changed(patch(android, "0040"), "+")[SOURCE]
             self.assertIn('{"android.service.gatekeeper.IGateKeeperService", "gatekeeperd", nullptr, true},',
@@ -190,6 +194,31 @@ class GatekeeperTests(unittest.TestCase):
             for name, number in (("kDsaDeviceRests", "0039"), ("kDsaScreenOn", "0040")):
                 code = re.search(name + r" = (0x[0-9a-f]+);", changed(patch(android, number), "+")[HEADER])
                 self.assertIn(f"= {code[1]};", told, android)
+
+    def test_nfr4_the_screen_does_not_start_gatekeeperd(self):
+        self.assertEqual(changed(patch("android16", "0077"), "+"), changed(patch("android17", "0077"), "+"))
+        for android in VERSIONS:
+            text = patch(android, "0077")
+            line = '{"android.service.gatekeeper.IGateKeeperService", "gatekeeperd", nullptr, '
+            self.assertEqual(changed(text, "-"), {SOURCE: changed(text, "-")[SOURCE]}, android)
+            self.assertEqual(changed(text, "-")[SOURCE].strip(), line + "true},", android)
+            self.assertEqual(changed(text, "+")[SOURCE].strip(), line + "false},", android)
+
+    def test_fr35_gatekeeperd_starts_as_the_user_is_asked_to_confirm(self):
+        for android in VERSIONS:
+            text = patch(android, "0077", "frameworks/base")
+            files = changed(text, "+")
+            self.assertEqual(set(files), {ON_CALL, LOCK, STATUS_BAR}, android)
+            # The dialog is asked for by the biometric service and by the confirmation of the credential,
+            # and only a caller that may ask for it has gatekeeperd started.
+            self.assertRegex(text, r" +enforceValidCallingUser\(\);\n\+[^\n]+\n"
+                                   r"\+ +DsaOnCallServices\.credentialMayBeChecked\(\);", android)
+            self.assertIn("BackgroundThread.getHandler().post(starter)", files[ON_CALL], android)
+            self.assertIn("mLockSettingsService::dsaStartGateKeeperService);", files[LOCK], android)
+            self.assertIn("if (ServiceManager.getService(Context.GATEKEEPER_SERVICE) != null) getGateKeeperService();",
+                          files[LOCK], android)
+            for path, added in files.items():
+                self.assertNotRegex(added, r"waitForService|postDelayed|sleep\(", path)
 
     def test_nfr1_the_system_server_lets_go_of_gatekeeperd_before_it_says_that_the_device_rests(self):
         for android in VERSIONS:
