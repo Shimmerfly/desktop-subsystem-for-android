@@ -1131,7 +1131,10 @@ impl AddressSpace {
             if matches!(run.from, Source::File(_)) {
                 // It comes from another view, so its entry is changed here. The kernel's code, which may have
                 // taken that away by now, leaves such pages to a change that it waits for.
-                debug_assert!(!done, "the kernel's code changed a file's page at {start:#x}");
+                debug_assert!(
+                    !done,
+                    "the kernel's code changed a file's page at {start:#x}"
+                );
                 self.put(to, start, run)?;
                 continue;
             }
