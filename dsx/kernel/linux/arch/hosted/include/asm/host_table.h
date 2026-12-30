@@ -1292,7 +1292,7 @@ struct hosted_host {
 	/*
 	 * The kernel's processor that calls has the lock at `word`: it has no place among those that wait for it
 	 * any more. The processor that has waited longest, plus 1, whether it sleeps or not, or 0 when none has a
-	 * place.
+	 * place. With bit 31 the one that calls had waited longest until now.
 	 */
 	unsigned long (*lock_got)(const unsigned int *word);
 	/*
