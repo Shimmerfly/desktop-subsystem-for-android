@@ -132,8 +132,11 @@ bool hosted_inside_send(unsigned int cpu, unsigned long interrupt)
 	atomic_long_or(interrupt, (atomic_long_t *)&hosted_irq_pending[cpu]);
 	smp_mb__after_atomic();
 	/* The wake of the very task whose thread sleeps for the processor is that thread's alone. */
-	if (hosted_wakes_carrier(cpu))
-		return hosted_ring(hosted_host->processors + cpu);
+	if (hosted_wakes_carrier(cpu)) {
+		unsigned long near = hosted_near_of(cpu);
+
+		return !near || hosted_ring(near);
+	}
 	/* It may have the interrupt already. That it gets it once more from the host changes nothing. */
 	return READ_ONCE(*sleeps) && hosted_ring(cpu);
 }

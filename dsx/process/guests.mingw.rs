@@ -9,7 +9,7 @@ use crate::kernel_place::Place;
 use crate::named::{Program, Running};
 use crate::start::KERNEL;
 use dsx_base::heap;
-use dsx_kernel::spaces::{KernelMaps, KernelPlace};
+use dsx_kernel::spaces::{KernelMaps, KernelPlace, Ring};
 use dsx_memory::file::Held;
 use dsx_memory::Pool;
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ pub struct ThisHost {
     /// Where the kernel's memory is, when its code runs in the processes' compartments too.
     kernel: Place,
     /// What the kernel's processors sleep on ([`dsx_kernel::spaces::Spaces::kernel_rings`]).
-    rings: OnceLock<Vec<usize>>,
+    rings: OnceLock<Vec<Ring>>,
     /// Whether the processes may be another child's once their program ended.
     empties: AtomicBool,
 }
@@ -43,7 +43,7 @@ impl ThisHost {
         Ok(told)
     }
 
-    fn rings(&self) -> &[usize] {
+    fn rings(&self) -> &[Ring] {
         self.rings.get().map_or(&[], Vec::as_slice)
     }
 }
@@ -133,7 +133,7 @@ impl Host for ThisHost {
         inside
     }
 
-    fn kernel_rings(&self, rings: &[usize]) -> bool {
+    fn kernel_rings(&self, rings: &[Ring]) -> bool {
         self.kernel.is_inside() && self.rings.set(rings.to_vec()).is_ok()
     }
 

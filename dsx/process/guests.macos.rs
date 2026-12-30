@@ -8,7 +8,7 @@ use super::{Begins, Guests, Host};
 use crate::kernel::{Asked, Guest};
 use crate::kernel_place::Place;
 use crate::named::Program;
-use dsx_kernel::spaces::{KernelMaps, KernelPlace};
+use dsx_kernel::spaces::{KernelMaps, KernelPlace, Ring};
 use dsx_memory::Pool;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -70,8 +70,9 @@ impl Host for ThisHost {
         self.kernel.memory(place)
     }
 
-    fn kernel_rings(&self, rings: &[usize]) -> bool {
-        self.kernel.is_inside() && self.rings.set(rings.to_vec()).is_ok()
+    fn kernel_rings(&self, rings: &[Ring]) -> bool {
+        let numbers = rings.iter().map(|ring| ring.number).collect();
+        self.kernel.is_inside() && self.rings.set(numbers).is_ok()
     }
 
     fn kernel_maps(&self, maps: &KernelMaps) -> Option<u64> {

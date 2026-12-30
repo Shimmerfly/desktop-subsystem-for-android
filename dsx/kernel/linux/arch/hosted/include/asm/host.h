@@ -304,9 +304,13 @@ struct hosted_network {
 
 #define HOSTED_ASKS_TICK	1	/* the word of timer_asks for a tick's length */
 #define HOSTED_ASKS_FIRST	8	/* processor 0's word of timer_asks */
-/* How many words timer_asks has, and where those begin that say whether a processor sleeps. */
-#define HOSTED_ASKS_COUNT(processors)	(HOSTED_ASKS_FIRST + 3 * (processors))
+/*
+ * How many words timer_asks has, and where those begin that say whether a processor sleeps, and those that say what
+ * a program's thread waits for that sleeps in its place: the number for hosted_ring(), 0 where none may.
+ */
+#define HOSTED_ASKS_COUNT(processors)	(HOSTED_ASKS_FIRST + 4 * (processors))
 #define HOSTED_ASKS_SLEEPS(processors)	(HOSTED_ASKS_FIRST + 2 * (processors))
+#define HOSTED_ASKS_NEARS(processors)	(HOSTED_ASKS_FIRST + 3 * (processors))
 
 #define HOSTED_ACCESS_READ	1U
 #define HOSTED_ACCESS_WRITE	2U

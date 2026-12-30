@@ -56,7 +56,7 @@ pub(crate) struct Asks {
 impl Asks {
     /// How many words that many processors have.
     pub(crate) fn count(processors: usize) -> usize {
-        FIRST + 3 * processors
+        FIRST + 4 * processors
     }
 
     /// `words` are [`Asks::count`] of them.
@@ -65,7 +65,7 @@ impl Asks {
         // Until its first look the timer's thread is awake.
         words[0].store(0, Ordering::SeqCst);
         Self {
-            processors: (words.len() - FIRST) / 3,
+            processors: (words.len() - FIRST) / 4,
             words,
             counter,
             slept,
@@ -97,6 +97,16 @@ impl Asks {
     pub(crate) fn is_carried(&self, processor: usize) -> bool {
         let sleeps = &self.words[FIRST + 2 * self.processors + processor];
         sleeps.load(Ordering::SeqCst) >= CARRIED
+    }
+
+    /// A program's thread that sleeps in the place of `processor` waits for the ring of this number
+    /// ([`crate::time::Shared::rings`]), and whoever wakes it rings that. With 0 none may sleep there.
+    pub(crate) fn near_is(&self, processor: usize, number: u64) {
+        self.words[FIRST + 3 * self.processors + processor].store(number, Ordering::SeqCst);
+    }
+
+    pub(crate) fn near_of(&self, processor: usize) -> u64 {
+        self.words[FIRST + 3 * self.processors + processor].load(Ordering::SeqCst)
     }
 
     /// When the tick after the last time that `processor` asked for is, by the counter, and how long that

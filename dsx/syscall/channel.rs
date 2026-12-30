@@ -570,6 +570,9 @@ pub(crate) struct Slot {
     expects_long: AtomicU32,
     // The kernel's side was rung beside the channel, and found nothing asked ([`Channel::reply_and_next_beside`]).
     rung: AtomicU32,
+    // Odd while the thread waits for an event beside its answer, or may ([`Channel::request_near`]), and one more
+    // each time.
+    beside: AtomicU32,
     #[cfg(feature = "counts")]
     counts: counts::Kept,
 }
@@ -754,6 +757,8 @@ pub(crate) enum Woken {
     Beside,
     /// The time was over.
     Late,
+    /// The host does not let it sleep so, and it did not.
+    Refused,
 }
 
 /// Why the kernel's side stays no longer near a thread that runs on ([`Channel::stay`]).
@@ -1132,14 +1137,23 @@ impl Channel {
         }
         #[cfg(feature = "counts")]
         slot.counts.asks();
-        slot.state
-            .compare_exchange(
-                IDLE,
-                if near.is_some() { NEARBY } else { CALLED },
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            )
-            .ok()?;
+        let is_near = near.is_some();
+        if is_near {
+            // Before the kernel's side can have the request: from then on it asks.
+            slot.beside.fetch_add(1, Ordering::SeqCst);
+        }
+        let asked = slot.state.compare_exchange(
+            IDLE,
+            if is_near { NEARBY } else { CALLED },
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+        if asked.is_err() {
+            if is_near {
+                slot.beside.fetch_add(1, Ordering::SeqCst);
+            }
+            return None;
+        }
         // The kernel's side may have let the thread go since the look above ([`Channel::go`]). The
         // mark stays then: it may be there for the next request already. If it is not, the kernel's
         // side takes it away with the request ([`Channel::next`]). One that has the request already
@@ -1176,16 +1190,20 @@ impl Channel {
         self.shared.wake_leader();
         let over = |state| state == ANSWERED || state == CLOSED;
         let (mut state, mut _slept) = self.wait(Side::Caller, waits, late, over);
-        if let Some(near) = near.filter(|_| !over(state)) {
-            // It was rung.
-            if self.has_back() {
+        if let Some(near) = near {
+            // It was rung, or the kernel's side has the request.
+            let back = !over(state) && self.has_back();
+            // From here on nobody's ring is taken by this thread. Until the kernel's side sees that, no other
+            // thread is to be rung with the same event.
+            slot.beside.fetch_add(1, Ordering::SeqCst);
+            if back {
                 near.back.set(true);
                 return None;
             }
-            // The kernel's side has it: what rang is for whoever waits for the same next.
-            self.shared.ring_beside(near.event);
-            waits.beside = None;
-            (state, _slept) = self.wait(Side::Caller, waits, late, over);
+            if !over(state) {
+                waits.beside = None;
+                (state, _slept) = self.wait(Side::Caller, waits, late, over);
+            }
         }
         if state == CLOSED {
             return None;
@@ -1561,8 +1579,18 @@ impl Channel {
         if asleep {
             self.shared.wake(Side::Caller);
         }
+        self.take_beside_as(beside, close)
+    }
+
+    /// The second half of [`Channel::reply_and_next_beside`].
+    #[cfg(test)]
+    fn take_beside(&self, beside: usize) -> Option<Request> {
+        self.take_beside_as(beside, false)
+    }
+
+    fn take_beside_as(&self, beside: usize, awake: bool) -> Option<Request> {
         let waits = Waits {
-            awake: close,
+            awake,
             owes: false,
             twice: false,
             beside: Some(beside),
@@ -1578,6 +1606,26 @@ impl Channel {
             let _ =
                 (slot.state).compare_exchange(NEARBY, CALLED, Ordering::SeqCst, Ordering::SeqCst);
         }
+    }
+
+    /// The kernel's side took what a thread left that waits for an event beside its answer
+    /// ([`Channel::request_near`]). That event is for the next thread that sleeps in the same processor's place, so
+    /// this one is woken to wait for its answer alone. What this returns is there for as long as it may take a
+    /// ring of that event ([`Channel::waits_beside`]). `None` when it waits for no such event.
+    pub fn leaves_beside(&self) -> Option<u32> {
+        let waits = self.slot().beside.load(Ordering::SeqCst);
+        if waits % 2 == 0 {
+            return None;
+        }
+        // It says that it sleeps and then looks whether the kernel's side has the request, which that has by now.
+        let _ = self.wake(Side::Caller);
+        Some(waits)
+    }
+
+    /// Whether the thread may still take a ring of the event that it waited for as [`Channel::leaves_beside`]
+    /// returned `waits`.
+    pub fn waits_beside(&self, waits: u32) -> bool {
+        self.slot().beside.load(Ordering::SeqCst) == waits
     }
 
     /// Writes the answer, and says whether the thread sleeps and is to be woken for it, and whether the
@@ -2065,11 +2113,26 @@ impl Channel {
                 }
                 return (now, slept);
             }
+            // What a thread may take back is gone: whoever rings beside rings for another one.
+            let takes_back = matches!(side, Side::Caller) && waits.beside.is_some();
+            if takes_back && now != NEARBY {
+                asleep.store(0, Ordering::SeqCst);
+                return (now, slept);
+            }
             slept = true;
             let most = late.map(|(long, _)| long);
             let woken = if let Some(beside) = waits.beside {
                 match self.shared.sleep_beside(side, beside, most) {
                     Woken::Beside => return (state.load(Ordering::SeqCst), slept),
+                    // The host does not let it wait for both. The thread's request goes to the kernel's side as
+                    // any other, and each sleeps for the other alone.
+                    Woken::Refused => {
+                        if matches!(side, Side::Caller) {
+                            self.calls();
+                            return (state.load(Ordering::SeqCst), slept);
+                        }
+                        self.shared.sleep(side, most)
+                    }
                     woken => woken == Woken::Itself,
                 }
             } else if std::mem::take(&mut owes) {
@@ -2376,11 +2439,73 @@ mod tests {
             let waits =
                 scope.spawn(|| channel.request_near(Request::Outside, AWHILE, number_of(&near)));
             assert_eq!(kernel.join().unwrap(), Some(Request::Outside));
-            // What rings the thread now comes too late: it has the answer, and somebody else the ring.
+            // What rings the thread now comes too late: the kernel's side has what it left.
             rings(&near);
             std::thread::sleep(Duration::from_millis(5));
             channel.reply(Reply::Return(3));
             assert_eq!(waits.join().unwrap(), Ok(Some(Reply::Return(3))));
+        });
+    }
+
+    /// A thread that the host does not let wait for the event has its request taken by the kernel's side at once,
+    /// and sleeps until the answer: it neither goes round nor waits for a ring that it cannot have.
+    #[cfg(windows)]
+    #[test]
+    fn nfr4_a_thread_that_may_not_wait_for_the_event_asks_as_any_other() {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::DuplicateHandle;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, EVENT_MODIFY_STATE};
+        let near = event();
+        let mut sets = std::ptr::null_mut();
+        // SAFETY: the event is open, and the copy is this test's own.
+        let sets = unsafe {
+            let this = GetCurrentProcess();
+            let own = near.as_raw_handle() as _;
+            let done = DuplicateHandle(this, own, this, &mut sets, EVENT_MODIFY_STATE, 0, 0);
+            assert_ne!(done, 0);
+            OwnedHandle::from_raw_handle(sets as _)
+        };
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        std::thread::scope(|scope| {
+            let waits =
+                scope.spawn(|| channel.request_near(Request::Outside, AWHILE, number_of(&sets)));
+            // Nobody rings anything.
+            assert_eq!(channel.next(), Some(Request::Outside));
+            channel.reply(Reply::Return(4));
+            assert_eq!(waits.join().unwrap(), Ok(Some(Reply::Return(4))));
+        });
+    }
+
+    /// A thread whose request the kernel's side took waits for its answer alone, for as long as that takes. A ring
+    /// is for the thread that waits for the same event after it, and gets there without the first one's help.
+    #[cfg(windows)]
+    #[test]
+    fn nfr4_a_ring_is_not_for_a_thread_that_waited_for_the_same_event_before() {
+        let [first, second] = [0; 2].map(|_| Channel::create(Duration::ZERO).unwrap());
+        let (own, near) = (event(), event());
+        std::thread::scope(|scope| {
+            for time in 0..200 {
+                let waits =
+                    scope.spawn(|| first.request_near(Request::Outside, AWHILE, number_of(&near)));
+                // The kernel's side is rung for something else, and has what the thread left.
+                rings(&own);
+                assert_eq!(first.take_beside(number_of(&own)), Some(Request::Outside));
+                // It may have seen that by itself.
+                while (first.leaves_beside()).is_some_and(|waits| first.waits_beside(waits)) {
+                    std::thread::yield_now();
+                }
+                assert_eq!(first.leaves_beside(), None);
+                let next =
+                    scope.spawn(|| second.request_near(Request::Outside, AWHILE, number_of(&near)));
+                while second.asleep(Side::Caller).load(Ordering::SeqCst) == 0 {
+                    std::thread::yield_now();
+                }
+                rings(&near);
+                assert_eq!(next.join().unwrap(), Err(super::Back), "{time}");
+                assert!(!waits.is_finished());
+                first.reply(Reply::Return(time));
+                assert_eq!(waits.join().unwrap(), Ok(Some(Reply::Return(time))));
+            }
         });
     }
 

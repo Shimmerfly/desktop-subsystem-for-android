@@ -259,14 +259,10 @@ impl Shared {
         match unsafe { WaitForMultipleObjects(2, both.as_ptr(), 0, most) } {
             BESIDE => Woken::Beside,
             WAIT_TIMEOUT => Woken::Late,
+            // Nobody slept: whoever took this for a wake would wait again at once, and never sleep.
+            WAIT_FAILED => Woken::Refused,
             _ => Woken::Itself,
         }
-    }
-
-    /// Rings the event `beside` of this process's.
-    pub(crate) fn ring_beside(&self, beside: usize) {
-        // SAFETY: a handle of an event, by the caller of [`super::Channel::request_near`].
-        unsafe { SetEvent(beside as HANDLE) };
     }
 
     /// [`Shared::wake`] of the other side and [`Shared::sleep`] as `side`, in one call. A wake that comes

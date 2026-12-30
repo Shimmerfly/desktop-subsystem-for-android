@@ -506,9 +506,6 @@ impl Shared {
         }
     }
 
-    /// There is nothing to ring, as for [`Shared::sleep_beside`].
-    pub(crate) fn ring_beside(&self, _beside: usize) {}
-
     /// Sleeps until `side` is woken, or for `most` if that is shorter. Returns whether it was
     /// woken.
     pub(crate) fn sleep(&self, side: Side, most: Option<Duration>) -> bool {

@@ -142,7 +142,7 @@ pub trait Host: Send + Sync + 'static {
     }
 
     /// As [`Spaces::kernel_rings`]. The processes started from here on have them.
-    fn kernel_rings(&self, _rings: &[usize]) -> bool {
+    fn kernel_rings(&self, _rings: &[spaces::Ring]) -> bool {
         false
     }
 
@@ -1368,6 +1368,12 @@ impl<P: Process> Thread<P> {
                 Some(ring) => self.channel.reply_and_next_beside(reply, ring),
                 None => self.channel.reply_and_next(reply),
             };
+            // Before the kernel's code goes on as this processor, and has another thread sleep in its place.
+            if let Some(waits) = ring.and_then(|_| self.channel.leaves_beside()) {
+                let channel = Arc::downgrade(&self.channel);
+                let still = move || (channel.upgrade()).is_some_and(|it| it.waits_beside(waits));
+                dsx_kernel::start::leaves_near(processor, Box::new(still));
+            }
             if self.inside.is_some() {
                 lock_wait::outside(processor);
             }
@@ -5191,7 +5197,7 @@ impl<H: Host> Spaces for Guests<H> {
         inside
     }
 
-    fn kernel_rings(&self, rings: &[usize]) -> bool {
+    fn kernel_rings(&self, rings: &[spaces::Ring]) -> bool {
         self.host.kernel_rings(rings)
     }
 

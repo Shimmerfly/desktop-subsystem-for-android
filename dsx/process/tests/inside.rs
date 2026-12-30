@@ -1101,9 +1101,10 @@ fn x_fr33_the_process_rings_a_processor_that_sleeps_and_its_call_goes_on() {
     let base = pool.address(0) as u64;
     let kernel = [base, pool.len(), code, code + PAGE, 0, 0, 0, 0, 0];
     let events = [event(), event()];
-    let rings = events
-        .each_ref()
-        .map(|event| event.as_raw_handle() as usize);
+    let rings = events.each_ref().map(|event| dsx_kernel::spaces::Ring {
+        number: event.as_raw_handle() as usize,
+        is_slept_on: false,
+    });
     let guest = Waiting::start(
         None,
         Path::new(HOST),
@@ -1148,7 +1149,7 @@ fn x_fr33_the_process_rings_a_processor_that_sleeps_and_its_call_goes_on() {
     pool.read(stack - REGISTERS_LEN + 120, &mut number).unwrap();
     assert_eq!(u64::from_le_bytes(number), 1234);
     // SAFETY: the events are this test's own.
-    let rung = rings.map(|ring| unsafe { WaitForSingleObject(ring as _, 0) });
+    let rung = rings.map(|ring| unsafe { WaitForSingleObject(ring.number as _, 0) });
     assert_eq!(rung, [WAIT_TIMEOUT, WAIT_OBJECT_0]);
     channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
