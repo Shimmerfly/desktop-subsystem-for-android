@@ -42,6 +42,7 @@ pub mod file_share;
 pub mod file_write;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod folder;
+pub mod folder_stream;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod folder_watch;
 pub mod guest_view;

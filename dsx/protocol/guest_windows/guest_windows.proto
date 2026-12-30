@@ -444,6 +444,11 @@ message ClipFile {
   // Where the reader finds the file itself, when both sides see it (a shared folder); empty
   // when its content must be read.
   string path = 4;
+  // It is a folder: what is read of it is a stream of all that is in it (dsx_files::folder_stream).
+  bool folder = 5;
+  // Of a guest's file that is one of the host's: where, by the name the guest's kernel mounts the
+  // host's folder by (drives:c/a.txt), which the host makes its own path of.
+  string place = 6;
 }
 
 // The receiver of an offer reads one format of it, or one of its files, a piece at a time: it
