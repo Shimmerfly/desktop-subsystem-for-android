@@ -362,7 +362,13 @@ fn serve_given(
             return;
         }
     };
-    let kind = kind_told(given.kind());
+    let Some(kind) = kind_told(given.kind()) else {
+        link.note(&format!(
+            "a connection of the guest's is of a kind that is not served here: {:?}",
+            given.kind()
+        ));
+        return;
+    };
     let (renderer, noting) = (Arc::clone(renderer), Arc::clone(link));
     let served = thread::Builder::new()
         .name("dsa-gfx-stream".into())
