@@ -4472,6 +4472,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.GOOGLE_DEVICE_ID_PROPERTY_CONTEXT + "\n"
             + make_image.SHELL_PROPERTY_CONTEXT + "\n"
             + make_image.NETWORK_PROGRAMS_PROPERTY_CONTEXT + "\n"
+            + make_image.DATA_JOURNAL_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.GAPPS_COMPILE_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.APP_MEMORY_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.ADB_KEY_PROPERTY_CONTEXTS.values())
@@ -10233,6 +10234,57 @@ on post-fs-data
         self.assertIn("is missing", make_image.data_disk_problems(
             list(without), lambda name: without[name].encode())[0])
 
+    def test_nfr5_the_boot_goes_on_whatever_becomes_of_the_programs_on_data_s_disk(self):
+        # As init does it: a trigger's condition is read when init comes to the trigger, a service that has started
+        # is "running" and then "stopped" however it ends, and nothing is said of one that cannot be started.
+        script = (Path(__file__).parent / "dsa-data-disk.rc").read_text()
+        asked = f"property:{make_image.DATA_JOURNAL_PROPERTY}=1"
+
+        def boot(script, template, journal, asks):
+            """The services that ran, or the wait that holds the boot for ever. `template` and `journal` say what
+            becomes of each: "cannot start", "dies" or "ends"; `asks` whether the template's sets the property."""
+            properties, ran = {}, []
+            for trigger, commands in make_image.rc_sections(script):
+                if not trigger.startswith("on "):
+                    continue
+                if any(properties.get(part.removeprefix("property:").split("=")[0]) != part.split("=")[1]
+                       for part in trigger.split() if part.startswith("property:")):
+                    continue
+                for command in commands:
+                    name, *words = command.split()
+                    if name == "setprop":
+                        properties[words[0]] = words[1]
+                    elif name == "wait_for_prop":
+                        if properties.get(words[0]) != words[1]:
+                            return command
+                    else:
+                        self.assertEqual(name, "start", command)
+                        becomes = {"dsa_data_template": template, "dsa_data_journal": journal}[words[0]]
+                        if becomes == "cannot start":
+                            continue
+                        ran.append(words[0])
+                        properties[f"init.svc.{words[0]}"] = "stopped"
+                        if words[0] == "dsa_data_template" and becomes == "ends" and asks:
+                            properties[make_image.DATA_JOURNAL_PROPERTY] = "1"
+            return ran
+
+        self.assertIn(asked, script)
+        # Nothing to replay, or a partition that vold has to put back first: the property is not set.
+        self.assertEqual(boot(script, "ends", "ends", False), ["dsa_data_template"])
+        # A journal to replay, by a program that ends well, one that dies, and one init cannot start.
+        for journal in ["ends", "dies"]:
+            self.assertEqual(boot(script, "ends", journal, True), ["dsa_data_template", "dsa_data_journal"])
+        self.assertEqual(boot(script, "ends", "cannot start", True), ["dsa_data_template"])
+        # Who looks at the partition is not there, or dies: nobody asked for the journal.
+        self.assertEqual(boot(script, "dies", "ends", True), ["dsa_data_template"])
+        self.assertEqual(boot(script, "cannot start", "ends", True), [])
+        # Without what the script says itself, each of them would hold the boot.
+        for service, case in [("dsa_data_template", ("cannot start", "ends", True)),
+                              ("dsa_data_journal", ("ends", "cannot start", True)),
+                              ("dsa_data_journal", ("ends", "ends", False))]:
+            unsaid = script.replace(f"    setprop init.svc.{service} stopped\n", "")
+            self.assertEqual(boot(unsaid, *case), f"wait_for_prop init.svc.{service} stopped")
+
     def test_fr51_only_who_looked_at_the_partition_has_its_journal_replayed(self):
         here = Path(__file__).parent
         self.assertIn(make_image.DATA_JOURNAL_PROPERTY_CONTEXT,
@@ -13141,7 +13193,7 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
                 sections.insert(0, ("on post-fs-data", make_image.CACERTS_START))
             waits += sum(c.startswith("wait_for_prop init.svc.dsa_") for _, commands in sections for c in commands)
             self.assertEqual(make_image.endless_waits(script.name, sections), [])
-        self.assertEqual(waits, 6)
+        self.assertEqual(waits, 5)
         for text in ["on a\n    start dsa_x\non b\n    wait_for_prop init.svc.dsa_x stopped\n",
                      "on a\n    start dsa_x\n    setprop init.svc.dsa_x stopped\n"
                      "on b\n    wait_for_prop init.svc.dsa_x stopped\n"]:
