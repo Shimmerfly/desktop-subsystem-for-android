@@ -318,6 +318,7 @@ fn nfr9_the_template_gets_a_new_uuid_and_checksums() {
     run(
         || Ok(io::Cursor::new(template())),
         || Ok(&mut other),
+        || Ok(()),
         &|_| {},
     );
     let second = uuid_at(&mut other, SUPERBLOCK_OFFSET);
@@ -365,6 +366,7 @@ fn nfr9_a_formatted_data_is_never_written() {
                 Ok(io::Cursor::new(template()))
             },
             || Ok(&mut device),
+            || Ok(()),
             &|line| lines.lock().unwrap().push(line.to_string()),
         ),
         0
@@ -382,6 +384,7 @@ fn nfr9_a_formatted_data_is_never_written() {
     run(
         || Ok(io::Cursor::new(template())),
         || Ok(&mut device),
+        || Ok(()),
         &|_| {},
     );
     assert!(device.writes.is_empty());
@@ -403,6 +406,7 @@ fn nfr9_a_template_that_does_not_fit_leaves_the_partition_wiped() {
     run(
         || Ok(io::Cursor::new(template())),
         || Ok(&mut device),
+        || Ok(()),
         &|line| lines.lock().unwrap().push(line.to_string()),
     );
     assert!(device.writes.is_empty());
@@ -504,9 +508,12 @@ fn nfr9_a_template_mke2fs_made_is_laid_and_stays_clean() {
             .open(&partition)
             .unwrap(),
     );
-    let laid = run(|| Ok(io::Cursor::new(image)), || Ok(&mut device), &|line| {
-        eprintln!("{line}")
-    });
+    let laid = run(
+        || Ok(io::Cursor::new(image)),
+        || Ok(&mut device),
+        || Ok(()),
+        &|line| eprintln!("{line}"),
+    );
     assert_eq!(laid, 0);
     let (layout, table) = read_layout(&mut device).unwrap();
     layout.checksums_hold(&table).unwrap();
@@ -540,6 +547,7 @@ fn nfr9_a_new_data_is_the_template_whatever_its_volume() {
     run(
         || Ok(io::Cursor::new(template())),
         || Ok(&mut device),
+        || Ok(()),
         &|line| lines.lock().unwrap().push(line.to_string()),
     );
     let (layout, table) = read_layout(&mut device).unwrap();
@@ -555,6 +563,7 @@ fn nfr9_a_new_data_is_the_template_whatever_its_volume() {
     run(
         || Ok(io::Cursor::new(template())),
         || Ok(&mut device),
+        || Ok(()),
         &|_| {},
     );
     assert!(device.writes.is_empty());

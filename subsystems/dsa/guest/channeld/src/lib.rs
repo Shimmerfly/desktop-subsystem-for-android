@@ -39,6 +39,7 @@ pub mod arm_translation;
 #[cfg(target_os = "android")]
 pub mod binder;
 pub mod cacerts;
+pub mod data_checkpoint;
 pub mod data_fill;
 pub mod data_template;
 pub mod device_ports;

@@ -10192,7 +10192,7 @@ on post-fs-data
             words = command.split()
             if words[0] == "start":
                 self.assertIsNone(running, command)
-                running = words[1]
+                running = "dsa_data_journal" if command == make_image.DATA_JOURNAL_START else words[1]
             elif words[0] == "wait_for_prop":
                 self.assertEqual(words[1:], [f"init.svc.{running}", "stopped"])
                 running = None
@@ -10214,6 +10214,9 @@ on post-fs-data
         self.assertIn("in its order", one(make_image.DATA_DISK_RC,
                                           "    setprop init.svc.dsa_data_itable stopped\n", ""))
         self.assertIn("lacks", one(make_image.DATA_DISK_RC, "-E journal_only", "-E discard"))
+        # What /data was before an update is put back by vold first: the journal waits for the word of who looked.
+        self.assertIn("in its order", one(make_image.DATA_DISK_RC, "    start ${vendor.dsa.data_journal}\n",
+                                          "    start dsa_data_journal\n"))
         self.assertIn("lacks", one(make_image.CHANNELD_RC, "--data-template\n", "--data\n"))
         vendor = "VENDOR/etc/init/init.cutf_cvm.rc"
         self.assertIn("mounts /data at \"on post-fs\"", one(vendor, "on late-fs", "on post-fs"))
@@ -10229,6 +10232,26 @@ on post-fs-data
         without = {name: text for name, text in files.items() if name != make_image.DATA_DISK_RC}
         self.assertIn("is missing", make_image.data_disk_problems(
             list(without), lambda name: without[name].encode())[0])
+
+    def test_fr51_only_who_looked_at_the_partition_has_its_journal_replayed(self):
+        here = Path(__file__).parent
+        self.assertIn(make_image.DATA_JOURNAL_PROPERTY_CONTEXT,
+                      make_image.update_vendor_property_contexts("").splitlines())
+        rules = [line for sd in (here / "sepolicy").glob("*.cil")
+                 for line in sd.read_text().splitlines() if not line.lstrip().startswith(";")]
+        setters = re.findall(r"\(allow\s+(\S+)\s+dsa_data_journal_prop\s+\(\s*property_service\s+\(([^)]*)\)",
+                             "\n".join(rules))
+        self.assertEqual(setters, [("dsa_data_itable", "set")])
+        # The program and the script mean the same property and service.
+        source = (here.parent / "channeld/src/data_checkpoint.rs").read_text()
+        self.assertIn(f'JOURNAL_PROPERTY: &str = "{make_image.DATA_JOURNAL_PROPERTY}"', source)
+        self.assertIn('JOURNAL_SERVICE: &str = "dsa_data_journal"', source)
+        # No other script starts it or sets the property.
+        for script in here.glob("*.rc"):
+            for _, commands in make_image.rc_sections(script.read_text()):
+                for command in commands:
+                    self.assertNotIn(command, ["start dsa_data_journal", "exec_start dsa_data_journal"], script.name)
+                    self.assertFalse(command.startswith(f"setprop {make_image.DATA_JOURNAL_PROPERTY}"), script.name)
 
     # The part of aconfigd.rc that each Android release runs at post-fs, and Android 17 at early-init too.
     FLAGS_16 = """\

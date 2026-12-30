@@ -12,6 +12,14 @@
 #    check at mount is the plain one.
 # 3. dsa_data_itable gives back inode tables that an older disk zeroed.
 #
+# After an update that did not start, the partition holds what /data was before it, in free blocks and in notes at
+# its start where the ext4's own first block was (dm-bow's, fstab.dsa's checkpoint=block). fs_mgr has vold put
+# that back as it mounts /data, late in late-fs, and only then checks the file system and replays its journal, as on any
+# device. Before that nothing may write here: e2fsck would open a backup superblock and replay the failed update's
+# journal over it. So the first program looks at the partition's start, and sets vendor.dsa.data_journal to the name
+# of the second's service only when there are no such notes. Without it init's start names nothing: init says so and goes
+# on, and the wait after it is over at once. The third looks for the notes itself.
+#
 # Together they take about half a second, in which init used to wait. They go on beside the rest of the start
 # instead, and init waits for each right before it starts the next. The first starts at init and not at early-init:
 # init waits in between until ueventd has made every device's node, and without the partition's this program would
@@ -39,7 +47,7 @@ on init
 on fs
     wait_for_prop init.svc.dsa_data_template stopped
     setprop init.svc.dsa_data_journal stopped
-    start dsa_data_journal
+    start ${vendor.dsa.data_journal}
 
 on post-fs
     wait_for_prop init.svc.dsa_data_journal stopped

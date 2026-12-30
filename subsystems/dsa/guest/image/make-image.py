@@ -6651,11 +6651,16 @@ DATA_DISK_SERVICES = {
                   "service dsa_data_itable /vendor/bin/dsa-channeld --data-itable"],
     DATA_DISK_RC: ["service dsa_data_journal /system/bin/e2fsck -y -E journal_only /dev/block/by-name/userdata"],
 }
+# dsa-channeld --data-template sets this to the name of the journal's service, unless the partition holds what /data
+# was before an update: vold has to put that back before anything else writes there (data_checkpoint.rs).
+DATA_JOURNAL_PROPERTY = "vendor.dsa.data_journal"
+DATA_JOURNAL_PROPERTY_CONTEXT = f"{DATA_JOURNAL_PROPERTY} u:object_r:dsa_data_journal_prop:s0 exact string"
+DATA_JOURNAL_START = f"start ${{{DATA_JOURNAL_PROPERTY}}}"
 DATA_DISK_SCRIPT = [
     # Not at early-init: the partition's node may not be there before init, which waits for ueventd.
     ("on init", ["setprop init.svc.dsa_data_template stopped", "start dsa_data_template"]),
     ("on fs", ["wait_for_prop init.svc.dsa_data_template stopped", "setprop init.svc.dsa_data_journal stopped",
-               "start dsa_data_journal"]),
+               DATA_JOURNAL_START]),
     ("on post-fs", ["wait_for_prop init.svc.dsa_data_journal stopped", "setprop init.svc.dsa_data_itable stopped",
                     "start dsa_data_itable"]),
     ("on late-fs", ["wait_for_prop init.svc.dsa_data_itable stopped"]),
@@ -7956,7 +7961,8 @@ def update_vendor_property_contexts(text):
         lines.append(GOOGLE_DEVICE_ID_PROPERTY_CONTEXT)
     for name, context in {**GAPPS_COMPILE_PROPERTY_CONTEXTS, **APP_MEMORY_PROPERTY_CONTEXTS,
                           **ADB_KEY_PROPERTY_CONTEXTS, **MEDIA_METRICS_PROPERTY_CONTEXTS,
-                          NETWORK_PROGRAMS_PROPERTY: NETWORK_PROGRAMS_PROPERTY_CONTEXT}.items():
+                          NETWORK_PROGRAMS_PROPERTY: NETWORK_PROGRAMS_PROPERTY_CONTEXT,
+                          DATA_JOURNAL_PROPERTY: DATA_JOURNAL_PROPERTY_CONTEXT}.items():
         if not any(line.split()[:1] == [name] for line in lines):
             lines.append(context)
     return "\n".join(lines) + "\n"
@@ -8518,7 +8524,10 @@ def data_disk_problems(names, read):
     if [section for section in sections if section[0].startswith("on ")] != DATA_DISK_SCRIPT:
         problems.append(f"{DATA_DISK_RC} does not make /data's disk ready in its order: the template, the journal, "
                         "the inode tables, and the wait for them in late-fs")
-    problems += endless_waits(DATA_DISK_RC, sections)
+    # The property names no other service.
+    problems += endless_waits(DATA_DISK_RC, [
+        (section, ["start dsa_data_journal" if command == DATA_JOURNAL_START else command for command in commands])
+        for section, commands in sections])
     for name in names:
         # The scripts init reads: any other file by this name is nobody's.
         if not re.fullmatch(r"[A-Z_]+/etc/init/(hw/)?[^/]+\.rc", name):

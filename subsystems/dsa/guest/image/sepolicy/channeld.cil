@@ -218,6 +218,17 @@
 (allow dsa_data_itable vendor_file (dir (search)))
 (allow dsa_data_itable vendor_configs_file (dir (search)))
 (allow dsa_data_itable vendor_configs_file (file (read open getattr)))
+; It also looks whether the partition holds what /data was before an update, and names the journal's
+; service in vendor.dsa.data_journal (vendor_property_contexts) when it does not. init reads it in a
+; system script (dsa-data-disk.rc), and nothing else may set it.
+(type dsa_data_journal_prop)
+(roletype object_r dsa_data_journal_prop)
+(typeattributeset property_type (dsa_data_journal_prop))
+(typeattributeset vendor_property_type (dsa_data_journal_prop))
+(allow dsa_data_itable property_socket (sock_file (write)))
+(allow dsa_data_itable init (unix_stream_socket (connectto)))
+(allow dsa_data_itable dsa_data_journal_prop (property_service (set)))
+(allow dsa_data_itable dsa_data_journal_prop (file (read open getattr map)))
 ;
 ; Before the helper, init replays /data's journal with /system/bin/e2fsck (dsa-data-disk.rc), in
 ; the platform's fsck domain, which may already read and write userdata_block_device and search

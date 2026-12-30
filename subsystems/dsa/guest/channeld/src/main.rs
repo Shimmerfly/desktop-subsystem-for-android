@@ -746,12 +746,14 @@ mod daemon {
             };
         }
         if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::data_template::MODE) {
+            use dsa_guest_channeld::data_checkpoint::{JOURNAL_PROPERTY, JOURNAL_SERVICE};
             use dsa_guest_channeld::data_template;
             use dsa_guest_channeld::ext4_groups::system::{Device, USERDATA};
             // Runs before /data is mounted (dsa-channeld.rc); the open fails while it is.
             return data_template::run(
                 || std::fs::File::open(data_template::TEMPLATE),
                 || Device::open_unmounted(USERDATA),
+                || set_property(JOURNAL_PROPERTY, JOURNAL_SERVICE),
                 &say_line,
             );
         }

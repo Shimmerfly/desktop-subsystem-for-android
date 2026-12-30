@@ -247,6 +247,13 @@ pub enum Released {
 /// the descriptor blocks that changed. A discard that fails leaves the descriptors as they
 /// were; the blocks it reached read as zeros, as before, and nothing reads them.
 pub fn release_zeroed_tables(device: &mut dyn BlockDevice) -> Result<Released, String> {
+    let mut head = [0u8; 4];
+    device
+        .read_at(0, &mut head)
+        .map_err(|e| format!("the partition's start could not be read: {e}"))?;
+    if crate::data_checkpoint::is_held(&head) {
+        return Err("the partition holds what /data was before an update".into());
+    }
     let (layout, table) = read_layout(device)?;
     let Some(release) = plan_release(&layout, &table)? else {
         return Ok(Released::Nothing);

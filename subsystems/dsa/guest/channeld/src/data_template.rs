@@ -22,6 +22,7 @@
 
 use std::io::{self, Read};
 
+use crate::data_checkpoint;
 use crate::ext4_groups::{self, BlockDevice, Layout, SUPERBLOCK_BYTES, SUPERBLOCK_OFFSET};
 
 /// The command line mode init runs before `/data` is mounted.
@@ -365,10 +366,12 @@ fn fill_random(buf: &mut [u8]) -> io::Result<()> {
 
 /// The boot's step ([`MODE`]): lays [`TEMPLATE`] (`template` opens it) on `/data`'s partition
 /// (`device` opens it) when that is wiped, and says what it did to `say`. Returns the exit status: 0 whatever happened, since fs_mgr formats a
-/// partition this left wiped, as before.
+/// partition this left wiped, as before. `replay` lets init replay the partition's journal, and is not
+/// called while the partition holds what `/data` was before an update ([`data_checkpoint`]).
 pub fn run<T: Read, D: BlockDevice>(
     template: impl FnOnce() -> io::Result<T>,
     device: impl FnOnce() -> io::Result<D>,
+    replay: impl FnOnce() -> Result<(), String>,
     say: &dyn Fn(&str),
 ) -> i32 {
     let mut device = match device() {
@@ -387,6 +390,18 @@ pub fn run<T: Read, D: BlockDevice>(
             "disk: /data's partition could not be read, so it is left as it is: {e}"
         ));
         return 0;
+    }
+    if data_checkpoint::is_held(&head) {
+        say(
+            "disk: /data's partition holds what /data was before an update that did not start, so \
+             it is left as it is until vold has put that back",
+        );
+        return 0;
+    }
+    if let Err(why) = replay() {
+        say(&format!(
+            "disk: /data's journal is not replayed ahead of its mount: {why}"
+        ));
     }
     if !is_wiped(&head) {
         return 0;
