@@ -59,9 +59,10 @@
 //!   on to the listeners too: the agent has the media scanner look at the folders.
 //! - The host's `HostCertificates` goes to the platform's certificate installer
 //!   ([`Router::on_host_certificates`]), which adds the roots the host names to Android's
-//!   system certificates and takes away those it no longer names, and then on to the
-//!   listeners: the agent has the running apps forget the trust anchors they looked up, once
-//!   the folders already say what the host said.
+//!   system certificates and takes away those it no longer names. It goes on to the listeners
+//!   only where that changed what a running process may have looked up: the agent has every
+//!   one forget its trust anchors then, once the folders already say what the host said. The
+//!   host says its certificates at each connection, and nearly always nothing changed.
 //! - The host's ARM translation and Google apps messages stop here as well, and so do its
 //!   reads of an add-on image an older host left on the user's disk: the daemon looks after
 //!   those images ([`Router::on_arm_translation`], [`Router::on_gapps`]) and answers each one.
@@ -84,6 +85,7 @@
 //! that turns calls into these.
 
 use crate::adb_key::AdbKeys;
+use crate::cacerts::Report;
 use crate::to_host::ToHost;
 use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
@@ -308,6 +310,11 @@ struct State {
     boot_completed: bool,
     /// The process of the agent, while it is connected.
     agent: Option<Peer>,
+    /// An agent was connected since the daemon started.
+    agent_came: bool,
+    /// Processes run that may have looked up other root certificates than there are now, and no
+    /// agent was there to be told.
+    certificates_owed: bool,
     /// The host's last `PowerState`.
     power_state: Option<Vec<u8>>,
     /// The `PowerHint` that turned each power mode on, by mode, while it is on.
@@ -345,6 +352,21 @@ fn cellular_listening(listening: bool) -> Vec<u8> {
 }
 
 impl State {
+    /// Whether the agent is to have the running processes forget the root certificates they
+    /// looked up, after an install that did what `report` says.
+    ///
+    /// Each process that is told makes a trust manager, with its threads, even one that never
+    /// opened a secure connection, so nobody is told for nothing. The host's first word comes
+    /// before the agent does, and mostly before system_server runs. What it adds needs no telling:
+    /// no app runs before the agent, and a process finds a root that was added the next time it
+    /// looks.
+    fn certificates_changed(&mut self, report: &Report) -> bool {
+        self.certificates_owed |=
+            !report.removed.is_empty() || (self.agent_came && !report.added.is_empty());
+        // Without an agent it is told at the host's next word, which comes as one connects.
+        self.agent.is_some() && std::mem::take(&mut self.certificates_owed)
+    }
+
     /// Hands `frame` to every listener not in `except`'s process, and drops those whose
     /// process is gone.
     fn deliver(&mut self, frame: &[u8], except: Option<Peer>) {
@@ -570,8 +592,9 @@ type PowerOffSwitch = Box<dyn Fn() + Send + Sync>;
 /// Mounts the host's folders the host shares, and takes the others away.
 type FileSharingSwitch = Box<dyn Fn(&FileSharing) + Send + Sync>;
 
-/// Makes Android's system certificates hold the host's root certificates it names.
-type HostCertificatesSwitch = Box<dyn Fn(&HostCertificates) + Send + Sync>;
+/// Makes Android's system certificates hold the host's root certificates it names, and says what
+/// changed.
+type HostCertificatesSwitch = Box<dyn Fn(&HostCertificates) -> Report + Send + Sync>;
 
 /// Drives the kernel's su guard for a root elevation config: which uids may see su, on or off.
 type RootElevationSwitch = Box<dyn Fn(&RootElevationConfig) + Send + Sync>;
@@ -673,10 +696,10 @@ impl Router {
     }
 
     /// Hands the host's root certificates to `switch`, which installs them, before the
-    /// listeners hear of them.
+    /// listeners hear of them, and only if something changed.
     pub fn on_host_certificates(
         mut self,
-        switch: impl Fn(&HostCertificates) + Send + Sync + 'static,
+        switch: impl Fn(&HostCertificates) -> Report + Send + Sync + 'static,
     ) -> Router {
         self.host_certificates = Some(Box::new(switch));
         self
@@ -1181,10 +1204,13 @@ impl Router {
             }
         }
         if let Some(Body::HostCertificates(certificates)) = &body {
-            // The daemon installs them first; the agent hears of it as well, and has the
+            // The daemon installs them first; the agent hears of a change as well, and has the
             // running apps look their trust anchors up again.
             if let Some(switch) = &self.host_certificates {
-                switch(certificates);
+                let report = switch(certificates);
+                if !self.lock().certificates_changed(&report) {
+                    return;
+                }
             }
         }
         if let Some(Body::RootElevationConfig(config)) = &body {
@@ -1566,6 +1592,7 @@ impl Router {
                     // stay then, with their windows: this one was told of them as it subscribed,
                     // and ends those that no longer run.
                     state.agent = Some(sender);
+                    state.agent_came = true;
                     let _ = self.to_host.send(state.boot_report());
                     // A new agent hears what the stack holds for an app now, nothing included,
                     // or once the HAL that ran when the daemon started has said it.

@@ -254,13 +254,19 @@ fn fr28_android_trusts_the_root_certificates_the_host_added() {
         } else {
             Vec::new()
         };
-        installer.install(&wanted);
+        installer.install(&wanted)
     });
     let agent = Arc::new(Agent {
         folder: dir.join("conscrypt"),
         saw: Mutex::new(Vec::new()),
     });
     router.subscribe(Peer(1200), agent.clone());
+    let connected = Envelope {
+        body: Some(Body::AgentConnected(Default::default())),
+    };
+    router
+        .from_guest(Peer(1200), dsa_protocol::encode(&connected))
+        .unwrap();
     let send = |enabled: bool, certificates: Vec<Vec<u8>>| {
         router.from_host(&dsa_protocol::encode(&Envelope {
             body: Some(Body::HostCertificates(HostCertificates {

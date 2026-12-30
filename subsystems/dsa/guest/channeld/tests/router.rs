@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use dsa_guest_channeld::cacerts::Report;
 use dsa_guest_channeld::router::{
     agent_caller, bluetooth_hal_caller, radio_hal_caller, Delivery, Listener, Peer, Router,
     SendError, AGENT_PROCESS,
@@ -1084,13 +1085,18 @@ fn fr28_host_certificates_are_installed_before_the_agent_hears_of_them() {
     let installed = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&installed);
     let router = router.on_host_certificates(move |certificates| {
-        seen.lock().unwrap().push(certificates.certificates.clone())
+        seen.lock().unwrap().push(certificates.certificates.clone());
+        Report {
+            added: vec!["conscrypt/0.0".into()],
+            ..Report::default()
+        }
     });
     let agent = Arc::new(CertificateAgent {
         installed: Arc::clone(&installed),
         heard_after_install: Mutex::new(Vec::new()),
     });
     router.subscribe(AGENT, agent.clone());
+    router.from_guest(AGENT, agent_connected()).unwrap();
     router.from_host(&frame(Body::HostCertificates(
         dsa_protocol::control::HostCertificates {
             enabled: true,
@@ -1103,6 +1109,55 @@ fn fr28_host_certificates_are_installed_before_the_agent_hears_of_them() {
         vec![true],
         "the agent hears once the certificates are in place"
     );
+}
+
+#[test]
+fn fr28_the_agent_hears_of_the_hosts_certificates_only_when_they_changed() {
+    let report = Arc::new(Mutex::new(Report::default()));
+    let next = Arc::clone(&report);
+    let (router, _host) = router();
+    let router = router.on_host_certificates(move |_| next.lock().unwrap().clone());
+    let word = frame(Body::HostCertificates(Default::default()));
+    let says = |added: usize, removed: usize| {
+        let names = |count| vec!["conscrypt/0.0".to_string(); count];
+        *report.lock().unwrap() = Report {
+            added: names(added),
+            kept: names(1),
+            removed: names(removed),
+            ..Report::default()
+        };
+        router.from_host(&word);
+    };
+    let connect = || {
+        let agent = Arc::new(Recorder::default());
+        let id = router.subscribe(AGENT, agent.clone());
+        router.from_guest(AGENT, agent_connected()).unwrap();
+        (agent, id)
+    };
+    // It hears of Bluetooth too, as it connects.
+    let heard = |agent: &Recorder| agent.frames().iter().filter(|f| **f == word).count();
+
+    // The boot: the certificates come before any app runs, and once more for the agent.
+    says(1, 0);
+    let (agent, id) = connect();
+    says(0, 0);
+    assert_eq!(heard(&agent), 0, "nothing changed under anybody");
+
+    // While Android runs, a change either way is told, and once.
+    says(1, 0);
+    says(0, 0);
+    assert_eq!(heard(&agent), 1);
+    says(0, 1);
+    says(0, 0);
+    assert_eq!(heard(&agent), 2);
+
+    // One that comes while no agent is connected is told to the next one.
+    assert!(router.remove(id));
+    says(0, 1);
+    let (agent, _) = connect();
+    says(0, 0);
+    says(0, 0);
+    assert_eq!(heard(&agent), 1);
 }
 
 const GNSS_HAL: Peer = Peer(700);
