@@ -512,6 +512,7 @@ class Agent(
         log,
         { reporter.reported.isNotEmpty() },
         memoryChanged = { memoryReporter?.changed() },
+        screenChanged = hostConnection::screen,
     )
     private val memoryReporter = memory?.let {
         MemoryReporter(

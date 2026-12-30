@@ -52,8 +52,8 @@ class AndroidDeviceNetwork(private val context: Context, private val looper: Loo
         added.markConnected()
     }
 
-    override fun update(network: DeviceNetwork) {
-        agent?.sendLinkProperties(link(network))
+    override fun update(network: DeviceNetwork, reachedAnew: Boolean) {
+        if (reachedAnew) agent?.sendLinkProperties(link(network))
         agent?.sendNetworkCapabilities(capabilities(network))
     }
 

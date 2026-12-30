@@ -1,10 +1,20 @@
 package io.github.thisisthepy.dsa.agent.network
 
 import com.google.protobuf.ByteString
+import io.github.thisisthepy.dsa.agent.AGENT
+import io.github.thisisthepy.dsa.agent.Agent
+import io.github.thisisthepy.dsa.agent.FakeActions
+import io.github.thisisthepy.dsa.agent.FakeEndpoint
+import io.github.thisisthepy.dsa.agent.FakeInjector
+import io.github.thisisthepy.dsa.agent.FakeLocator
+import io.github.thisisthepy.dsa.agent.FakeScheduler
+import io.github.thisisthepy.dsa.agent.FakeTasks
+import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.Log
 import io.github.thisisthepy.dsa.control.v1.ConnectionAddress
 import io.github.thisisthepy.dsa.control.v1.ConnectionCarrier
 import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.control.v1.ScreenState
 import java.net.InetAddress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +24,7 @@ import io.github.thisisthepy.dsa.control.v1.HostConnection as Word
 
 private class FakeDevice : DeviceNetworkPort {
     val calls = mutableListOf<Pair<String, DeviceNetwork?>>()
+    val reachedAnew = mutableListOf<Boolean>()
     var fails = false
 
     override fun connect(network: DeviceNetwork) {
@@ -21,7 +32,8 @@ private class FakeDevice : DeviceNetworkPort {
         calls += "connect" to network
     }
 
-    override fun update(network: DeviceNetwork) {
+    override fun update(network: DeviceNetwork, reachedAnew: Boolean) {
+        this.reachedAnew += reachedAnew
         calls += "update" to network
     }
 
@@ -144,6 +156,83 @@ class HostConnectionTest {
         )
         assertEquals(WifiLink(), device.calls.last().second?.link)
         assertEquals(null, device.calls.last().second?.dbm)
+    }
+
+    private fun address(last: Int) = ConnectionAddress.newBuilder()
+        .setAddress(ByteString.copyFrom(byteArrayOf(10, 0, 0, last.toByte()))).setPrefix(24)
+
+    @Test
+    fun nfr1_how_the_network_is_reached_is_told_again_only_when_that_changed() {
+        hear(wifi("home", 3).addAddresses(address(7)))
+        hear(wifi("home", 4).addAddresses(address(7)))
+        hear(wifi("home", 4, metered = true).addAddresses(address(7)))
+        hear(wifi("home", 4, metered = true).addAddresses(address(8)))
+        hear(wifi("home", 4, metered = true).addAddresses(address(8)).setMtu(1400))
+        hear(wifi("home", 4, metered = true).addAddresses(address(8)).setMtu(1400).setProxied(true))
+        assertEquals(listOf(false, false, true, true, true), device.reachedAnew)
+    }
+
+    @Test
+    fun nfr1_with_the_screen_off_the_signal_waits_until_it_is_on() {
+        hear(wifi("home", 3).setRssiDbm(-66).setTxMbps(400))
+        connection.screen(false)
+        hear(wifi("home", 2).setRssiDbm(-75).setTxMbps(200))
+        hear(wifi("home", 4).setRssiDbm(-57).setTxMbps(866))
+        assertEquals(listOf("connect"), kinds())
+        connection.screen(true)
+        assertEquals(listOf("connect", "update"), kinds())
+        assertEquals(-57, device.calls.last().second?.dbm)
+        connection.screen(false)
+        connection.screen(true)
+        assertEquals("told once", listOf("connect", "update"), kinds())
+    }
+
+    @Test
+    fun nfr1_a_signal_that_is_as_before_when_the_screen_is_on_again_is_no_news() {
+        hear(wifi("home", 3))
+        connection.screen(false)
+        hear(wifi("home", 2))
+        hear(wifi("home", 3))
+        connection.screen(true)
+        assertEquals(listOf("connect"), kinds())
+    }
+
+    @Test
+    fun fr28_with_the_screen_off_all_but_the_signal_is_told_at_once_and_the_signal_with_it() {
+        hear(wifi("home", 3))
+        connection.screen(false)
+        hear(wifi("home", 2))
+        hear(wifi("home", 2, metered = true))
+        assertEquals(listOf("connect", "update"), kinds())
+        assertEquals(2, device.calls.last().second?.bars)
+        hear(wifi("home", 1, metered = true))
+        hear(wifi("cafe", 4))
+        hear(Word.newBuilder())
+        assertEquals(listOf("connect", "update", "disconnect", "connect", "disconnect"), kinds())
+        connection.screen(true)
+        assertEquals("nothing is left of the network that is gone", 5, device.calls.size)
+    }
+
+    @Test
+    fun nfr1_the_agent_holds_the_signal_back_while_the_host_shows_no_window() {
+        val scheduler = FakeScheduler()
+        val daemon = FakeEndpoint()
+        val locator = FakeLocator().apply { up = daemon }
+        Agent(
+            AGENT, FakeTasks(), FakeActions(), locator, FakeWindowing(), FakeInjector(), scheduler, Quiet,
+            deviceNetwork = device,
+        ).start()
+        scheduler.runDue()
+        fun said(envelope: Envelope.Builder) {
+            daemon.deliver(envelope.build().toByteArray())
+            scheduler.runDue()
+        }
+        said(Envelope.newBuilder().setHostConnection(wifi("home", 3)))
+        said(Envelope.newBuilder().setScreenState(ScreenState.newBuilder().setOn(false)))
+        said(Envelope.newBuilder().setHostConnection(wifi("home", 2)))
+        assertEquals(listOf("connect"), kinds())
+        said(Envelope.newBuilder().setScreenState(ScreenState.newBuilder().setOn(true)))
+        assertEquals(listOf("connect", "update"), kinds())
     }
 
     @Test

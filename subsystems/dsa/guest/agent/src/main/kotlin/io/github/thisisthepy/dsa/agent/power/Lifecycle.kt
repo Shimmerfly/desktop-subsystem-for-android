@@ -53,6 +53,8 @@ class Lifecycle(
     private val hasOpenTasks: () -> Boolean = { true },
     /** Told when the guest went into Doze or ended its cached apps, which changes its memory. */
     private val memoryChanged: () -> Unit = {},
+    /** Told when the host's word turned the screen on or off. */
+    private val screenChanged: (Boolean) -> Unit = {},
 ) {
     private var screenOn = true
     private var reported = false
@@ -137,6 +139,7 @@ class Lifecycle(
             log.info("screen off: no task window is shown")
         }
         screenOn = on
+        screenChanged(on)
         report()
         if (!on) attempt("reporting the guest's memory") { memoryChanged() }
     }

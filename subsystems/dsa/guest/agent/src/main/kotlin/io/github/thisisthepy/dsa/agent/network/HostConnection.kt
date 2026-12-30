@@ -52,6 +52,16 @@ data class DeviceNetwork(
 
     /** Whether [other] is this network with something about it changed, not another network. */
     fun isSameNetworkAs(other: DeviceNetwork) = carrier == other.carrier && ssid == other.ssid
+
+    /** Whether this network is reached as [other] is: by the same addresses, packets and proxy. */
+    fun isReachedAs(other: DeviceNetwork) =
+        carrier == other.carrier && addresses == other.addresses && mtu == other.mtu && proxied == other.proxied
+
+    /** Whether nothing is different from [other] but how well the signal is heard, and how fast it is. */
+    fun differsInSignalOnly(other: DeviceNetwork) = this == other.copy(
+        bars = bars,
+        link = other.link.copy(dbm = link.dbm, txMbps = link.txMbps, rxMbps = link.rxMbps),
+    )
 }
 
 /**
@@ -81,8 +91,11 @@ interface DeviceNetworkPort {
     /** Adds [network], which apps use from then on. */
     fun connect(network: DeviceNetwork)
 
-    /** Tells what changed about the network that was added last. */
-    fun update(network: DeviceNetwork)
+    /**
+     * Tells what changed about the network that was added last. How it is reached is told only when
+     * [reachedAnew]: the framework takes a network's whole way in again each time it hears of it.
+     */
+    fun update(network: DeviceNetwork, reachedAnew: Boolean)
 
     /** Takes the network that was added last away. */
     fun disconnect()
@@ -90,7 +103,7 @@ interface DeviceNetworkPort {
     companion object {
         val NONE = object : DeviceNetworkPort {
             override fun connect(network: DeviceNetwork) {}
-            override fun update(network: DeviceNetwork) {}
+            override fun update(network: DeviceNetwork, reachedAnew: Boolean) {}
             override fun disconnect() {}
         }
     }
@@ -103,10 +116,30 @@ interface DeviceNetworkPort {
  * Wi-Fi and of Ethernet when it is on a cable, spare a connection the user pays for by the byte,
  * and hear when the host goes offline or changes its network.
  *
+ * While the screen is off, how well the signal is heard is not told by itself: each word of it wakes
+ * the framework and every app that follows its network, and Android's own Wi-Fi asks for it only with
+ * the screen on. The last of it is told once the screen is on, or with anything else that changes.
+ *
  * A host whose guest has a network of its own never says anything here.
  */
 class HostConnection(private val device: DeviceNetworkPort, private val log: Log) {
     private var shown: DeviceNetwork? = null
+
+    /** What is heard of the signal since the screen is off, and not told. */
+    private var untold: DeviceNetwork? = null
+    private var screenOn = true
+
+    /** The device's screen is on or off from now on. */
+    fun screen(on: Boolean) {
+        screenOn = on
+        val network = untold ?: return
+        if (!on) return
+        try {
+            follow(network)
+        } catch (e: Exception) {
+            log.warn("could not show apps the host's signal", e)
+        }
+    }
 
     /** Acts on the frame if it is the host's word on its connection. */
     fun handle(envelope: Envelope): Boolean {
@@ -121,7 +154,12 @@ class HostConnection(private val device: DeviceNetworkPort, private val log: Log
 
     private fun follow(network: DeviceNetwork?) {
         val before = shown
+        untold = null
         if (network == before) return
+        if (!screenOn && network != null && before != null && network.differsInSignalOnly(before)) {
+            untold = network
+            return
+        }
         // Whatever fails from here on, the next word of the host's starts anew.
         shown = null
         when {
@@ -129,7 +167,8 @@ class HostConnection(private val device: DeviceNetworkPort, private val log: Log
                 device.disconnect()
                 log.info("the host has no connection")
             }
-            before != null && before.isSameNetworkAs(network) -> device.update(network)
+            before != null && before.isSameNetworkAs(network) ->
+                device.update(network, reachedAnew = !network.isReachedAs(before))
             else -> {
                 if (before != null) device.disconnect()
                 device.connect(network)
