@@ -40,6 +40,8 @@ path = "bin/notice.rs"
 # its code hold its heap (Windows, heap_sites.mingw.rs), and says at the kernel's halt what the host
 # holds for it. Never in a build that ships: the lines of one boot fill its console's log.
 settle-dump = ["dsx-kernel/counts", "dsx-memory/history", "dsx-syscall/counts"]
+# As dsx-kernel's, for a build of a guest's programs that is made to be tested.
+callers = ["dsx-kernel/callers"]
 # Linux only, for a guest whose kernel is not Linux: each of its processes has a compartment, in which
 # that kernel runs too, and the kernel's process sees to it that an app that ends or stands still
 # leaves none of the kernel's work half done.
