@@ -1,0 +1,46 @@
+Subject: fs_mgr: ask vold for a restore only when there is something to restore
+
+/data is mounted with checkpoint=block, so fs_mgr runs "vdc checkpoint restoreCheckpoint" for it in
+every start. Only the start after an update that was cut has blocks to put back; in every other vold
+reads the first word of the device, finds none of dm-bow's there and says so. The program took 0.13 s of
+a start on a PC, while init waited. fs_mgr reads that word itself now, and runs the program when it
+is one of the two that vold restores from, or when it cannot be read. The order stays: the restore
+is done before the file system is looked at, checked or mounted.
+
+Applies to system/core at e9d1fa3705d7fbd0ac1c942bc4c276161bfbfed1 (Android 16).
+---
+--- a/fs_mgr/fs_mgr.cpp
++++ b/fs_mgr/fs_mgr.cpp
+@@ -1210,6 +1210,22 @@
+     return entry->fs_mgr_flags.checkpoint_blk || entry->fs_mgr_flags.checkpoint_fs;
+ }
+ 
++// DSA: whether vold has blocks to put back on the device. dm-bow begins its log with a word of its
++// own at the device's start, and vold marks one it has begun to restore with another (kMagic and
++// kPartialRestoreMagic in system/vold's Checkpoint.cpp). On a device that begins with neither, vold
++// answers "No magic" and does nothing. When the device cannot be read, vold is asked.
++static bool HasCheckpointToRestore(const std::string& blk_device) {
++    constexpr uint32_t kBowLog = 0x00574f42;
++    constexpr uint32_t kBowLogPartlyRestored = 0x00424f57;
++    unique_fd fd(TEMP_FAILURE_RETRY(open(blk_device.c_str(), O_RDONLY | O_CLOEXEC)));
++    uint32_t start = 0;
++    if (fd < 0 || !android::base::ReadFullyAtOffset(fd, &start, sizeof(start), 0)) {
++        PWARNING << "Cannot read the start of " << blk_device << ", so vold looks at it";
++        return true;
++    }
++    return start == kBowLog || start == kBowLogPartlyRestored;
++}
++
+ class CheckpointManager {
+   public:
+     CheckpointManager(int needs_checkpoint = -1, bool metadata_encrypted = false,
+@@ -1234,7 +1250,8 @@
+             return true;
+         }
+ 
+-        if (entry->fs_mgr_flags.checkpoint_blk && !metadata_encrypted_) {
++        if (entry->fs_mgr_flags.checkpoint_blk && !metadata_encrypted_ &&
++            HasCheckpointToRestore(entry->blk_device)) {
+             call_vdc({"checkpoint", "restoreCheckpoint", entry->blk_device}, nullptr);
+         }
+ 

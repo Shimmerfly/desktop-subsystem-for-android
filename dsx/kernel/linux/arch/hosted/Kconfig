@@ -265,6 +265,14 @@ config HOSTED_DISK
 	  command line. A file system on one uses the host's own pages of the file. A disk the
 	  guest writes is encrypted with a key the host gives for it.
 
+config HOSTED_LATER
+	def_bool y
+	depends on XFS_FS=y && BTRFS_FS=y && VFAT_FS=y && PROC_FS && !ASYNC_CORE && !HOSTED_WASM
+	help
+	  XFS, Btrfs and VFAT begin as the first disk with one is mounted, and not as the kernel
+	  starts. What adds up the blocks of a RAID begins with Btrfs, unless another part of the
+	  kernel (ASYNC_CORE) needs it as well.
+
 config HOSTED_DATA
 	bool "The guest's data, with what its files hold in files of the host"
 	depends on EXT4_FS && FS_ENCRYPTION
@@ -339,9 +347,23 @@ config HOSTED_SELINUX_AND_APPARMOR
 	  has to be named first: where a program asks for a label and does not say whose, as with
 	  SO_PEERSEC, the first one answers, and binder's calls carry SELinux's alone.
 
+config HOSTED_STATES
+	bool
+
+config HOSTED_SAID_STATES
+	bool "Let the guest's programs say which app's windows the user sees"
+	select HOSTED_STATES
+	help
+	  A device, dsx-state, to which the guest's program that shows windows writes when the user
+	  sees no window of a process any more and when one again, and the one that plays sound
+	  when a process is heard. The host gives a process that is away a lower priority, unless a
+	  process of the same cgroup is heard, or a sound of nobody knows whom. For a guest without a manager of apps that writes oom_score_adj for this, such as
+	  a Linux distribution.
+
 config HOSTED_PROCESS_STATES
 	bool "Tell the host which of the guest's processes the user uses"
 	select TRACEPOINTS
+	select HOSTED_STATES
 	help
 	  For a guest whose manager of apps writes each process's oom_score_adj when its state
 	  changes, on Android's scale: up to 200 the user notices it, from 900 on it does nothing
@@ -530,7 +552,8 @@ config HOSTED_TEST_PROCESS_STATES
 	  Checks, once as the kernel starts, that the host is told once what a process is to the user
 	  each time its oom_score_adj says something else, that a system process that carries the
 	  sound counts as noticed, by the whole name of its program's file, and that a process that
-	  is waited for does too. For a kernel that is made to be tested.
+	  is waited for does too. With HOSTED_SAID_STATES also what is said of a process whose
+	  windows the user does not see. For a kernel that is made to be tested.
 
 config HOSTED_TEST_GRAPHICS_MEMORY
 	bool "Test who gets the guest's graphics memory"

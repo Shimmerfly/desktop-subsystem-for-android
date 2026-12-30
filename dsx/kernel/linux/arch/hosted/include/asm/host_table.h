@@ -1480,6 +1480,26 @@ struct hosted_host {
 	 * of timer_asks that is before the first word's.
 	 */
 	unsigned long carries;
+	/*
+	 * How many bytes the smallest piece is that an open file is read and written in, which is somebody else's disk
+	 * (HOSTED_DISK): that of the disk in the file or of the device. Its bytes are those of the disk, whatever format the
+	 * file has, and file_about is not asked of it: what file_open says is its size.
+	 */
+	long (*file_sector)(unsigned long open);
+	/*
+	 * Links of the host's folders. file_links says that the guest has those of `folder` as links from now on, and names of
+	 * any letters that Linux takes: a link is of the kind HOSTED_LINK, and as large as its text is long. `drives` is where
+	 * the guest has the host's drives, for the text of a link to a place on one. It is said before anything of the
+	 * folder is asked, and fails with -EBUSY when other drives were said of it. A folder it is not said of has no links:
+	 * a name is the file that a link leads to.
+	 *
+	 * file_link_read writes the text of a link into `room` bytes at `text`, and returns how long it is. file_link_make makes a link
+	 * to the text. file_link gives the file at `from` the name `to` as well, which nothing has.
+	 */
+	long (*file_links)(unsigned long folder, const char *drives, unsigned long length);
+	long (*file_link_read)(unsigned long folder, const char *path, unsigned long length, char *text, unsigned long room);
+	long (*file_link_make)(unsigned long folder, const char *path, unsigned long length, const char *text, unsigned long text_length, struct hosted_about *about);
+	long (*file_link)(unsigned long folder, const char *from, unsigned long from_length, const char *to, unsigned long to_length);
 };
 
 #endif

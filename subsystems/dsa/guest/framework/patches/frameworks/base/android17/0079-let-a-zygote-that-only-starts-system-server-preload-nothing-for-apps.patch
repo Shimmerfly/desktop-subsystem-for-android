@@ -1,0 +1,48 @@
+Subject: ZygoteInit: let a zygote that only starts system_server preload nothing for the apps
+
+Android starts a second zygote on devices with two ABIs, one that preloads only when an app asks for it
+(--enable-lazy-preload), and leaves system_server to the first. DSA can start two of one ABI (two_zygotes_rc in
+the image): one forks system_server as soon as ART runs, and the other preloads for the apps at the same time.
+
+A zygote that starts system_server without preloading now still does what system_server cannot do for itself
+later: the shared libraries whose methods its classes call, the AndroidKeyStore provider and, in Android 17, the
+rules of the compatibility changes. The zygote of the primary socket puts its collections off while it preloads,
+whether or not it starts system_server.
+
+Nothing changes with one zygote: it has the primary socket, starts system_server and preloads.
+
+This is for measuring. It changes nothing until the image starts two zygotes.
+
+Applies to frameworks/base at 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17), after 0065.
+
+---
+diff --git a/core/java/com/android/internal/os/ZygoteInit.java b/core/java/com/android/internal/os/ZygoteInit.java
+--- a/core/java/com/android/internal/os/ZygoteInit.java
++++ b/core/java/com/android/internal/os/ZygoteInit.java
+@@ -899,14 +899,24 @@ public class ZygoteInit {
+                 bootTimingsTraceLog.traceBegin("ZygotePreload");
+                 EventLog.writeEvent(LOG_BOOT_PROGRESS_PRELOAD_START,
+                         SystemClock.uptimeMillis());
+-                if (startSystemServer) {
+-                    // DSA: the fork is right behind it, and collects what the preload leaves.
++                if (isPrimaryZygote) {
++                    // DSA: the fork is right behind it, or the first app's, and collects what the
++                    // preload leaves.
+                     DsaStartHeap.holdUntilFork();
+                 }
+                 preload(bootTimingsTraceLog);
+                 EventLog.writeEvent(LOG_BOOT_PROGRESS_PRELOAD_END,
+                         SystemClock.uptimeMillis());
+                 bootTimingsTraceLog.traceEnd(); // ZygotePreload
++            } else if (startSystemServer) {
++                // DSA: the other zygote preloads, for the apps. system_server loads the classes
++                // and resources it uses itself, but nothing in it does these.
++                bootTimingsTraceLog.traceBegin("PreloadForSystemServer");
++                preloadSharedLibraries();
++                // system_server asks these rules about its own changes.
++                preloadCompatConfig();
++                warmUpJcaProviders();
++                bootTimingsTraceLog.traceEnd(); // PreloadForSystemServer
+             }
+ 
+             // Do an initial gc to clean up after startup

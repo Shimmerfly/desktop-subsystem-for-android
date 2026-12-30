@@ -27,6 +27,7 @@
 //!   on the CPU.
 //! - [`key_map_windows`]: what every host's window code does with the key maps of its task
 //!   windows.
+//! - [`links`]: opens the web links of a guest's programs in the user's default browser.
 //! - [`media`]: what a window's media buttons show of an app's media session, and what they
 //!   ask of it.
 //! - [`notice`]: tells the user that something waits for the internet, and hears what they choose. [`notice_waiting`]
@@ -91,6 +92,7 @@ pub mod key_map_overlay;
 pub mod key_map_theme;
 pub mod key_map_windows;
 pub mod keys;
+pub mod links;
 pub mod media;
 pub mod notice;
 pub mod notice_board;

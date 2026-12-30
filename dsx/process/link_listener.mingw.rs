@@ -10,15 +10,22 @@ use crate::service_pipe::ServicePipe;
 use dsx_base::user::current_user_sid;
 use dsx_base::wait::{deadline_after, wait_until_deadline};
 use dsx_files::folder::Passing;
-use dsx_kernel::links::{open_own, Keeper};
+use dsx_kernel::links::{open_made_by, open_own, Keeper};
 use dsx_transport::stream::{FramedConnection, RawStreamConnection};
 use dsx_transport::{Closer, Connection, Listener, TransportError};
+use std::ffi::OsString;
 use std::io;
-use std::os::windows::io::OwnedHandle;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
+use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, WaitForMultipleObjects,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 /// The room the pipe keeps for bytes on their way.
 const ROOM: u32 = 64 * 1024;
@@ -68,6 +75,15 @@ impl LinkListener {
         })
     }
 
+    /// Listens at `place` for programs of the user's and of an administrator, whoever that is: one that was
+    /// started with an administrator's consent gives a file there that the user may not open
+    /// ([`LinkListener::accept_given`], [`give_to`]).
+    pub fn bind_for_administrators(place: &str) -> io::Result<LinkListener> {
+        let user = current_user_sid()?;
+        let who = format!("O:{user}D:P(A;;GA;;;{user})(A;;{USE_PIPE:#x};;;BA)");
+        LinkListener::bind_as(place, Carries::Bytes, &who)
+    }
+
     /// Waits until a program is connected to `pipe`. `false` when it left already.
     fn wait(&self, pipe: &OwnedHandle, timeout: Option<Duration>) -> Result<bool, TransportError> {
         let mut woken = None;
@@ -115,9 +131,13 @@ impl LinkListener {
     /// program alone. Windows gives a number out again once the process ended, so whoever must
     /// know the program compares it with a process it holds open.
     pub fn accept_pipe(&mut self) -> Result<(OwnedHandle, u32), TransportError> {
-        let pipe = self.pipe(None)?;
-        let client = client(&pipe)?;
-        Ok((pipe, client))
+        loop {
+            let pipe = self.pipe(None)?;
+            // Nobody can be told any more of a program that left at once. The next one is waited for.
+            if let Ok(client) = client(&pipe) {
+                return Ok((pipe, client));
+            }
+        }
     }
 
     /// The pipe itself of the next program, which is waited for `timeout` long at most. What the program is
@@ -133,6 +153,12 @@ impl LinkListener {
     pub fn accept_passing(&mut self) -> Result<Passing, TransportError> {
         let (pipe, client) = self.accept_pipe()?;
         Ok(Passing::served(ServicePipe::served(pipe)?, client)?)
+    }
+
+    /// Waits for a program to connect that gives open files to this one.
+    pub fn accept_given(&mut self) -> Result<Passing, TransportError> {
+        let (pipe, _) = self.accept_pipe()?;
+        Ok(Passing::connected(ServicePipe::served(pipe)?))
     }
 }
 
@@ -217,6 +243,45 @@ pub fn connect_passing(place: &str, keeper: Keeper) -> io::Result<Passing> {
     Ok(Passing::connected(ServicePipe::served(pipe)?))
 }
 
+/// Connects to the place where a program of the user `user` (an `S-1-...` string) takes open files
+/// ([`LinkListener::accept_given`]). `is_it` is asked first whether that one's program, by its path, is to
+/// have them: whoever is asked for an administrator's consent gives them to no other.
+pub fn give_to(place: &str, user: &str, is_it: impl FnOnce(&Path) -> bool) -> io::Result<Passing> {
+    let pipe = open_made_by(place, user)?;
+    let mut server = 0;
+    // SAFETY: an open pipe, and a number that the call writes.
+    if unsafe { GetNamedPipeServerProcessId(raw(&pipe), &mut server) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Held open until the files are given in its place: no other process has the number meanwhile.
+    let given = Passing::served(ServicePipe::served(pipe)?, server)?;
+    match is_it(&program_of(server)?) {
+        true => Ok(given),
+        false => Err(io::ErrorKind::PermissionDenied.into()),
+    }
+}
+
+/// The path of the program that the process `number` runs.
+fn program_of(number: u32) -> io::Result<PathBuf> {
+    // SAFETY: plain call; what it gives is owned here.
+    let process = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, number);
+        if process.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        OwnedHandle::from_raw_handle(process)
+    };
+    let mut path = vec![0u16; 32 << 10];
+    let mut length = path.len() as u32;
+    // SAFETY: an open process, and room of the length given.
+    let told =
+        unsafe { QueryFullProcessImageNameW(raw(&process), 0, path.as_mut_ptr(), &mut length) };
+    match told {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(OsString::from_wide(&path[..length as usize]).into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +290,34 @@ mod tests {
 
     fn place(what: &str) -> String {
         format!(r"\\.\pipe\dsx-keeper-{what}-{}", std::process::id())
+    }
+
+    /// Both ends are this process here, so the file that is given is this process's too.
+    #[test]
+    fn l_fr16_a_file_is_given_to_the_program_that_it_is_for_alone() {
+        use std::io::Read;
+        let place = place("given");
+        let user = current_user_sid().unwrap();
+        let mut listener = LinkListener::bind_for_administrators(&place).unwrap();
+        let own = std::env::current_exe().unwrap();
+        let taken = std::thread::spawn(move || loop {
+            if let Some(given) = listener.accept_given().unwrap().receive().unwrap() {
+                return given;
+            }
+        });
+        // One that is to give nothing leaves again, and the next one is served.
+        assert!(give_to(&place, &user, |_| false).is_err());
+        let mut gives = give_to(&place, &user, |program| {
+            program.file_name() == own.file_name()
+        })
+        .unwrap();
+        let file = std::fs::File::open(&own).unwrap();
+        gives.send(b"a file", Some(&file)).unwrap();
+        let (bytes, file) = taken.join().unwrap();
+        assert_eq!(bytes, b"a file");
+        let mut first = [0; 2];
+        file.unwrap().read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"MZ");
     }
 
     #[test]

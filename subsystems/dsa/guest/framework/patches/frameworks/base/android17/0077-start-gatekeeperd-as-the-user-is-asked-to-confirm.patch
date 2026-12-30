@@ -1,0 +1,89 @@
+Subject: LockSettings: have gatekeeperd started as the user is asked to confirm who they are
+
+gatekeeperd no longer starts with the screen (frameworks/native 0077). The lock settings service waits for its
+start when it checks a credential, which follows the dialog that asks the user (a biometric prompt or the
+confirmation of the device's credential). So it asks for gatekeeperd as that dialog is asked for, and the start is
+through while the user answers.
+
+Nobody waits for it there: the first question has servicemanager start it, and the lock settings service
+takes hold of it when it checks. Where it runs already, the service takes hold of it at once and lets go of it as
+before when the device rests.
+
+Applies to frameworks/base of Android 17, after 0076.
+---
+--- a/services/core/java/com/android/server/DsaOnCallServices.java
++++ b/services/core/java/com/android/server/DsaOnCallServices.java
+@@ -55,6 +55,8 @@ public final class DsaOnCallServices {
+ 
+     private static final List<BooleanSupplier> sHolders = new ArrayList<>();
+ 
++    private static volatile Runnable sCredentialStarter;
++
+     // What the heap held after a collection, as last seen. Only the background thread touches it.
+     private static long sHeldBytes;
+ 
+@@ -78,6 +80,20 @@ public final class DsaOnCallServices {
+         }
+     }
+ 
++    /**
++     * Sets what has gatekeeperd started without waiting for it: the part of the system server that asks it
++     * to check a credential.
++     */
++    public static void setCredentialStarter(Runnable starter) {
++        sCredentialStarter = starter;
++    }
++
++    /** The user is asked to confirm who they are, and a credential may be checked after that. */
++    public static void credentialMayBeChecked() {
++        final Runnable starter = sCredentialStarter;
++        if (starter != null) BackgroundThread.getHandler().post(starter);
++    }
++
+     /** The device rests: the screen has gone off, or a wake in Doze has ended. */
+     public static void deviceRests() {
+         sResting = true;
+--- a/services/core/java/com/android/server/locksettings/LockSettingsService.java
++++ b/services/core/java/com/android/server/locksettings/LockSettingsService.java
+@@ -368,6 +368,8 @@ public class LockSettingsService extends ILockSettings.Stub {
+             mLockSettingsService = new LockSettingsService(getContext());
+             publishBinderService("lock_settings", mLockSettingsService);
+             DsaOnCallServices.addHolder(mLockSettingsService::dsaLetGoOfGateKeeperService);
++            DsaOnCallServices.setCredentialStarter(
++                    mLockSettingsService::dsaStartGateKeeperService);
+         }
+ 
+         @Override
+@@ -3190,6 +3192,13 @@ public class LockSettingsService extends ILockSettings.Stub {
+         return true;
+     }
+ 
++    /** DSA: has gatekeeperd started, unless it is held already, and waits for nothing. */
++    private void dsaStartGateKeeperService() {
++        // While it does not run the answer is that there is none, and servicemanager starts it. One that
++        // runs is held from here on, so that it is let go of when the device rests.
++        if (ServiceManager.getService(Context.GATEKEEPER_SERVICE) != null) getGateKeeperService();
++    }
++
+     private synchronized IGateKeeperService getGateKeeperService() {
+         if (mGateKeeperService != null) {
+             return mGateKeeperService;
+--- a/services/core/java/com/android/server/statusbar/StatusBarManagerService.java
++++ b/services/core/java/com/android/server/statusbar/StatusBarManagerService.java
+@@ -128,6 +128,7 @@ import com.android.internal.statusbar.StatusBarIcon;
+ import com.android.internal.util.DumpUtils;
+ import com.android.internal.util.GcUtils;
+ import com.android.internal.view.AppearanceRegion;
++import com.android.server.DsaOnCallServices;
+ import com.android.server.LocalServices;
+ import com.android.server.UiThread;
+ import com.android.server.inputmethod.InputMethodManagerInternal;
+@@ -1020,6 +1021,8 @@ public class StatusBarManagerService extends IStatusBarService.Stub implements D
+             int userId, long operationId, String opPackageName, long requestId) {
+         enforceBiometricDialog();
+         enforceValidCallingUser();
++        // DSA: gatekeeperd, which checks the credential, starts while the user answers.
++        DsaOnCallServices.credentialMayBeChecked();
+ 
+         runWithStatusBarIfPresent(
+                 bar -> bar.showAuthenticationDialog(promptInfo, receiver, sensorIds,

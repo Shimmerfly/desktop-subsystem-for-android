@@ -2576,6 +2576,12 @@ fn file_resize(open: u64, size: u64) -> i64 {
 }
 
 kernel_abi! {
+fn file_sector(open: u64) -> i64 {
+    with_folders(|folders| folders.sector(open))
+}
+}
+
+kernel_abi! {
 fn file_sync(open: u64) -> i64 {
     let started = std::time::Instant::now();
     let synced = with_folders(|folders| folders.sync(open).map(|()| 0));
@@ -2683,6 +2689,61 @@ fn file_is_spelled(folder: u64, path: *const u8, length: u64) -> i64 {
         // SAFETY: the kernel passes bytes it keeps until this returns.
         let path = unsafe { given(path, length) };
         folders.is_spelled(folder as usize, path).map(u64::from)
+    })
+}
+}
+
+kernel_abi! {
+fn file_links(folder: u64, drives: *const u8, length: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let drives = unsafe { given(drives, length) };
+        folders.show_links(folder as usize, drives).map(|()| 0)
+    })
+}
+}
+
+kernel_abi! {
+fn file_link_read(folder: u64, path: *const u8, length: u64, text: *mut u8, capacity: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let path = unsafe { given(path, length) };
+        let found = folders.link_text(folder as usize, path)?;
+        // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
+        let into = unsafe { room(text, capacity) };
+        let into = into.get_mut(..found.len()).ok_or(dsx_files::errno::ENAMETOOLONG)?;
+        into.copy_from_slice(found.as_bytes());
+        Ok(found.len() as u64)
+    })
+}
+}
+
+kernel_abi! {
+fn file_link_make(
+    folder: u64,
+    path: *const u8,
+    length: u64,
+    text: *const u8,
+    text_length: u64,
+    about: *mut About,
+) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let (path, text) = unsafe { (given(path, length), given(text, text_length)) };
+        let made = folders.make_link(folder as usize, path, text)?;
+        // SAFETY: the kernel passes a structure of its own to be written.
+        unsafe { *about = made };
+        Ok(0)
+    })
+}
+}
+
+kernel_abi! {
+fn file_link(folder: u64, from: *const u8, from_length: u64, to: *const u8, to_length: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let (from, to) = unsafe { (given(from, from_length), given(to, to_length)) };
+        folders.link(folder as usize, from, to).map(|()| 0)
     })
 }
 }

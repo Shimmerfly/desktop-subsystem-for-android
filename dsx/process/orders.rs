@@ -147,6 +147,12 @@ impl KernelOrders {
         self.give(Order::Opens(Some(app.to_owned())))
     }
 
+    /// The user opened an app in a guest whose processes go by no name: as [`KernelOrders::opens`], for the
+    /// program that every process of the guest runs from.
+    pub fn opens_one(&self) -> Result<(), String> {
+        self.give(Order::Opens(None))
+    }
+
     /// Has the guest work at `speed`, by the priority the host gives its processes.
     pub fn work(&self, speed: Speed) -> Result<(), String> {
         self.give(Order::Work(speed))
@@ -183,6 +189,7 @@ mod tests {
         orders.let_go().unwrap();
         orders.work(Speed::Frugal).unwrap();
         orders.opens("com.example.app").unwrap();
+        orders.opens_one().unwrap();
         assert!(
             orders.opens("app\nend").is_err(),
             "that would be two orders"
@@ -197,7 +204,8 @@ mod tests {
                 Some(Order::LetGo(Quiet::Soon)),
                 Some(Order::LetGo(Quiet::Rests)),
                 Some(Order::Work(Speed::Frugal)),
-                Some(Order::Opens(Some("com.example.app".to_owned())))
+                Some(Order::Opens(Some("com.example.app".to_owned()))),
+                Some(Order::Opens(None))
             ]
         );
         assert!(orders.end());

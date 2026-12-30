@@ -914,6 +914,9 @@ pub enum State {
     /// It is a part of the guest that works for every program, and shows and plays nothing itself.
     /// It goes as fast as one in front, whose calls it answers.
     Unseen,
+    /// It has windows, of which the user sees none, and it is not heard. A guest that says nothing else of its
+    /// processes says this one.
+    Away,
 }
 
 impl State {
@@ -924,6 +927,7 @@ impl State {
             1 => State::Background,
             3 => State::Unseen,
             4 => State::Noticed,
+            5 => State::Away,
             _ => State::Cached,
         }
     }

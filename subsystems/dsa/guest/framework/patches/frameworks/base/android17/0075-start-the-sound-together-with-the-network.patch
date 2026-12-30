@@ -1,0 +1,111 @@
+Subject: SystemServer: start the sound together with the network and Wi-Fi
+
+AudioService starts beside system_server's main thread, but only once the main thread has come to its turn.
+By then the network's services and Wi-Fi are nearly done, and the main thread waits before adb's service for all
+of them. In four starts of Android 17 on a PC the sound was the last to end each time, and the main thread
+waited 46, 52, 138 and 142 ms for it.
+
+The sound now starts with the other two groups, at the first one's turn. At its own turn it is given its place among the
+services, so every boot phase and every user reaches them in the same order as before. The main thread
+waits where it did: before adb's service, and so before the media session and media router services, which ask for
+the sound as they start.
+
+Why nothing else notices, from the source of this version:
+
+- From the network's turn to the sound's these start: system updates, update locks, bitmap offload, contextual modes
+  (Android 17), notifications, storage monitor, time and time zone detectors, location, country, altitude, search, wallpaper and themes. AudioService asks for one of
+  them only, notifications, and not before its boot phase 550: until the system is ready it leaves the
+  do-not-disturb mode aside. What it does ask as it is made started before the network: settings, users, activities,
+  packages, power, the display, sensor privacy, the vibrator, alarms and app ops.
+- None of those services asks for the sound as it starts. Notifications and the location service do so in later phases.
+- The audio policy service has to be there. AudioService waits for it on its own thread, as before. In eight starts
+  it was there 0.5 s or more before the network's turn.
+- The network's services and Wi-Fi do not ask for the sound as they start, nor the sound for them.
+
+Both versions make the same change. Applies to frameworks/base at
+94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17).
+
+---
+diff --git a/services/core/java/com/android/server/ServicesBeside.java b/services/core/java/com/android/server/ServicesBeside.java
+--- a/services/core/java/com/android/server/ServicesBeside.java
++++ b/services/core/java/com/android/server/ServicesBeside.java
+@@ -49,7 +49,7 @@ final class ServicesBeside {
+         final String name;
+         final Runnable start;
+         /** Where its services belong among those the main thread starts. */
+-        final int place;
++        int place;
+         final List<SystemService> started = new ArrayList<>();
+ 
+         Step(String name, Runnable start, int place) {
+@@ -92,6 +92,24 @@ final class ServicesBeside {
+         }
+     }
+ 
++    /**
++     * Gives the step {@code name}, which may run or have ended already, another place: after all
++     * that were added before.
++     */
++    void place(@NonNull String name, int place) {
++        synchronized (mLock) {
++            for (Step step : mSteps) {
++                if (step.name.equals(name)) {
++                    step.place = place;
++                    mSteps.remove(step);
++                    mSteps.add(step);
++                    return;
++                }
++            }
++            throw new IllegalStateException("There is no step " + name);
++        }
++    }
++
+     /** Starts the groups that have not started yet. */
+     void start() {
+         synchronized (mLock) {
+diff --git a/services/core/java/com/android/server/SystemServiceManager.java b/services/core/java/com/android/server/SystemServiceManager.java
+--- a/services/core/java/com/android/server/SystemServiceManager.java
++++ b/services/core/java/com/android/server/SystemServiceManager.java
+@@ -348,6 +348,14 @@ public final class SystemServiceManager implements Dumpable {
+         startThoseBeside();
+     }
+ 
++    /**
++     * DSA: says that the services of the step {@code name}, which {@link #startBeside} was given
++     * earlier than the step's turn, belong here among those the main thread starts.
++     */
++    void placeBeside(@NonNull String name) {
++        mBeside.place(name, mServices.size());
++    }
++
+     /** DSA: starts the groups of {@link #startBeside} that have not started. */
+     void startThoseBeside() {
+         if (mBeside != null) {
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -2353,6 +2353,13 @@ public final class SystemServer implements Dumpable {
+                 Slog.i(TAG, "Not starting VpnManagerService");
+             }
+ 
++            // DSA: the sound starts here and not at its turn, so that the main thread, which waits for
++            // it before adb's service, need not. Its turn still gives it its place. It asks for none
++            // of the services that start from here to there.
++            if (!isArc) {
++                mSystemServiceManager.startBeside("sound", "StartAudioService", () ->
++                        mSystemServiceManager.startService(AudioService.Lifecycle.class));
++            }
+             mSystemServiceManager.startThoseBeside();
+ 
+             t.traceBegin("StartSystemUpdateManagerService");
+@@ -2486,9 +2493,7 @@ public final class SystemServer implements Dumpable {
+             }
+ 
+             if (!isArc) {
+-                mSystemServiceManager.startBeside("sound", "StartAudioService", () ->
+-                        mSystemServiceManager.startService(AudioService.Lifecycle.class));
+-                mSystemServiceManager.startThoseBeside();
++                mSystemServiceManager.placeBeside("StartAudioService");
+             } else {
+                 t.traceBegin("StartAudioService");
+                 String className = context.getResources()

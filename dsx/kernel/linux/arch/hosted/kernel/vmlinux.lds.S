@@ -68,6 +68,17 @@ SECTIONS
 	.text : {
 		_stext = .;
 		HEAD_TEXT
+#ifdef CONFIG_HOSTED_LATER
+		/*
+		 * What begins as the first disk with a file system of its kind is mounted (fs/later.c), and is
+		 * not freed after the start. A '?' stands for the '/' of a path, which would begin a comment here.
+		 */
+		*fs?xfs?*.o(.init.text .init.text.*)
+		*fs?btrfs?*.o(.init.text .init.text.*)
+		*fs?fat?*.o(.init.text .init.text.*)
+		*crypto?xor.o(.init.text .init.text.*)
+		*lib?raid6?*.o(.init.text .init.text.*)
+#endif
 		TEXT_TEXT
 		SCHED_TEXT
 		LOCK_TEXT
@@ -100,6 +111,26 @@ SECTIONS
 		__hosted_branches_sets = .;
 		KEEP(*(.hosted.branches.sets))
 		__hosted_branches_sets_end = .;
+#endif
+#ifdef CONFIG_HOSTED_LATER
+		/* Their initcalls, each list in the order that the kernel's start would have. */
+		. = ALIGN(8);
+		hosted_later_xfs = .;
+		KEEP(*fs?xfs?*.o(.initcall*.init))
+		hosted_later_btrfs = .;
+		KEEP(*crypto?xor.o(.initcall1.init))
+		KEEP(*lib?raid6?*.o(.initcall4.init))
+		KEEP(*crypto?xor.o(.initcall6.init))
+		KEEP(*fs?btrfs?*.o(.initcall*.init))
+		hosted_later_vfat = .;
+		KEEP(*fs?fat?*.o(.initcall*.init))
+		hosted_later_end = .;
+		/* What those read of what is freed otherwise. None of it is written. */
+		*fs?xfs?*.o(.init.data .init.data.* .init.rodata .init.rodata.*)
+		*fs?btrfs?*.o(.init.data .init.data.* .init.rodata .init.rodata.*)
+		*fs?fat?*.o(.init.data .init.data.* .init.rodata .init.rodata.*)
+		*crypto?xor.o(.init.data .init.data.* .init.rodata .init.rodata.*)
+		*lib?raid6?*.o(.init.data .init.data.* .init.rodata .init.rodata.*)
 #endif
 	} :rodata
 	RO_DATA(PAGE_SIZE)
@@ -173,6 +204,14 @@ SECTIONS
 	ASSERT((__hosted_branches_untrain & 0x104104) == 0, "the returns are not where they have to be")
 	ASSERT(__hosted_branches_sets_end - __hosted_branches_sets ==
 	       HOSTED_BRANCHES_LEN * HOSTED_BRANCHES_KINDS, "a set of branches is missing")
+#endif
+
+#ifdef CONFIG_HOSTED_LATER
+	/* An entry has 4 or 8 bytes: XFS one, Btrfs with what it needs four, and FAT two. */
+	ASSERT(hosted_later_btrfs > hosted_later_xfs &&
+	       hosted_later_vfat - hosted_later_btrfs == 4 * (hosted_later_btrfs - hosted_later_xfs) &&
+	       hosted_later_end - hosted_later_vfat == 2 * (hosted_later_btrfs - hosted_later_xfs),
+	       "a file system that is to begin later does not: its initcalls are not where they were looked for")
 #endif
 
 	DISCARDS
