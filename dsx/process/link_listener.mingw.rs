@@ -5,7 +5,7 @@
 
 use super::Carries;
 use crate::contain::host::guests::kernel_of;
-use crate::pipe::{client, connected, event, instance, raw, set, Allowed};
+use crate::pipe::{client, connected, event, first_of, instance, raw, set, Allowed, Pipe, Under};
 use crate::service_pipe::ServicePipe;
 use dsx_base::user::current_user_sid;
 use dsx_base::wait::{deadline_after, wait_until_deadline};
@@ -133,6 +133,49 @@ impl Listener for LinkListener {
     }
 }
 
+/// [`LinkListener::accept_pipe`] at several places on the one thread that calls this: the place, by
+/// its number in `listeners`, the pipe and the program. The closer of any of them ends it.
+pub fn accept_any(
+    listeners: &mut [LinkListener],
+) -> Result<(usize, OwnedHandle, u32), TransportError> {
+    loop {
+        let mut pipes = Vec::with_capacity(listeners.len());
+        for listener in listeners.iter_mut() {
+            let pipe = match listener.next.take() {
+                Some(pipe) => pipe,
+                None => instance(&listener.place, Some(&listener.who), false, ROOM)?,
+            };
+            pipes.push(Pipe::new(pipe)?);
+        }
+        let first = {
+            let waits = (pipes.iter().map(Under::connect)).collect::<io::Result<Vec<_>>>()?;
+            let stops = listeners.iter().map(|listener| raw(&listener.stop));
+            let events: Vec<_> = stops.chain(waits.iter().map(Under::event)).collect();
+            first_of(&events)?
+            // The others are waited for no longer. A program that came to one of them just then is
+            // there still, which the next wait finds.
+        };
+        let came = first.checked_sub(listeners.len());
+        let mut found = None;
+        for (at, (listener, pipe)) in listeners.iter_mut().zip(pipes).enumerate() {
+            if came == Some(at) {
+                // The next program finds an instance before this one is served.
+                listener.next = instance(&listener.place, Some(&listener.who), false, ROOM).ok();
+                found = Some((at, pipe.into_handle()));
+            } else {
+                listener.next = Some(pipe.into_handle());
+            }
+        }
+        let Some((at, pipe)) = found else {
+            return Err(TransportError::Closed);
+        };
+        // One that left already is nobody.
+        if let Ok(client) = client(&pipe) {
+            return Ok((at, pipe, client));
+        }
+    }
+}
+
 /// The connection over `pipe`, which a listener connected ([`LinkListener::accept_pipe`]) in this
 /// process or in the one that handed it over.
 pub fn handed(pipe: OwnedHandle, carries: Carries) -> io::Result<Box<dyn Connection>> {
@@ -163,6 +206,33 @@ mod tests {
 
     fn place(what: &str) -> String {
         format!(r"\\.\pipe\dsx-keeper-{what}-{}", std::process::id())
+    }
+
+    #[test]
+    fn x_fr7_one_thread_listens_at_several_places() {
+        let places = [place("any-0"), place("any-1"), place("any-2")];
+        let mut listeners: Vec<LinkListener> = (places.iter())
+            .map(|place| LinkListener::bind(place, Carries::Frames, None).unwrap())
+            .collect();
+        for wanted in [2, 0, 2, 1] {
+            // Before the wait and while others are waited for.
+            let mut ours = connect(&places[wanted]).unwrap();
+            let (at, pipe, client) = accept_any(&mut listeners).unwrap();
+            assert_eq!((at, client), (wanted, std::process::id()));
+            let mut theirs = handed(pipe, Carries::Frames).unwrap();
+            ours.send(b"here").unwrap();
+            assert_eq!(theirs.recv(None).unwrap(), b"here");
+        }
+        // Two at once are both found.
+        let _both = (connect(&places[0]).unwrap(), connect(&places[1]).unwrap());
+        let mut found = [0; 2].map(|_| accept_any(&mut listeners).unwrap().0);
+        found.sort();
+        assert_eq!(found, [0, 1]);
+        listeners[1].closer().close();
+        assert_eq!(
+            accept_any(&mut listeners).err(),
+            Some(TransportError::Closed)
+        );
     }
 
     fn refused(connected: io::Result<Box<dyn Connection>>) {

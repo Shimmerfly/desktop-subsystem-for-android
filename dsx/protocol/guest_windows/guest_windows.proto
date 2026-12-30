@@ -347,13 +347,18 @@ message WindowConfigure {
   // For a popup a host placed itself (Monitors.host_places_popups), it is from the parent's.
   int32 left = 11;
   int32 top = 12;
-  // The renderer's display the window's frames go to. The host hands them out, because every
+  // What the window's frames are known by, on every host. The host hands them out, because every
   // distribution's compositor draws through the one renderer. Never 0.
   uint32 display_id = 13;
   // Something else changed: the size stays what it is, or what it becomes as the app follows a
   // configure before this one. The host does not know which of the two it is, and a size it
   // names again would take back one the app chose since.
   bool keeps_size = 14;
+  // The renderer's own number for the window's display, where the frames that the GPU drew go
+  // through a renderer beside those that are read from the apps' memory (MemoryLoans). It has
+  // only so many of them, so a number is another window's once this one is gone. 0 for a window
+  // that has none.
+  uint32 renderer_display = 15;
 }
 
 // A key of the host's keyboard. `code` is the key's place on the keyboard, as Linux numbers it
