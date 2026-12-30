@@ -39,6 +39,14 @@ export OMP_NUM_THREADS=4
 
 say() { echo "kernel-toolchain: $*" >&2; }
 
+# WSL keeps the files that a build read in the PC's memory, and gives them back only when the distribution ends. So
+# this shell and all it starts stay below 3 GiB with those files: the compilers need about 1 GiB.
+group=/sys/fs/cgroup/kernel-toolchain
+if ! { echo +memory > /sys/fs/cgroup/cgroup.subtree_control && mkdir -p "$group" && echo 3G > "$group/memory.high" &&
+    echo $$ > "$group/cgroup.procs"; } 2> /dev/null; then
+    say "the files that are read here may take much of the PC's memory: no limit could be set"
+fi
+
 # Where one processor's kernel is built, its compiler target, and the file that says what it
 # was configured from. x86_64 keeps the names it had before there was a second processor.
 out_of() { case "$1" in x86_64) echo "$home/out" ;; tests) echo "$home/out-tests" ;; arm64) echo "$home/out-arm64" ;; wasm) echo "$home/out-wasm" ;; esac; }
