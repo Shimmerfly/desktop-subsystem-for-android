@@ -16,6 +16,9 @@ the device rests (frameworks/base 0040).
 system server lets go of cameraserver when the device rests (frameworks/base 0041), and native
 code waits for it (frameworks/av 0041).
 
+0076: cameraserver no longer starts with the screen: the system server asks for it as an app that may use
+a camera is opened (frameworks/base 0076).
+
 0060: mediaserver, media.swcodec and dsa-codec2 are three more, which start with the screen. The
 system server says again that the device rests when an app's process has ended (frameworks/base
 0060). Whether the patches apply to the pinned source is checked by
@@ -39,6 +42,7 @@ GATEKEEPER = "keystore/java/android/security/GateKeeper.java"
 ACTIVITIES = "services/core/java/com/android/server/am/ActivityManagerService.java"
 CAMERA_PROXY = "services/core/java/com/android/server/camera/CameraServiceProxy.java"
 CAMERA_MANAGER = "core/java/android/hardware/camera2/CameraManager.java"
+LAUNCHES = "services/core/java/com/android/server/wm/ActivityMetricsLogger.java"
 CAMERA_NDK = "camera/ndk/impl/ACameraManager.cpp"
 CREDENTIALS = "identity/java/android/security/identity/CredstoreIdentityCredentialStore.java"
 
@@ -274,7 +278,7 @@ class MediaTests(unittest.TestCase):
 
 
 class CameraTests(unittest.TestCase):
-    def test_nfr1_cameraserver_starts_with_the_screen_and_its_hal_before_it(self):
+    def test_nfr1_the_camera_hal_starts_before_cameraserver(self):
         for android in VERSIONS:
             source = changed(patch(android, "0041"), "+")[SOURCE]
             self.assertIn('{"media.camera", "cameraserver", nullptr, true},', source, android)
@@ -285,6 +289,33 @@ class CameraTests(unittest.TestCase):
             self.assertIn("mStartOnceHeldAnswers.erase(holder) > 0", source, android)
         rc = (HERE.parent / "camera/dsa-camera.rc").read_text()
         self.assertRegex(rc, r"(?m)^service vendor\.dsa-camera /vendor/bin/hw/dsa-camera$")
+
+    def test_nfr4_the_screen_does_not_start_cameraserver(self):
+        """An app that has no use for a camera opened beside the start of two programs."""
+        self.assertEqual(changed(patch("android16", "0076"), "+"), changed(patch("android17", "0076"), "+"))
+        for android in VERSIONS:
+            text = patch(android, "0076")
+            self.assertEqual(set(changed(text, "+")), {SOURCE}, android)
+            self.assertIn('{"media.camera", "cameraserver", nullptr, true},', changed(text, "-")[SOURCE], android)
+            self.assertIn('{"media.camera", "cameraserver", nullptr, false},', changed(text, "+")[SOURCE], android)
+
+    def test_nfr4_cameraserver_starts_beside_an_app_that_may_use_a_camera(self):
+        for android in VERSIONS:
+            files = changed(patch(android, "0076", "frameworks/base"), "+")
+            self.assertEqual(set(files), {CAMERA_PROXY, LAUNCHES}, android)
+            self.assertIn("camera.dsaActivityLaunched(launchedActivity.getUid(), launchedActivity.intent);",
+                          files[LAUNCHES], android)
+            proxy = files[CAMERA_PROXY]
+            # The launch holds the window manager's lock: everything is done on the proxy's own thread.
+            called = proxy[proxy.index("public void dsaActivityLaunched("):proxy.index("private boolean dsaMayUseCamera(")]
+            self.assertRegex(called, r"\{\n +mHandler\.post\(\(\) -> \{\n +if \(!dsaMayUseCamera\(uid, intent\)\) return;")
+            self.assertIn("getCameraServiceRawLocked();", called, android)
+            # Either the app has the permission, or the user is being asked for it.
+            asked = proxy[proxy.index("private boolean dsaMayUseCamera("):]
+            self.assertIn("mContext.checkPermission(Manifest.permission.CAMERA, /*pid*/ -1, uid)", asked, android)
+            self.assertIn("PackageManager.ACTION_REQUEST_PERMISSIONS.equals(intent.getAction())", asked, android)
+            self.assertIn("Arrays.asList(asked).contains(Manifest.permission.CAMERA)", asked, android)
+            self.assertNotRegex(proxy, r"waitForService|postDelayed|sleep\(", android)
 
     def test_nfr1_the_camera_hal_does_not_end_while_cameraserver_runs(self):
         for android in VERSIONS:

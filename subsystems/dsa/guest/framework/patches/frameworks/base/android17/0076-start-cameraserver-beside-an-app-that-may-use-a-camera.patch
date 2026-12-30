@@ -1,0 +1,88 @@
+Subject: CameraServiceProxy: have cameraserver started as an app that may use a camera is opened
+
+cameraserver and its HAL no longer start with the screen (frameworks/native 0076). An app that uses a camera
+waits for them, and their start takes about as long as an app's own does. So they start beside the app: as an
+activity is launched, the camera's proxy looks whether its app has the camera permission, or whether it is the dialog
+that asks the user for that permission, and asks for cameraserver then. servicemanager starts it for that, and
+nobody here waits.
+
+The look is on the proxy's own thread, so the launch does not wait for it either. Where cameraserver runs, the
+proxy holds it already and asks for nothing. It lets go of it as before when the device rests.
+
+An app whose windows stay open over a rest holds cameraserver itself once it has used a camera, so it does not end.
+
+Applies to frameworks/base of Android 17, after 0041.
+---
+--- a/services/core/java/com/android/server/camera/CameraServiceProxy.java
++++ b/services/core/java/com/android/server/camera/CameraServiceProxy.java
+@@ -23,6 +23,7 @@ import static com.android.internal.util.FrameworkStatsLog.CAMERA_FEATURE_COMBINA
+ import static com.android.internal.util.FrameworkStatsLog.CAMERA_FEATURE_COMBINATION_QUERY_EVENT__STATUS_CODE__ERROR_ILLEGAL_ARGUMENT;
+ import static com.android.internal.util.FrameworkStatsLog.CAMERA_FEATURE_COMBINATION_QUERY_EVENT__STATUS_CODE__ERROR_INVALID_OPERATION;
+ 
++import android.Manifest;
+ import android.annotation.IntDef;
+ import android.annotation.NonNull;
+ import android.annotation.Nullable;
+@@ -1377,6 +1378,40 @@ public class CameraServiceProxy extends SystemService
+         return mCameraServiceRaw;
+     }
+ 
++    /**
++     * DSA: an activity of the app {@code uid} is launched with {@code intent}. cameraserver runs only
++     * while it is used, and takes about as long to start as an app does. So for an app that may use a
++     * camera it starts now, beside the app, which waits for it when it asks sooner. Called with the
++     * window manager's lock held, so all of it is done on this service's thread.
++     */
++    public void dsaActivityLaunched(int uid, Intent intent) {
++        mHandler.post(() -> {
++            if (!dsaMayUseCamera(uid, intent)) return;
++            synchronized (mLock) {
++                // While it does not run the answer is that there is none, and servicemanager starts
++                // it. It says itself when it has started.
++                getCameraServiceRawLocked();
++            }
++        });
++    }
++
++    /** DSA: whether the app has the camera permission, or the user is asked for it by the activity. */
++    private boolean dsaMayUseCamera(int uid, Intent intent) {
++        if (mContext.checkPermission(Manifest.permission.CAMERA, /*pid*/ -1, uid)
++                == PackageManager.PERMISSION_GRANTED) {
++            return true;
++        }
++        if (!PackageManager.ACTION_REQUEST_PERMISSIONS.equals(intent.getAction())) return false;
++        try {
++            final String[] asked =
++                    intent.getStringArrayExtra(PackageManager.EXTRA_REQUEST_PERMISSIONS_NAMES);
++            return asked != null && Arrays.asList(asked).contains(Manifest.permission.CAMERA);
++        } catch (RuntimeException e) {
++            // What an app put into the intent cannot be read. It waits when it asks.
++            return false;
++        }
++    }
++
+     /**
+      * DSA: lets go of cameraserver, which runs only while it is used, unless a camera is in use.
+      * Returns whether it was held. It says when it starts, and is taken again then.
+--- a/services/core/java/com/android/server/wm/ActivityMetricsLogger.java
++++ b/services/core/java/com/android/server/wm/ActivityMetricsLogger.java
+@@ -119,6 +119,7 @@ import com.android.server.LocalServices;
+ import com.android.server.am.psc.Constants.OomAdjust;
+ import com.android.server.apphibernation.AppHibernationManagerInternal;
+ import com.android.server.apphibernation.AppHibernationService;
++import com.android.server.camera.CameraServiceProxy;
+ 
+ import java.util.ArrayList;
+ import java.util.concurrent.TimeUnit;
+@@ -854,6 +855,11 @@ class ActivityMetricsLogger {
+             abort(launchingState, "nothing launched");
+             return;
+         }
++        // DSA: cameraserver starts beside an app that may use a camera.
++        final CameraServiceProxy camera = LocalServices.getService(CameraServiceProxy.class);
++        if (camera != null) {
++            camera.dsaActivityLaunched(launchedActivity.getUid(), launchedActivity.intent);
++        }
+ 
+         final WindowProcessController processRecord = launchedActivity.app != null
+                 ? launchedActivity.app
