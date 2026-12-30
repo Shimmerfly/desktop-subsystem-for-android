@@ -13,7 +13,7 @@ use dsa_host_core::image_apps::ImageApps;
 use dsa_host_core::tasks::AppInfo;
 use dsa_host_windows::app_programs::groups::Groups;
 use dsa_host_windows::app_programs::maker::{Maker, Untold};
-use dsa_host_windows::app_programs::{user_folder, window_program, Keeper, Rules};
+use dsa_host_windows::app_programs::{user_folder, window_program, Keeper, Rules, DSA};
 use dsa_host_windows::paths::current_sid;
 use dsa_protocol::guest_programs::Said;
 use dsx_memory::{Pool, PAGE};
@@ -522,7 +522,7 @@ fn fr37_the_kernel_in_its_container_starts_the_programs_of_apps() {
     std::fs::copy(this(), &kernel).unwrap();
 
     let sid = current_sid().unwrap();
-    let maker = Maker::of(&dsa, &sid, &NoRules).with_guest_program(&guest_program);
+    let maker = Maker::of(&DSA, &dsa, &sid, &NoRules).with_guest_program(&guest_program);
     let said = dsa_host_windows::app_programs::Said {
         package: CLOCK.into(),
         label: "Clock".into(),

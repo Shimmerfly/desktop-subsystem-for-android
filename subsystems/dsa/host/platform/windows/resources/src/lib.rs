@@ -414,12 +414,6 @@ pub const FILES_ICON_GROUP_ID: u16 = 3;
 /// The `RT_ICON` ID of the Files icon's first image, clear of the program icon's images.
 pub const FILES_ICON_FIRST_IMAGE_ID: u16 = 101;
 
-/// The types of the resources an app has of its own beside its name for the program of its
-/// processes, `dsa-process.exe`, and the one that groups them, `dsa-app.exe`: its icon and its name
-/// ([`mui`]).
-pub const PROCESS_BY_APP: [u16; 3] = [3, 14, 16];
-/// Those the program shows itself where there are none.
-pub const PROCESS_KEPT: [u16; 3] = [3, 14, 16];
 /// The same of `dsa-app-window.exe`, the program of its windows: the drawings of the splash and
 /// the title bar too, of which the program has none.
 pub const WINDOW_BY_APP: [u16; 4] = [3, 10, 14, 16];

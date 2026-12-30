@@ -500,6 +500,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsx-apps"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "dsx-exe-resources",
+ "dsx-files",
+ "dsx-process",
+ "dsx-setup",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "dsx-base"
 version = "0.1.0"
 dependencies = [

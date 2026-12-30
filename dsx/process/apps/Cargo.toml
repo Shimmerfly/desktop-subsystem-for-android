@@ -1,0 +1,26 @@
+[package]
+name = "dsx-apps"
+version = "0.1.0"
+description = "What a host's user knows a guest's apps by: a program of its own for each"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+# Not a part of `dsx-process`: the kernel's program and every guest process have that one, and none of this.
+[dependencies]
+# The files with an app's name and icon, and whether a picture is an icon.
+dsx-exe-resources.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+dsx-base.workspace = true
+dsx-files.workspace = true
+dsx-process.workspace = true
+dsx-setup.workspace = true
+# What the programs of an app were made from, and by what that is known.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"

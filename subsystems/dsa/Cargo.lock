@@ -645,6 +645,7 @@ dependencies = [
  "dsa-host-core",
  "dsa-host-windows-base",
  "dsx-api",
+ "dsx-apps",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",
@@ -717,6 +718,20 @@ dependencies = [
  "dsx-window",
  "ed25519-dalek",
  "prost",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
+name = "dsx-apps"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "dsx-exe-resources",
+ "dsx-files",
+ "dsx-process",
+ "dsx-setup",
  "serde",
  "serde_json",
  "sha2 0.11.1",

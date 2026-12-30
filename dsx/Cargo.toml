@@ -18,6 +18,7 @@ members = [
     "kernel",
     "memory",
     "process",
+    "process/apps",
     "process/shell",
     "protocol",
     "protocol/codegen",
@@ -38,6 +39,7 @@ publish = false
 
 [workspace.dependencies]
 dsx-base = { path = "base" }
+dsx-apps = { path = "process/apps" }
 dsx-exe-resources = { path = "base/exe-resources" }
 dsx-files = { path = "files" }
 dsx-hal = { path = "hal" }

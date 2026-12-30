@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use dsa_host_windows::app_programs::maker::Maker;
-use dsa_host_windows::app_programs::{Rules, Said};
+use dsa_host_windows::app_programs::{Rules, Said, DSA};
 use dsx_process::above::Above;
 use dsx_process::child::Child;
 use dsx_process::contain::Container;
@@ -238,7 +238,7 @@ fn fr3_an_apps_window_program_shows_a_frame_made_in_another_process() {
     for name in ["dsa-app-window.exe", "dsa-process.exe", "dsa-app.exe"] {
         std::fs::copy(WINDOW_HOST, dir.join(name)).unwrap();
     }
-    let maker = Maker::with_access(&dir, "test", &rules, "D:P(A;OICI;FA;;;WD)".into());
+    let maker = Maker::with_access(&DSA, &dir, "test", &rules, "D:P(A;OICI;FA;;;WD)".into());
     let clock = Said {
         package: "com.example.clock".into(),
         label: "Clock".into(),
