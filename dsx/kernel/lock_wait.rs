@@ -762,6 +762,8 @@ mod tests {
         let seats = seats(2);
         let lock = AtomicU32::new(0);
         let both = std::sync::Barrier::new(2);
+        // Told at the end: the other one would wait for ever for one that gave up between.
+        let mut left = None;
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 for _ in 0..ROUNDS {
@@ -779,9 +781,16 @@ mod tests {
                 }
                 let_go(&seats, &lock, 0);
                 both.wait();
-                assert_eq!(lock.load(Ordering::SeqCst), 0, "round {round}");
+                let word = lock.swap(0, Ordering::SeqCst);
+                if word != 0 {
+                    left.get_or_insert((round, word));
+                }
             }
         });
+        assert_eq!(
+            left, None,
+            "the first round that left something in the word, and what"
+        );
     }
 
     /// Processor 0 waits for a lock that two others take again and again, and an interrupt comes to it
