@@ -435,6 +435,17 @@ static const char *__init waits_in_a_row(void)
 	kthread_stop(other);
 	return wrong;
 }
+#else
+static bool __init gives_up(void)
+{
+	return true;
+}
+
+static const char *__init waits_in_a_row(void)
+{
+	return NULL;
+}
+#endif
 
 static int __init lock_wait_test(void)
 {
