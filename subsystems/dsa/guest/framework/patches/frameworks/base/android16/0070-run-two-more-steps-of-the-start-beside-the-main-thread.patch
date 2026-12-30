@@ -1,0 +1,60 @@
+Subject: SystemServer: run two more steps of the start beside the main thread
+
+Two steps of the start that no other step asks for held system_server's main thread. In a restart of
+Android 17 on a Linux host:
+
+- the schedule of the job that collects SELinux's audit log took 161 ms. It schedules the job and listens to
+  the settings that change it.
+- the word to statsd that its companion is there, in the phase in which apps may start, took 124 ms. It cancels
+  the last statsd's alarms, registers receivers and asks for its settings.
+
+The first now runs on the pool of threads that system_server has for its start, which ends its work before the
+services hear that Android has booted. The second runs beside its phase, which waits for it at its end, as other
+services' long phases do.
+
+Why nothing else notices, from the source of this version:
+
+- The job scheduler has started before, and takes jobs from any thread, as from apps. The listeners belong to
+  the main thread, as before.
+- The companion does the same whenever statsd comes back, on another thread then. Services that give statsd their
+  callbacks meanwhile are taken in either order: the list and the word share a lock.
+
+Both versions make the same change. Applies to frameworks/base at
+45034f0663f960d9ee5fb0a101a4732b71f6e2f4 (Android 16).
+
+---
+diff --git a/services/core/java/com/android/server/SystemServiceManager.java b/services/core/java/com/android/server/SystemServiceManager.java
+--- a/services/core/java/com/android/server/SystemServiceManager.java
++++ b/services/core/java/com/android/server/SystemServiceManager.java
+@@ -122,6 +122,8 @@ public final class SystemServiceManager implements Dumpable {
+             SystemService.PHASE_THIRD_PARTY_APPS_CAN_START,
+             "com.android.server.emergency.EmergencyAffordanceService",
+             SystemService.PHASE_THIRD_PARTY_APPS_CAN_START,
++            "com.android.server.stats.StatsCompanion$Lifecycle",
++            SystemService.PHASE_THIRD_PARTY_APPS_CAN_START,
+             "com.android.server.blob.BlobStoreManagerService",
+             SystemService.PHASE_BOOT_COMPLETED,
+             "com.android.server.SensorNotificationService",
+diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
+--- a/services/java/com/android/server/SystemServer.java
++++ b/services/java/com/android/server/SystemServer.java
+@@ -2844,11 +2844,14 @@ public final class SystemServer implements Dumpable {
+             }
+ 
+             t.traceBegin("StartSelinuxAuditLogsService");
+-            try {
+-                SelinuxAuditLogsService.schedule(context);
+-            } catch (Throwable e) {
+-                reportWtf("starting SelinuxAuditLogsService", e);
+-            }
++            // DSA: nothing in the start asks for it, so it goes on beside the main thread.
++            SystemServerInitThreadPool.submit(() -> {
++                try {
++                    SelinuxAuditLogsService.schedule(context);
++                } catch (Throwable e) {
++                    reportWtf("starting SelinuxAuditLogsService", e);
++                }
++            }, "StartSelinuxAuditLogsService");
+             t.traceEnd();
+ 
+             // LauncherAppsService uses ShortcutService.
