@@ -207,6 +207,36 @@ fn fr37_an_apps_process_runs_from_the_program_the_kernel_starts() {
 }
 
 #[test]
+fn x_fr41_the_programs_without_a_window_show_the_small_picture() {
+    let dsa = installed("small");
+    let rules = FakeRules::default();
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
+    let small = |icon| Said {
+        small_icon: Some(png(48, icon)),
+        ..listed("Clock", icon)
+    };
+    let shown = |programs: &Programs| {
+        let of = |program: &Path| icon(program).unwrap();
+        [&programs.window, &programs.process, &programs.group].map(|program| of(program))
+    };
+    let programs = follow(&maker, &small(1));
+    assert_eq!(shown(&programs), [png(256, 1), png(48, 1), png(48, 1)]);
+    // Another name of the app leaves both.
+    let programs = follow(
+        &maker,
+        &Said {
+            icon: None,
+            small_icon: None,
+            ..listed("Uhr", 1)
+        },
+    );
+    assert_eq!(shown(&programs), [png(256, 1), png(48, 1), png(48, 1)]);
+    // Another icon takes the place of both.
+    let programs = follow(&maker, &listed("Uhr", 2));
+    assert_eq!(shown(&programs), [png(256, 2), png(256, 2), png(256, 2)]);
+}
+
+#[test]
 fn fr37_a_long_folder_of_dsas_leaves_every_app_its_programs() {
     // The build's own folder may be too deep already.
     let base = std::env::temp_dir().join(format!("dsa-deep-{}", std::process::id()));

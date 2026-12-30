@@ -319,6 +319,7 @@ impl Keeper {
             window: Some((app.icon_png.clone(), app.caption_icon_png.clone())),
             listed: true,
             window_only: true,
+            ..Said::default()
         })?;
         let programs = maker.programs(package)?;
         Ok(programs.ok_or("the program is not there")?.window)

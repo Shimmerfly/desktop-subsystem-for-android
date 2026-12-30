@@ -1,5 +1,6 @@
 //! The small service that does what needs an administrator's rights, for programs of the user's that have
-//! none: what it takes, what it refuses, and when it ends. It is there only while it is asked.
+//! none: what it takes, what it refuses, and when it ends. It is there only while it is asked
+//! (`host`, in `admin.mingw.rs`, has it run as a service of Windows'; no other host needs one).
 //!
 //! Programs of one account cannot be told apart in a way that holds, as each may change the others. So it
 //! does not matter which program asks: every request is one that any program of the user's may make, and
@@ -11,6 +12,10 @@
 //!   and once it greeted, at once when the same user connects again: a program that keeps one open does not keep the
 //!   subsystem's own out.
 //! - One user's requests are done one after another. Other users do not wait for them.
+
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "admin.mingw.rs"]
+pub mod host;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};

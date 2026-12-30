@@ -55,6 +55,27 @@ impl WindowsServiceStarter {
         }
     }
 
+    /// [`WindowsServiceStarter::start`], for a service that ends by itself: one that is about to end is
+    /// waited for, and started again.
+    pub fn start_again(&self) -> Result<(), String> {
+        let service = open_service(&self.name, SERVICE_QUERY_STATUS)?;
+        let deadline = Instant::now() + self.timeout;
+        if query_state(&service, &self.name)? == SERVICE_STOP_PENDING
+            && !wait_for_state(
+                &self.name,
+                SERVICE_NOTIFY_STOPPED,
+                &Stop::new(),
+                Some(deadline),
+            )
+        {
+            return Err(format!(
+                "timed out waiting for service {:?} to end",
+                self.name
+            ));
+        }
+        self.start()
+    }
+
     pub fn start(&self) -> Result<(), String> {
         let service = open_service(&self.name, SERVICE_START | SERVICE_QUERY_STATUS)?;
         let state = query_state(&service, &self.name)?;

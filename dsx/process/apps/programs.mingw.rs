@@ -98,6 +98,7 @@ pub struct Note {
     pub(crate) listed: bool,
     /// The digests of the pictures.
     pub(crate) icon: String,
+    pub(crate) small: String,
     pub(crate) splash: String,
     pub(crate) caption: String,
     /// The marks of the installed programs the files are names of.

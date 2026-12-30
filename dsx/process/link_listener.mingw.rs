@@ -52,7 +52,12 @@ impl LinkListener {
             let kernel = kernel_of(container)?;
             who.push_str(&format!("(A;;{USE_PIPE:#x};;;{kernel})"));
         }
-        let who = Allowed::new(&who)?;
+        Self::bind_as(place, carries, &who)
+    }
+
+    /// [`LinkListener::bind`], for those that the access list `who` lets in, as Windows writes it down.
+    pub fn bind_as(place: &str, carries: Carries, who: &str) -> io::Result<LinkListener> {
+        let who = Allowed::new(who)?;
         Ok(LinkListener {
             next: Some(instance(place, Some(&who), true, ROOM)?),
             place: place.to_owned(),
@@ -113,6 +118,15 @@ impl LinkListener {
         let pipe = self.pipe(None)?;
         let client = client(&pipe)?;
         Ok((pipe, client))
+    }
+
+    /// The pipe itself of the next program, which is waited for `timeout` long at most. What the program is
+    /// cannot be asked of one that left already, and nothing is asked here.
+    pub fn accept_pipe_within(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<OwnedHandle, TransportError> {
+        self.pipe(timeout)
     }
 
     /// Waits for a program to connect, and gives a connection that takes open files to it.
@@ -188,7 +202,12 @@ pub fn handed(pipe: OwnedHandle, carries: Carries) -> io::Result<Box<dyn Connect
 
 /// Connects a program of the user to the place, which must be one of the user's own.
 pub fn connect(place: &str) -> io::Result<Box<dyn Connection>> {
-    let pipe = open_own(place, Keeper::User)?;
+    connect_to(place, Keeper::User)
+}
+
+/// [`connect`], to a program that is `keeper`'s.
+pub fn connect_to(place: &str, keeper: Keeper) -> io::Result<Box<dyn Connection>> {
+    let pipe = open_own(place, keeper)?;
     Ok(Box::new(FramedConnection::new(ServicePipe::served(pipe)?)))
 }
 

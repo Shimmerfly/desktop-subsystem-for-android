@@ -101,17 +101,21 @@ pub fn program_name_within(package: &str, label: &str, room: usize) -> String {
 /// The folder of `package` in a user's. Android tells packages apart by the case of their letters
 /// and Windows does not, and a package name can be longer than a path has room for or begin as a
 /// device's: such a package's folder says so with a sign no package name has, and tells it apart by
-/// a digest.
+/// a digest. Any other subsystem's identifier has one in the same way.
 pub fn folder_name(package: &str) -> String {
     let stem = package.split('.').next().unwrap_or_default();
+    // Of an identifier that is no Android package, only what is in one is a folder's name.
+    let is_known = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '_';
     let plain = package.len() <= LONGEST_FOLDER
-        && !package.contains(|c: char| c.is_ascii_uppercase())
+        && !package.contains(|c: char| c.is_ascii_uppercase() || !is_known(c))
         && !is_device_name(stem);
     if plain {
         return package.to_owned();
     }
     let digest = hex(&Sha256::digest(package));
-    let first: String = package.chars().take(LONGEST_FOLDER - 18).collect();
+    let first: String = (package.chars().take(LONGEST_FOLDER - 18))
+        .map(|c| if is_known(c) { c } else { '-' })
+        .collect();
     format!("~{first}~{}", &digest[..16])
 }
 
@@ -204,6 +208,9 @@ mod tests {
         assert_eq!(folder_name(PACKAGE), PACKAGE);
         let long = |end: &str| format!("org.example.{}{end}", "a".repeat(200));
         let packages = [
+            "ubuntu-24.04/../../../windows".to_owned(),
+            "ubuntu-24.04/..\\..\\windows".to_owned(),
+            "ubuntu-24.04/계산기.desktop".to_owned(),
             "com.example.Notes".to_owned(),
             "com.example.notes".to_owned(),
             "com.example.NOTES".to_owned(),
@@ -216,6 +223,7 @@ mod tests {
             .collect();
         for folder in &folders {
             assert!(folder.len() <= LONGEST_FOLDER, "{folder}");
+            assert!(!folder.contains(['/', '\\', ' ']), "{folder}");
             assert!(!is_device_name(folder.split('.').next().unwrap()));
         }
         folders.sort();

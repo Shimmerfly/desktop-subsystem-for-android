@@ -77,6 +77,9 @@ pub struct Said {
     pub label: String,
     /// The app's icon as a list shows it, at most [`MAX_ICON_IMAGE_SIDE`] pixels wide and high.
     pub icon: Option<Vec<u8>>,
+    /// The same icon in the size of a list's row, for the programs that have no window. They show `icon`
+    /// where this is `None`.
+    pub small_icon: Option<Vec<u8>>,
     /// What the app's window shows while it opens, and in its title bar.
     pub window: Option<(Vec<u8>, Vec<u8>)>,
     /// Whether this is the name a list shows. The name that comes with a window may be another, and
@@ -146,6 +149,7 @@ impl Programs {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Pictures {
     icon: Vec<u8>,
+    small: Vec<u8>,
     splash: Vec<u8>,
     caption: Vec<u8>,
 }
@@ -346,6 +350,9 @@ impl<'a> Maker<'a> {
                     ..Pictures::default()
                 };
             }
+            if let Some(small) = (said.small_icon.as_ref()).filter(|png| picture(png, true)) {
+                pictures.small = small.clone();
+            }
         }
         if let Some((splash, caption)) = &said.window {
             if picture(splash, false) {
@@ -360,6 +367,7 @@ impl<'a> Maker<'a> {
             }
         }
         note.icon = digest(&pictures.icon);
+        note.small = digest(&pictures.small);
         note.splash = digest(&pictures.splash);
         note.caption = digest(&pictures.caption);
         if whole && before.as_ref() == Some(&note) && (note.rules || note.window_only) {
@@ -457,15 +465,22 @@ impl<'a> Maker<'a> {
 
     /// The pictures in the files `note` tells of, those that are the ones it names.
     fn pictures(&self, note: &Note) -> Pictures {
-        let file = language_file(&self.made(note).window);
-        let Ok(Some(bytes)) = read_plain_file(&file, LARGEST) else {
-            return Pictures::default();
+        let made = self.made(note);
+        let read = |program: &Path| {
+            let bytes = read_plain_file(&language_file(program), LARGEST);
+            bytes.ok().flatten().unwrap_or_default()
         };
-        let taken = |kind, id, named: &str| {
-            (mui::resource(&bytes, kind, id).ok().flatten())
+        let of = |bytes: &[u8], kind, id, named: &str| {
+            (mui::resource(bytes, kind, id).ok().flatten())
                 .filter(|found| !named.is_empty() && digest(found) == named)
                 .map(<[u8]>::to_vec)
                 .unwrap_or_default()
+        };
+        let window = read(&made.window);
+        let taken = |kind, id, named: &str| of(&window, kind, id, named);
+        let small = match note.small.is_empty() {
+            true => Vec::new(),
+            false => of(&read(&made.process), RT_ICON, 1, &note.small),
         };
         let drawn = |which: fn(Drawings) -> u16, named: &str| {
             let drawings = self.subsystem.drawings.map(which);
@@ -473,6 +488,7 @@ impl<'a> Maker<'a> {
         };
         Pictures {
             icon: taken(RT_ICON, 1, &note.icon),
+            small,
             splash: drawn(|it| it.splash, &note.splash),
             caption: drawn(|it| it.caption, &note.caption),
         }
@@ -497,6 +513,7 @@ impl<'a> Maker<'a> {
             let mut again = note.clone();
             // A picture that is lost is one that Android has to send again.
             again.icon = digest(&pictures.icon);
+            again.small = digest(&pictures.small);
             again.splash = digest(&pictures.splash);
             again.caption = digest(&pictures.caption);
             again.name = name;
@@ -504,6 +521,24 @@ impl<'a> Maker<'a> {
             return Ok(Some(self.made(&again)));
         }
         Ok(Some(self.made(&note)))
+    }
+
+    /// Whether anything was made for `package`.
+    pub fn has(&self, package: &str) -> bool {
+        self.note(package).is_some()
+    }
+
+    /// The programs of `package`, when they are of the installed release and show `label` and `icon` already.
+    /// Nothing is made. An `icon` that no program can show counts as none.
+    pub fn made_as(&self, package: &str, label: &str, icon: &[u8]) -> Option<Programs> {
+        let note = self.note(package)?;
+        let name = file_name_within(self.subsystem.mark, package, label, self.room(package));
+        let icon = Some(icon).filter(|png| !png.is_empty() && picture(png, true));
+        let is_same = note.name == name
+            && note.label == shown_name(package, label)
+            && icon.is_none_or(|icon| digest(icon) == note.icon)
+            && self.is_whole(&note).unwrap_or(false);
+        is_same.then(|| self.made(&note))
     }
 
     /// The packages that have files.
@@ -642,8 +677,12 @@ fn language_file_of(
         VERSION_ID,
         version_info(&strings, LANG_EN_US),
     )];
+    let icon = match part {
+        Part::Process | Part::Group if !pictures.small.is_empty() => &pictures.small,
+        _ => &pictures.icon,
+    };
     // One that an earlier release scaled down is a bitmap.
-    if let Some(icon) = png_icon(&pictures.icon).or_else(|| dib_image(&pictures.icon)) {
+    if let Some(icon) = png_icon(icon).or_else(|| dib_image(icon)) {
         resources.push(of(RT_ICON, 1, icon.data.clone()));
         resources.push(of(RT_GROUP_ICON, ICON_GROUP_ID, icon_group(&[icon], 1)));
     }
