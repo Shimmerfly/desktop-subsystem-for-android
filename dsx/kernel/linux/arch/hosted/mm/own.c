@@ -956,9 +956,11 @@ void arch_free_page(struct page *page, int order)
 	/* A page given from a piece of a process's is freed alone, as it was given. */
 	if (!order)
 		own_page_freed(page_to_pfn(page));
+#if defined(CONFIG_HOSTED_DOOR) && defined(CONFIG_HOSTED_LOCK_WAIT)
 	/* It was filled and did not go to the program after all: the process gives back what it has there. */
 	if (!order && at && current->thread.filled == at && current->mm)
 		hosted_owner_goes(at, current->mm->context.space - 1, 0);
+#endif
 	if (!hosted_host->page_owners || at >= hosted_host->memory_size)
 		return;
 	/* At its start the kernel frees all of its memory here once, which is no process's. */
