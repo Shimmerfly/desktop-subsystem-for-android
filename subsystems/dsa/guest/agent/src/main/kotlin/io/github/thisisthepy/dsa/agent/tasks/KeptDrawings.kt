@@ -7,6 +7,8 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.zip.CRC32
 
 /**
@@ -50,7 +52,7 @@ class KeptDrawings(private val folder: File, private val log: Log) {
                 it.write(drawing)
             }
             // Who reads meanwhile has the one before, whole.
-            if (!coming.renameTo(file)) throw IOException("the file could not take its place")
+            Files.move(coming.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
         } catch (e: IOException) {
             coming.delete()
             log.warn("could not keep what was drawn of $packageName; it is drawn again the next time", e)
