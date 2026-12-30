@@ -6631,7 +6631,7 @@ CHANNELD_BINARY = "VENDOR/bin/dsa-channeld"
 CHANNELD_RC = "VENDOR/etc/init/dsa-channeld.rc"
 CHANNELD_CONTEXT = "/vendor/bin/dsa-channeld u:object_r:dsa_channeld_exec:s0"
 # /data's partition, which dsa-channeld reads (its group descriptors) and dsa-channeld
-# --data-itable changes before /data is mounted (dsa-channeld.rc). ueventd gives the device node the
+# --data-template changes before /data is mounted (dsa-channeld.rc). ueventd gives the device node the
 # label of its by-name link. A build whose vendor file_contexts already names the link keeps its
 # own line (a second one for the same path would conflict); one that has none gets this, since the
 # node would otherwise be block_device, which Android keeps to the kernel, init and recovery.
@@ -6644,26 +6644,23 @@ CHANNEL_MANIFEST = "VENDOR/etc/vintf/manifest/dsa-channel.xml"
 VENDOR_SERVICE_CONTEXTS = "VENDOR/etc/selinux/vendor_service_contexts"
 CHANNEL_SERVICE_CONTEXT = f"{CHANNEL_INSTANCE} u:object_r:dsa_channel_service:s0"
 # /data's disk made ready beside the start (dsa-data-disk.rc). What these programs do needs the order: the ext4 of a
-# wiped partition, the journal's replay, the inode tables, and only then the mount.
+# wiped partition or the inode tables of a clean one, the journal of any other, and only then the mount.
 DATA_DISK_RC = "SYSTEM/etc/init/dsa-data-disk.rc"
 DATA_DISK_SERVICES = {
-    CHANNELD_RC: ["service dsa_data_template /vendor/bin/dsa-channeld --data-template",
-                  "service dsa_data_itable /vendor/bin/dsa-channeld --data-itable"],
+    CHANNELD_RC: ["service dsa_data_template /vendor/bin/dsa-channeld --data-template"],
     DATA_DISK_RC: ["service dsa_data_journal /system/bin/e2fsck -y -E journal_only /dev/block/by-name/userdata"],
 }
-# dsa-channeld --data-template sets this to the name of the journal's service, unless the partition holds what /data
-# was before an update: vold has to put that back before anything else writes there (data_checkpoint.rs).
+# dsa-channeld --data-template sets this to 1 when /data was not unmounted cleanly, and never while the partition holds
+# what /data was before an update: vold has to put that back before anything else writes there (data_checkpoint.rs).
 DATA_JOURNAL_PROPERTY = "vendor.dsa.data_journal"
-DATA_JOURNAL_PROPERTY_CONTEXT = f"{DATA_JOURNAL_PROPERTY} u:object_r:dsa_data_journal_prop:s0 exact string"
-DATA_JOURNAL_START = f"start ${{{DATA_JOURNAL_PROPERTY}}}"
+DATA_JOURNAL_PROPERTY_CONTEXT = f"{DATA_JOURNAL_PROPERTY} u:object_r:dsa_data_journal_prop:s0 exact bool"
 DATA_DISK_SCRIPT = [
     # Not at early-init: the partition's node may not be there before init, which waits for ueventd.
     ("on init", ["setprop init.svc.dsa_data_template stopped", "start dsa_data_template"]),
-    ("on fs", ["wait_for_prop init.svc.dsa_data_template stopped", "setprop init.svc.dsa_data_journal stopped",
-               DATA_JOURNAL_START]),
-    ("on post-fs", ["wait_for_prop init.svc.dsa_data_journal stopped", "setprop init.svc.dsa_data_itable stopped",
-                    "start dsa_data_itable"]),
-    ("on late-fs", ["wait_for_prop init.svc.dsa_data_itable stopped"]),
+    # The property is read when init comes to post-fs, so the program that sets it has ended in fs.
+    ("on fs", ["wait_for_prop init.svc.dsa_data_template stopped", "setprop init.svc.dsa_data_journal stopped"]),
+    (f"on post-fs && property:{DATA_JOURNAL_PROPERTY}=1", ["start dsa_data_journal"]),
+    ("on late-fs", ["wait_for_prop init.svc.dsa_data_journal stopped"]),
 ]
 # KeyMint's root key from the host: dsa-channeld --keymint-key, which dsa-channeld.rc defines,
 # writes it to a tmpfs folder that a system script makes and starts it for on init (as init:
@@ -8511,7 +8508,7 @@ def data_disk_problems(names, read):
     """Returns what an image lacks for /data's disk to be ready, step by step, before /data is mounted."""
     if DATA_DISK_RC not in names:
         return [f"{DATA_DISK_RC} is missing, so a new /data is formatted as large as the host's volume and a journal "
-                "is not replayed before the inode tables are looked at"]
+                "that was not unmounted has all of it checked"]
     problems = []
     for name, services in DATA_DISK_SERVICES.items():
         sections = dict(rc_sections(read(name).decode(errors="replace"))) if name in names else {}
@@ -8522,12 +8519,9 @@ def data_disk_problems(names, read):
                 problems.append(f"{name} would run {service.split()[1]} at other times than {DATA_DISK_RC} says")
     sections = rc_sections(read(DATA_DISK_RC).decode(errors="replace"))
     if [section for section in sections if section[0].startswith("on ")] != DATA_DISK_SCRIPT:
-        problems.append(f"{DATA_DISK_RC} does not make /data's disk ready in its order: the template, the journal, "
-                        "the inode tables, and the wait for them in late-fs")
-    # The property names no other service.
-    problems += endless_waits(DATA_DISK_RC, [
-        (section, ["start dsa_data_journal" if command == DATA_JOURNAL_START else command for command in commands])
-        for section, commands in sections])
+        problems.append(f"{DATA_DISK_RC} does not make /data's disk ready in its order: the template, the journal "
+                        "when there is one to replay, and the wait for it in late-fs")
+    problems += endless_waits(DATA_DISK_RC, sections)
     for name in names:
         # The scripts init reads: any other file by this name is nobody's.
         if not re.fullmatch(r"[A-Z_]+/etc/init/(hw/)?[^/]+\.rc", name):
@@ -8540,7 +8534,7 @@ def data_disk_problems(names, read):
                         "fstab.postinstall") and (trigger != "on late-fs" or name.startswith("SYSTEM/")):
                     problems.append(f"{name} mounts /data at \"{trigger}\", which may be before its disk is ready")
                 if name != DATA_DISK_RC and words[0] in ("start", "restart", "exec_start") and (
-                        words[-1] in ("dsa_data_template", "dsa_data_journal", "dsa_data_itable")):
+                        words[-1] in ("dsa_data_template", "dsa_data_journal")):
                     problems.append(f"{name} runs {words[-1]} at \"{trigger}\", beside what {DATA_DISK_RC} does")
     return problems
 

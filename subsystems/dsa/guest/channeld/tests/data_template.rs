@@ -6,7 +6,9 @@ use std::cell::Cell;
 use std::io;
 
 use dsa_guest_channeld::data_template::{is_wiped, lay_template, run, WIPED_PROBE};
-use dsa_guest_channeld::ext4_groups::{read_layout, BlockDevice, Layout, SUPERBLOCK_OFFSET};
+use dsa_guest_channeld::ext4_groups::{
+    plan_release, read_layout, BlockDevice, Layout, SUPERBLOCK_OFFSET,
+};
 
 const BLOCK: u64 = 4096;
 const BLOCKS_PER_GROUP: u64 = 32768;
@@ -354,8 +356,13 @@ fn nfr9_the_templates_zeros_are_written_only_where_the_partition_is_not_zero() {
 #[test]
 fn nfr9_a_formatted_data_is_never_written() {
     let mut device = Memory::new(1 << 40);
-    let (first, _) = template_blocks();
-    device.write_at(0, &first).unwrap();
+    lay_template(&mut device, 1 << 40, &mut template().as_slice(), [7; 16]).unwrap();
+    // As a start before left it: no inode table is marked as zeroed.
+    let (layout, table) = read_layout(&mut device).unwrap();
+    let release = plan_release(&layout, &table).unwrap().unwrap();
+    device
+        .write_at(layout.table_offset(), &release.table)
+        .unwrap();
     device.writes.clear();
     let opened = Cell::new(false);
     let lines = std::sync::Mutex::new(Vec::new());
@@ -366,7 +373,7 @@ fn nfr9_a_formatted_data_is_never_written() {
                 Ok(io::Cursor::new(template()))
             },
             || Ok(&mut device),
-            || Ok(()),
+            || panic!("a clean file system has no journal to replay"),
             &|line| lines.lock().unwrap().push(line.to_string()),
         ),
         0

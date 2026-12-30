@@ -152,16 +152,14 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("noinit_itable", data[3].split(","))
         self.assertIn(" ".join([data[0], make_image.HOSTED_DATA_LOWER, *data[2:]]), make_image.hosted_fstab(fstab))
         rc = (here / "dsa-channeld.rc").read_text()
-        helper = rc[rc.index("service dsa_data_itable"):]
+        helper = rc[rc.index("service dsa_data_template"):]
         helper = helper[:helper.index("\n\n")]
-        self.assertIn("/vendor/bin/dsa-channeld --data-itable", helper)
         self.assertIn("seclabel u:r:dsa_data_itable:s0", helper)
         self.assertIn("user root", helper)
         self.assertIn("oneshot", helper)
-        # Before late-fs, where /data (latemount) is mounted, and waited for. No stop of the VM
-        # unmounts /data, so the journal is replayed first, by Android's e2fsck in the fsck
-        # domain, or the helper would never find the file system clean.
-        # dsa-data-disk.rc keeps the order (test_nfr4_data_s_disk_is_ready_before_data_is_mounted).
+        # The program that looks at the partition's start does it, when /data was unmounted cleanly
+        # (channeld's tests/data_checkpoint.rs). dsa-data-disk.rc keeps the order
+        # (test_nfr4_data_s_disk_is_ready_before_data_is_mounted).
         self.assertNotRegex(rc, r"(?m)^\s+(exec|exec_start|start) .*(e2fsck|dsa_data_itable)")
         cil = (here / "sepolicy" / "channeld.cil").read_text()
         rules = [
@@ -189,10 +187,9 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertEqual([line for line in kept.splitlines() if "by-name/userdata" in line], [own])
         source = (here.parent / "channeld" / "src" / "ext4_groups.rs").read_text()
         self.assertIn("pub const BLKDISCARD: u32 = 0x1277;", source)
-        self.assertIn('pub const MODE: &str = "--data-itable";', source)
         self.assertIn('pub const USERDATA: &str = "/dev/block/by-name/userdata";', source)
         main = (here.parent / "channeld" / "src" / "main.rs").read_text()
-        self.assertIn("Device::open_unmounted(ext4_groups::system::USERDATA)", main)
+        self.assertIn("Device::open_unmounted(USERDATA)", main)
 
     # The types the /data template names, in each supported release's platform policy.
     TEMPLATE_TYPES_BY_ANDROID = {
@@ -231,8 +228,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn('pub const TEMPLATE: &str = "/vendor/etc/dsa/userdata-8g.img";', source)
 
     def test_nfr9_the_data_template_is_laid_before_data_is_mounted(self):
-        # Before the journal replay and the inode table helper, in that helper's domain, which may
-        # open the partition, read its size and the template. /data's ext4 holds only names and
+        # Before the journal replay, in a domain which may open the partition, read its size and the template. /data's ext4 holds only names and
         # attributes, so a wiped /data gets the template's 128 MiB journal, not one mke2fs sizes
         # after the volume.
         here = Path(__file__).parent
@@ -10192,13 +10188,14 @@ on post-fs-data
             words = command.split()
             if words[0] == "start":
                 self.assertIsNone(running, command)
-                running = "dsa_data_journal" if command == make_image.DATA_JOURNAL_START else words[1]
+                running = words[1]
             elif words[0] == "wait_for_prop":
                 self.assertEqual(words[1:], [f"init.svc.{running}", "stopped"])
                 running = None
         self.assertIsNone(running, "/data would be mounted beside it")
         self.assertEqual([trigger for trigger, _ in make_image.DATA_DISK_SCRIPT],
-                         ["on init", "on fs", "on post-fs", "on late-fs"])
+                         ["on init", "on fs", f"on post-fs && property:{make_image.DATA_JOURNAL_PROPERTY}=1",
+                          "on late-fs"])
 
         def one(name, old, new):
             self.assertIn(old, files[name])
@@ -10212,15 +10209,18 @@ on post-fs-data
         self.assertIn("in its order", one(make_image.DATA_DISK_RC, "on init\n", "on early-init\n"))
         self.assertIn("in its order", one(make_image.DATA_DISK_RC, "on late-fs\n", "on post-fs-data\n"))
         self.assertIn("in its order", one(make_image.DATA_DISK_RC,
-                                          "    setprop init.svc.dsa_data_itable stopped\n", ""))
+                                          "    setprop init.svc.dsa_data_journal stopped\n", ""))
         self.assertIn("lacks", one(make_image.DATA_DISK_RC, "-E journal_only", "-E discard"))
-        # What /data was before an update is put back by vold first: the journal waits for the word of who looked.
-        self.assertIn("in its order", one(make_image.DATA_DISK_RC, "    start ${vendor.dsa.data_journal}\n",
-                                          "    start dsa_data_journal\n"))
+        # What /data was before an update is put back by vold first, and a clean /data has nothing to replay: the
+        # journal waits for the word of who looked, which is there before init reads post-fs's condition.
+        self.assertIn("in its order", one(make_image.DATA_DISK_RC,
+                                          "on post-fs && property:vendor.dsa.data_journal=1\n", "on post-fs\n"))
+        self.assertIn("in its order", one(make_image.DATA_DISK_RC,
+                                          "    wait_for_prop init.svc.dsa_data_template stopped\n", ""))
         self.assertIn("lacks", one(make_image.CHANNELD_RC, "--data-template\n", "--data\n"))
         vendor = "VENDOR/etc/init/init.cutf_cvm.rc"
         self.assertIn("mounts /data at \"on post-fs\"", one(vendor, "on late-fs", "on post-fs"))
-        self.assertIn("runs dsa_data_itable", one(vendor, "on fs\n", "on fs\n    exec_start dsa_data_itable\n"))
+        self.assertIn("runs dsa_data_journal", one(vendor, "on fs\n", "on fs\n    exec_start dsa_data_journal\n"))
         # A script of the system's comes before the wait, or may.
         system = {"SYSTEM/etc/init/a.rc": "on late-fs\n    mount_all /vendor/etc/fstab --late\n"}
         self.assertEqual(len(problems(**system)), 1)
@@ -10242,12 +10242,13 @@ on post-fs-data
         setters = re.findall(r"\(allow\s+(\S+)\s+dsa_data_journal_prop\s+\(\s*property_service\s+\(([^)]*)\)",
                              "\n".join(rules))
         self.assertEqual(setters, [("dsa_data_itable", "set")])
-        # The program and the script mean the same property and service.
+        # The program and the script mean the same property.
         source = (here.parent / "channeld/src/data_checkpoint.rs").read_text()
         self.assertIn(f'JOURNAL_PROPERTY: &str = "{make_image.DATA_JOURNAL_PROPERTY}"', source)
-        self.assertIn('JOURNAL_SERVICE: &str = "dsa_data_journal"', source)
         # No other script starts it or sets the property.
         for script in here.glob("*.rc"):
+            if script.name == "dsa-data-disk.rc":
+                continue
             for _, commands in make_image.rc_sections(script.read_text()):
                 for command in commands:
                     self.assertNotIn(command, ["start dsa_data_journal", "exec_start dsa_data_journal"], script.name)

@@ -70,8 +70,8 @@ fn fr51_a_partition_that_holds_what_data_was_is_left_to_vold() {
 }
 
 #[test]
-fn fr51_every_other_partition_has_its_journal_replayed() {
-    // An ext4 begins with a kibibyte that is not its own.
+fn fr51_a_partition_without_those_notes_has_its_journal_replayed() {
+    // An ext4 that was not unmounted. It begins with a kibibyte that is not its own.
     let mut disk = vec![0u8; 16 * BLOCK];
     disk[1024 + 0x38..1024 + 0x3A].copy_from_slice(&0xEF53u16.to_le_bytes());
     assert!(!is_held(&disk));

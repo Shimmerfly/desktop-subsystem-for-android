@@ -15,12 +15,10 @@
 /// back, which goes on from there after a stop.
 const NOTES: [[u8; 4]; 2] = [*b"BOW\0", *b"WOB\0"];
 
-/// The property that has init replay `/data`'s journal (dsa-data-disk.rc): it names the service, and
-/// is not set while the partition holds what `/data` was, or when that could not be found out. fs_mgr
-/// replays the journal then, after vold.
+/// The property that has init replay `/data`'s journal ahead of the mount (dsa-data-disk.rc), set to 1. It
+/// is not set while there is nothing to replay, while the partition holds what `/data` was, or when neither
+/// could be found out. fs_mgr replays the journal then, after vold.
 pub const JOURNAL_PROPERTY: &str = "vendor.dsa.data_journal";
-/// The service that replays the journal.
-pub const JOURNAL_SERVICE: &str = "dsa_data_journal";
 
 /// Whether a partition that begins with `head` holds what `/data` was before an update.
 pub fn is_held(head: &[u8]) -> bool {

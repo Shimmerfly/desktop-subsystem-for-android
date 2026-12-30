@@ -290,23 +290,10 @@ pub fn release_zeroed_tables(device: &mut dyn BlockDevice) -> Result<Released, S
     })
 }
 
-/// The command line mode init runs before `/data` is mounted.
-pub const MODE: &str = "--data-itable";
-
 /// Gives back the zeroed inode tables of `device` ([`release_zeroed_tables`]) and says what
-/// happened in one line to `say`, which goes to Android's kernel log. Returns the exit status:
-/// 0 whatever happened, since `/data` mounts as it is either way.
-pub fn run(device: io::Result<&mut dyn BlockDevice>, say: &dyn Fn(&str)) -> i32 {
-    let device = match device {
-        Ok(device) => device,
-        Err(e) => {
-            say(&format!(
-                "disk: /data's partition could not be opened to give back its zeroed inode \
-                 tables, so they stay as they are: {e}"
-            ));
-            return 0;
-        }
-    };
+/// happened in one line to `say`, which goes to Android's kernel log. `/data` mounts as it is
+/// whatever happened.
+pub fn give_back(device: &mut dyn BlockDevice, say: &dyn Fn(&str)) {
     match release_zeroed_tables(device) {
         Ok(Released::Nothing) => {}
         Ok(Released::Released { groups, bytes }) => say(&format!(
@@ -318,7 +305,6 @@ pub fn run(device: io::Result<&mut dyn BlockDevice>, say: &dyn Fn(&str)) -> i32 
             "disk: /data's zeroed inode tables stay as they are, and /data is unchanged: {why}"
         )),
     }
-    0
 }
 
 /// `/data`'s block device on Android.
