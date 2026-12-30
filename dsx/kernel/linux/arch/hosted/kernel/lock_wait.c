@@ -27,6 +27,7 @@
 #define HOSTED_LOCK_CODE __lockfunc
 #include <asm/change_queue.h>
 EXPORT_SYMBOL(hosted_spin_lock_slow);
+EXPORT_SYMBOL(hosted_spin_try_slow);
 EXPORT_SYMBOL(hosted_spin_unlock_slow);
 
 #define RW_WAITS	0x4000
