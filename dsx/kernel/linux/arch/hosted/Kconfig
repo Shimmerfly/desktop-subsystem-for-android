@@ -298,6 +298,16 @@ config HOSTED_FENCE
 	  The device /dev/dsa_sync, for the guest's driver of a GPU whose work a program of the
 	  host does: it gives out sync files at once and signals them when the host is done.
 
+config HOSTED_RENDER_NODE
+	bool "A render node where a program of the host draws"
+	depends on DRM
+	select DMA_SHARED_BUFFER
+	help
+	  /dev/dri/renderD128, for a guest whose programs look for a GPU by its render node, as
+	  those of a Linux distribution do. It is there only when the host has a program for the
+	  link "graphics", which the guest's own Vulkan driver draws through. The node itself gives
+	  only names for the pictures drawn there (asm/hosted_picture.h).
+
 config HOSTED_SU_GUARD
 	bool "Show the guest's su only to the users the host allows"
 	depends on SECURITY && SECURITYFS

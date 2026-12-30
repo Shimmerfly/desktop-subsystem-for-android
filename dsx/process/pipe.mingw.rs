@@ -6,7 +6,7 @@
 
 use dsx_base::wait::new_event;
 use std::io::{self, Read, Write};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{
@@ -349,6 +349,12 @@ impl Pipe {
         let event = event.lock().unwrap_or_else(|held| held.into_inner());
         // `run` itself sleeps until the end.
         run(&self.handle, &event, start, || true).map(Option::unwrap_or_default)
+    }
+}
+
+impl AsHandle for Pipe {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.handle.as_handle()
     }
 }
 

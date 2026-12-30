@@ -30,6 +30,7 @@ obj-$(CONFIG_HOSTED_PROGRAM_NAMES) += program.o
 obj-$(CONFIG_HOSTED_TEST_PROGRAM_NAMES) += program_test.o
 obj-$(CONFIG_PERF_EVENTS) += callchain.o
 obj-$(CONFIG_HOSTED_FENCE) += fence.o
+obj-$(CONFIG_HOSTED_RENDER_NODE) += render_node.o
 obj-$(CONFIG_HOSTED_VECTORS) += vectors.o
 ifeq ($(CONFIG_DRM)$(CONFIG_TRACING),yy)
 obj-y += drm_trace.o
