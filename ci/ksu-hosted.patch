@@ -88,16 +88,18 @@ index 003f86b..ae4baf4 100644
  long ksu_handle_execve_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
 diff --git a/kernel/hook/hosted/patch_memory.c b/kernel/hook/hosted/patch_memory.c
 new file mode 100644
-index 0000000..309ef28
+index 0000000..37ee2b9
 --- /dev/null
 +++ b/kernel/hook/hosted/patch_memory.c
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,30 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * KernelSU's memory patching for the hosted kernel (dsx/kernel/linux): arch/hosted has no
 + * instruction patching and its kernel data is writable, so a patch is a copy.
 + */
 +#include <linux/string.h>
++#include <linux/barrier.h>
++#include <linux/errno.h>
 +
 +#include "../patch_memory.h"
 +
@@ -122,10 +124,10 @@ index 0000000..309ef28
 +}
 diff --git a/kernel/hook/hosted/syscall_hook.c b/kernel/hook/hosted/syscall_hook.c
 new file mode 100644
-index 0000000..c3d3f81
+index 0000000..479d814
 --- /dev/null
 +++ b/kernel/hook/hosted/syscall_hook.c
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,114 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * KernelSU's syscall hooks for the hosted kernel (dsx/kernel/linux). arch/hosted has neither
@@ -134,6 +136,9 @@ index 0000000..c3d3f81
 + * one out for a hook that must make it itself.
 + */
 +#include <linux/errno.h>
++#include <linux/kernel.h>
++#include <linux/printk.h>
++#include <linux/string.h>
 +#include <linux/ptrace.h>
 +#include <linux/sched.h>
 +#include <asm/syscall.h>
