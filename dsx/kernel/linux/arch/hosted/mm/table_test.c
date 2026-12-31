@@ -10,8 +10,16 @@
  * nfr1_page_tables_take_a_small_part_of_a_page_each
  *
  * All tables that so few pages need take as many pages as they fill, and not one each.
+ *
+ * nfr1_what_is_free_between_page_tables_is_used_again
+ *
+ * Of the tables of many pages every other one is let go of. As many new ones take no other page, and each is
+ * empty, whatever was in the one that was there. While somebody reads the tables without a lock, those that were
+ * let go of stay as they were and none of them is a new one. Two address spaces never have tables in one page.
  */
 
+#include <linux/completion.h>
+#include <linux/err.h>
 #include <linux/init.h>
 #include <linux/kthread.h>
 #include <linux/mm.h>
@@ -20,8 +28,10 @@
 #include <linux/pgtable.h>
 #include <linux/rcupdate.h>
 #include <linux/sched/mm.h>
+#include <linux/slab.h>
 #include <linux/uaccess.h>
 
+#include <asm/pgalloc.h>
 #include <asm/report.h>
 
 #include "../../../mm/internal.h"
@@ -53,6 +63,13 @@ static bool __init host_has(struct page *page)
 			return PageReported(block);
 	}
 	return false;
+}
+
+/* A table that is let go of as a wait goes on has the next one. */
+static void __init readers_done(void)
+{
+	rcu_barrier();
+	rcu_barrier();
 }
 
 static const char *__init tables(struct mm_struct *mm)
@@ -95,7 +112,7 @@ static const char *__init tables(struct mm_struct *mm)
 	if (table_at(mm, AT + HALF) != other)
 		return "another table went";
 	/* Whoever still read it is done, and then it is free. */
-	rcu_barrier();
+	readers_done();
 	hosted_small_test();
 	if (!host_has(middle))
 		return "the host does not have the tables' memory back";
@@ -110,6 +127,128 @@ static const char *__init tables(struct mm_struct *mm)
 	return NULL;
 }
 
+#define MADE	((unsigned int)(16 * PAGE_SIZE / HOSTED_TABLE_LEAST))
+#define WORDS	(HOSTED_TABLE_LEAST / sizeof(unsigned long))
+#define WRITTEN	0xa5a5a5a5a5a5a5a5UL
+
+static struct completion reads __initdata, is_done __initdata;
+static bool go_on __initdata;
+
+/* Reads as whoever walks tables without a lock does, for as long as it is to. */
+static int __init reader(void *unused)
+{
+	rcu_read_lock();
+	complete(&reads);
+	while (!READ_ONCE(go_on))
+		cpu_relax();
+	rcu_read_unlock();
+	complete(&is_done);
+	return 0;
+}
+
+static bool __init all_are(const unsigned long *table, unsigned long word)
+{
+	unsigned int at;
+
+	for (at = 0; at < WORDS; at++)
+		if (READ_ONCE(table[at]) != word)
+			return false;
+	return true;
+}
+
+static bool __init is_among(void *const *tables, const void *table)
+{
+	unsigned int at;
+
+	/* The others were let go of. */
+	for (at = 0; at < MADE; at += 2)
+		if (tables[at] == table)
+			return true;
+	return false;
+}
+
+static const char *__init used_again(struct mm_struct *mm, struct mm_struct *other, void **made, void **next)
+{
+	struct hosted_tables *tables = &mm->context.tables;
+	struct task_struct *task;
+	const char *wrong = NULL;
+	unsigned int at, pages;
+
+	for (at = 0; at < MADE; at++) {
+		made[at] = hosted_table_make(mm, HOSTED_TABLE_LOW);
+		if (!made[at])
+			return "there is no memory for tables";
+		memset(made[at], 0xa5, HOSTED_TABLE_LEAST);
+	}
+	pages = tables->pages;
+	init_completion(&reads);
+	init_completion(&is_done);
+	task = kthread_run(reader, NULL, "hosted_table_reader");
+	if (IS_ERR(task))
+		return "there is no thread to read";
+	wait_for_completion(&reads);
+	for (at = 0; at < MADE; at += 2)
+		hosted_table_free(mm, made[at], HOSTED_TABLE_LOW);
+	/* The reader may be on any of them. */
+	for (at = 0; at < MADE / 2; at++) {
+		next[at] = hosted_table_make(mm, HOSTED_TABLE_LOW);
+		if (!next[at] || is_among(made, next[at]))
+			wrong = "a table that is read was made another";
+	}
+	for (at = 0; at < MADE; at += 2)
+		if (!all_are(made[at], WRITTEN))
+			wrong = "a table changed that is read";
+	WRITE_ONCE(go_on, true);
+	wait_for_completion(&is_done);
+	if (wrong)
+		return wrong;
+	for (at = 0; at < MADE / 2; at++)
+		hosted_table_free(mm, next[at], HOSTED_TABLE_LOW);
+	readers_done();
+	if (tables->pages != pages)
+		return "pages with no table stay, or one with some went";
+
+	/* Now all that was let go of is free. */
+	next[0] = hosted_table_make(other, HOSTED_TABLE_LOW);
+	if (!next[0] || is_among(made, next[0]))
+		wrong = "a table is where another address space has its own";
+	if (next[0])
+		hosted_table_free(other, next[0], HOSTED_TABLE_LOW);
+	for (at = 0; at < MADE; at += 2) {
+		made[at] = hosted_table_make(mm, HOSTED_TABLE_LOW);
+		if (!made[at] || !all_are(made[at], 0))
+			return "a new table is not empty";
+		memset(made[at], 0xa5, HOSTED_TABLE_LEAST);
+	}
+	if (tables->pages != pages)
+		wrong = "what was free between tables was not used";
+	for (at = 1; at < MADE; at += 2)
+		if (!all_are(made[at], WRITTEN))
+			wrong = "a table that is used was made another";
+	for (at = 0; at < MADE; at++)
+		hosted_table_free(mm, made[at], HOSTED_TABLE_LOW);
+	readers_done();
+	/* Only what the address space began with. */
+	if (!wrong && tables->pages != 1)
+		wrong = "pages without a table stay";
+	return wrong;
+}
+
+static const char *__init again(struct mm_struct *mm)
+{
+	void **made = kcalloc(MADE, sizeof(*made), GFP_KERNEL), **next = kcalloc(MADE, sizeof(*next), GFP_KERNEL);
+	struct mm_struct *other = mm_alloc();
+	const char *wrong = "no memory for the test";
+
+	if (made && next && other)
+		wrong = used_again(mm, other, made, next);
+	if (other)
+		mmput(other);
+	kfree(next);
+	kfree(made);
+	return wrong;
+}
+
 static int __init table_test(void)
 {
 	struct mm_struct *mm = mm_alloc();
@@ -119,6 +258,11 @@ static int __init table_test(void)
 		kthread_use_mm(mm);
 		wrong = tables(mm);
 		kthread_unuse_mm(mm);
+		mmput(mm);
+	}
+	mm = wrong ? NULL : mm_alloc();
+	if (mm) {
+		wrong = again(mm);
 		mmput(mm);
 	}
 	pr_info("hosted_table: %s: %s\n", wrong ? "FAILED" : "PASSED",
