@@ -2,7 +2,9 @@
 //! shared core, and the rules on a computer by the installer's own test.
 #![cfg(windows)]
 
-use dsa_host_windows::firewall_rules::{renamed, rule_name, shared_rule_name};
+use dsa_host_windows::app_programs::names::MARK;
+use dsa_host_windows::firewall_rules::shared_rule_name;
+use dsx_apps::programs::rules::{renamed, rule_name};
 use dsx_setup::firewall::Network;
 
 #[test]
@@ -16,7 +18,7 @@ fn fr28_the_rules_keep_the_names_that_installed_ones_have() {
         ]
     );
     assert_eq!(
-        rule_name("A|B", Network::Public),
+        rule_name(MARK, "A|B", Network::Public),
         "DSA: A B (public networks)"
     );
 }
@@ -24,10 +26,10 @@ fn fr28_the_rules_keep_the_names_that_installed_ones_have() {
 #[test]
 fn fr28_a_rule_follows_its_apps_name_and_the_users_own_name_stays() {
     assert_eq!(
-        renamed("DSA: Old (private networks)", "New").as_deref(),
+        renamed(MARK, "DSA: Old (private networks)", "New").as_deref(),
         Some("DSA: New (private networks)")
     );
     for of_the_user in ["My rule (private networks)", "DSA: Old", "DSA: Old (home)"] {
-        assert_eq!(renamed(of_the_user, "New"), None, "{of_the_user}");
+        assert_eq!(renamed(MARK, of_the_user, "New"), None, "{of_the_user}");
     }
 }

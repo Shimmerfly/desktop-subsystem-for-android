@@ -24,7 +24,7 @@ pub use host::peer_process;
 #[cfg(unix)]
 pub use host::take_memory;
 #[cfg(windows)]
-pub use host::{accept_any, give_to, handed};
+pub use host::{accept_any, connect_to, give_to, handed};
 pub use host::{connect, connect_passing, LinkListener};
 
 /// What a connection to the place carries.

@@ -14,7 +14,7 @@ use dsa_host_core::compositor::FakeRenderer;
 use dsa_host_core::tasks::{AppInfo, TaskEvent};
 use dsa_host_windows::app_programs::maker::Maker;
 use dsa_host_windows::app_programs::window::{StartWindow, WindowPrograms};
-use dsa_host_windows::app_programs::{user_folder, Rules, Said};
+use dsa_host_windows::app_programs::{user_folder, Rules, Said, DSA};
 use dsa_host_windows::app_window::launch::{ensure_window_manager, prepare_app};
 use dsa_host_windows::app_window::{
     this_process_app_user_model_id, use_app_user_model_id, PACKAGE_ARGUMENT,
@@ -68,7 +68,7 @@ struct Service {
 
 impl Service {
     fn maker(&self) -> Maker<'_> {
-        Maker::with_access(&self.dsa, SID, &NoRules, "D:P(A;OICI;FA;;;WD)".into())
+        Maker::with_access(&DSA, &self.dsa, SID, &NoRules, "D:P(A;OICI;FA;;;WD)".into())
     }
 
     /// Android lists `apps`, which the service hears before the window manager.

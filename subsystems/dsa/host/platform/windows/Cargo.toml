@@ -23,6 +23,8 @@ dsx-hal.workspace = true
 dsx-kernel.workspace = true
 dsx-memory.workspace = true
 dsx-process.workspace = true
+# The programs that show each app under its own name.
+dsx-apps.workspace = true
 # What setup sets on the computer: the firewall's rules, and the hypervisor.
 dsx-setup.workspace = true
 # The window code every host shares, and the Windows window code of the shared core.

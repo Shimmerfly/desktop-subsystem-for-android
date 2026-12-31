@@ -1,7 +1,7 @@
 //! What an app's window and processes are children of, so that Windows' task manager shows one row
 //! for the app: it puts a process with its parent when both have one name.
 //!
-//! - The parent (`dsa-app.exe` under the app's name) is there from the first process of the app, or
+//! - The parent (`group.rs`, under the app's name) is there from the first process of the app, or
 //!   the first window of it that the window manager opens, until the last of them ends. An app that
 //!   does not run has none.
 //! - Its input is a pipe whose other end is here, and it ends when that is closed: with the last of
@@ -32,7 +32,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WT_EXECUTEONLYONCE,
 };
 
-/// Opens the container that the user's Android runs in, and with it its apps' parents.
+/// Opens the container that the user's guest runs in, and with it its apps' parents.
 pub type OpenContainer = dyn Fn() -> io::Result<Container> + Send + Sync;
 
 /// The parent of an app's processes.
@@ -170,7 +170,7 @@ impl Groups {
         }
     }
 
-    /// Android's kernel is gone, and every process of every app with it.
+    /// The guest's kernel is gone, and every process of every app with it.
     pub fn guests_gone(&self) {
         let packages: Vec<String> = self.0.state().groups.keys().cloned().collect();
         for package in packages {
@@ -207,7 +207,7 @@ impl Groups {
             OwnedHandle::from_raw_handle(process.cast())
         };
         // The handle keeps the number this process's.
-        match crate::pipe::process_sid(id) {
+        match dsx_base::user::process_user_sid(id) {
             Ok(user) if user == sid => {}
             Ok(_) => return Err(format!("the process {id} is another user's")),
             Err(why) => return Err(format!("the user of the process {id}: {why}")),
@@ -314,6 +314,35 @@ impl Drop for Groups {
             group.parent = None;
         }
     }
+}
+
+/// Starts `program`, which has an app's windows, with `arguments` as a child of the process `parent`. Without
+/// one, or where it ended meanwhile, the window is shown by itself, which `note` is told.
+pub fn start_window(
+    program: &Path,
+    arguments: &[&str],
+    parent: Result<u32, &str>,
+    note: &dyn Fn(String),
+) -> Result<Child, String> {
+    let below = parent.map_err(str::to_owned).and_then(|parent| {
+        let above = Above::open(parent).map_err(|why| why.to_string())?;
+        (above.start(program, arguments)).map_err(|why| why.to_string())
+    });
+    below.or_else(|why| {
+        note(format!(
+            "{} is no child of its app's process: {why}",
+            program.display()
+        ));
+        start_alone(program, arguments)
+    })
+}
+
+/// Runs `program` with `arguments`.
+pub fn start_alone(program: &Path, arguments: &[&str]) -> Result<Child, String> {
+    // Started by a program, not by the user, so the pointer does not turn busy while it starts:
+    // the app's window shows once it is ready.
+    Child::in_background(program, arguments)
+        .map_err(|why| format!("could not run {}: {why}", program.display()))
 }
 
 /// What is told of the end of a window's process.

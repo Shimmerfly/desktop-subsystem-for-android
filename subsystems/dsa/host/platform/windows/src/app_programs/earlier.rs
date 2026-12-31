@@ -72,7 +72,7 @@ pub fn said_in(apps: &Path, package: &str) -> Option<Said> {
             (splash, caption)
         }),
         listed: !made.updated.is_empty(),
-        window_only: false,
+        ..Said::default()
     })
 }
 

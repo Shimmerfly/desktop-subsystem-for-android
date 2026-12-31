@@ -4,6 +4,7 @@
 //! [`crate::link_listener`] are made of this, and a program that waits for several things at once
 //! uses [`Under`]. Nothing here waits on a timer.
 
+use dsx_base::user::token_user_sid;
 use dsx_base::wait::new_event;
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
@@ -16,16 +17,20 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Security::{
+    RevertToSelf, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
     FILE_GENERIC_WRITE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PeekNamedPipe,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, ImpersonateNamedPipeClient,
+    PeekNamedPipe, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
 };
-use windows_sys::Win32::System::Threading::{SetEvent, WaitForMultipleObjects, INFINITE};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThread, OpenThreadToken, SetEvent, WaitForMultipleObjects, INFINITE,
+};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 /// `text` as the host's calls take it.
@@ -258,6 +263,30 @@ pub fn client(pipe: &OwnedHandle) -> io::Result<u32> {
         return Err(io::Error::last_os_error());
     }
     Ok(id)
+}
+
+/// The user that the program at the other end of a pipe runs as, as an `S-1-...` string. Windows knows it
+/// once something was read from the pipe, whatever process has that end by now.
+pub fn client_user(pipe: &OwnedHandle) -> io::Result<String> {
+    let mut token = null_mut();
+    // SAFETY: a connected pipe. This thread takes the program's identity for the one call between, and has
+    // its own again before anything else is done.
+    let (opened, why) = unsafe {
+        if ImpersonateNamedPipeClient(raw(pipe)) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token);
+        let why = io::Error::last_os_error();
+        if RevertToSelf() == 0 {
+            // Going on as somebody else would give every later call the wrong rights.
+            std::process::abort();
+        }
+        (opened, why)
+    };
+    if opened == 0 {
+        return Err(why);
+    }
+    token_user_sid(&dsx_base::user::OwnedHandle(token))
 }
 
 /// An end of a pipe.

@@ -12,22 +12,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use dsa_exe_resources::{
-    dib_image, icon_group, mui, names as products, png_icon, version_info, Resource,
-    VersionStrings, CAPTION_ICON_ID, ICON_GROUP_ID, LANG_EN_US, MAX_ICON_IMAGE_SIDE, RT_GROUP_ICON,
-    RT_ICON, RT_RCDATA, RT_VERSION, SPLASH_ICON_ID, VERSION_ID,
+use dsx_base::folder_access::make_folder_as;
+use dsx_base::hex::encode as hex;
+use dsx_exe_resources::{
+    dib_image, icon_group, mui, png_icon, version_info, Resource, VersionStrings, ICON_GROUP_ID,
+    LANG_EN_US, MAX_ICON_IMAGE_SIDE, RT_GROUP_ICON, RT_ICON, RT_RCDATA, RT_VERSION, VERSION_ID,
 };
-use dsa_host_core::compositor::window_hosts::is_valid_package;
-use dsa_host_core::hex::encode as hex;
-use dsa_host_windows_base::folder_access::make_folder_as;
 use dsx_files::safe_fs::{guard_below, make_below, read_plain_file, write_plain_file, GuardedDir};
 use sha2::{Digest, Sha256};
 
 use super::names::{file_name_within, folder_name, shown_name, without_mark};
-use super::window::TEMPLATE_NAME;
-use super::{Note, NOTE_NAME};
-use crate::host_config::{GROUP_PROGRAM, GUEST_PROGRAM};
-use crate::installer_actions::{GROUP_FOLDER, PROCESS_FOLDER};
+use super::{Drawings, Note, Subsystem, GROUP_FOLDER, NOTE_NAME, PROCESS_FOLDER};
 
 /// The largest file of an app's that is read back.
 const LARGEST: u64 = 32 << 20;
@@ -41,7 +36,7 @@ const LONGEST_PATH: usize = 259;
 /// What a file that could not be removed yet ends with.
 const ASIDE: &str = ".old";
 
-/// The firewall's rules for the programs of apps ([`crate::firewall_rules`]). They are the user's
+/// The firewall's rules for the programs of apps ([`super::rules`]). They are the user's
 /// to change once they are made.
 pub trait Rules: Send + Sync {
     /// Makes the rules of the new program `program`, that of the app `app`.
@@ -82,6 +77,9 @@ pub struct Said {
     pub label: String,
     /// The app's icon as a list shows it, at most [`MAX_ICON_IMAGE_SIDE`] pixels wide and high.
     pub icon: Option<Vec<u8>>,
+    /// The same icon in the size of a list's row, for the programs that have no window. They show `icon`
+    /// where this is `None`.
+    pub small_icon: Option<Vec<u8>>,
     /// What the app's window shows while it opens, and in its title bar.
     pub window: Option<(Vec<u8>, Vec<u8>)>,
     /// Whether this is the name a list shows. The name that comes with a window may be another, and
@@ -96,7 +94,7 @@ pub struct Said {
 pub struct Programs {
     pub window: PathBuf,
     pub process: PathBuf,
-    /// What the other two are children of ([`super::groups`]).
+    /// What the other two are children of ([`dsx_process::above`]).
     pub group: PathBuf,
     /// Names the icon they show.
     pub icon: String,
@@ -151,6 +149,7 @@ impl Programs {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Pictures {
     icon: Vec<u8>,
+    small: Vec<u8>,
     splash: Vec<u8>,
     caption: Vec<u8>,
 }
@@ -181,7 +180,8 @@ pub fn access_of(sid: &str) -> String {
 
 /// Makes the files of one user's apps. One at a time does.
 pub struct Maker<'a> {
-    /// DSA's own folder, with the programs.
+    subsystem: &'static Subsystem,
+    /// The subsystem's own folder, with the programs.
     programs: PathBuf,
     /// The program that Android's kernel starts for each process.
     guest_program: PathBuf,
@@ -195,16 +195,28 @@ pub struct Maker<'a> {
 }
 
 impl<'a> Maker<'a> {
-    /// Of the user `sid`, with DSA's programs in `programs`.
-    pub fn of(programs: &Path, sid: &str, rules: &'a dyn Rules) -> Self {
-        Self::with_access(programs, sid, rules, access_of(sid))
+    /// Of the user `sid`, with the programs of `subsystem` in `programs`.
+    pub fn of(
+        subsystem: &'static Subsystem,
+        programs: &Path,
+        sid: &str,
+        rules: &'a dyn Rules,
+    ) -> Self {
+        Self::with_access(subsystem, programs, sid, rules, access_of(sid))
     }
 
     /// [`Maker::of`], where the user's folder has the access list `access`.
-    pub fn with_access(programs: &Path, sid: &str, rules: &'a dyn Rules, access: String) -> Self {
+    pub fn with_access(
+        subsystem: &'static Subsystem,
+        programs: &Path,
+        sid: &str,
+        rules: &'a dyn Rules,
+        access: String,
+    ) -> Self {
         Self {
+            subsystem,
             programs: programs.to_path_buf(),
-            guest_program: programs.join(GUEST_PROGRAM),
+            guest_program: programs.join(subsystem.process),
             root: super::user_folder(programs, sid),
             access,
             rules,
@@ -253,9 +265,9 @@ impl<'a> Maker<'a> {
     /// The installed program that `part` is a further name of.
     fn template(&self, part: Part) -> PathBuf {
         match part {
-            Part::Window => self.programs.join(TEMPLATE_NAME),
+            Part::Window => self.programs.join(self.subsystem.window),
             Part::Process => self.guest_program.clone(),
-            Part::Group => self.programs.join(GROUP_PROGRAM),
+            Part::Group => self.programs.join(self.subsystem.group),
         }
     }
 
@@ -303,8 +315,8 @@ impl<'a> Maker<'a> {
     /// done and does not keep the programs from being used.
     pub fn follow(&self, said: &Said) -> Result<Vec<String>, String> {
         let package = &*said.package;
-        if !is_valid_package(package) {
-            return Err(format!("{package:?} is not an Android package name"));
+        if !(self.subsystem.is_app)(package) {
+            return Err(format!("{package:?} is no name of an app"));
         }
         let _held = self.hold(package)?;
         let before = self.note(package);
@@ -321,7 +333,12 @@ impl<'a> Maker<'a> {
         note.window_only = said.window_only && before.as_ref().is_none_or(|it| it.window_only);
         if said.listed || !note.listed {
             note.label = shown_name(package, &said.label);
-            note.name = file_name_within(package, &said.label, self.room(package));
+            note.name = file_name_within(
+                self.subsystem.mark,
+                package,
+                &said.label,
+                self.room(package),
+            );
             note.listed |= said.listed;
         }
         // One that Android could not draw this time takes no other's place.
@@ -332,6 +349,9 @@ impl<'a> Maker<'a> {
                     icon: icon.clone(),
                     ..Pictures::default()
                 };
+            }
+            if let Some(small) = (said.small_icon.as_ref()).filter(|png| picture(png, true)) {
+                pictures.small = small.clone();
             }
         }
         if let Some((splash, caption)) = &said.window {
@@ -347,6 +367,7 @@ impl<'a> Maker<'a> {
             }
         }
         note.icon = digest(&pictures.icon);
+        note.small = digest(&pictures.small);
         note.splash = digest(&pictures.splash);
         note.caption = digest(&pictures.caption);
         if whole && before.as_ref() == Some(&note) && (note.rules || note.window_only) {
@@ -383,7 +404,8 @@ impl<'a> Maker<'a> {
         for part in Part::ALL.into_iter().filter(|part| part.is_of(&note)) {
             let program = programs.of(part);
             // The name and the icon first: at no moment does the program show another's.
-            let shows = language_file_of(self.config(part)?, &note, pictures, part)?;
+            let shows =
+                language_file_of(self.subsystem, self.config(part)?, &note, pictures, part)?;
             put(&language_file(program), &shows)?;
             let then = before.map(|before| part.stamp(before));
             let now = self.stamp_of(part)?;
@@ -406,9 +428,11 @@ impl<'a> Maker<'a> {
             let earlier = self.made(before);
             if note.rules {
                 let to = &programs.process;
-                if let Err(why) =
-                    (self.rules).follow(&earlier.process, to, without_mark(&note.name))
-                {
+                if let Err(why) = (self.rules).follow(
+                    &earlier.process,
+                    to,
+                    without_mark(self.subsystem.mark, &note.name),
+                ) {
                     problems.push(why);
                 }
             }
@@ -422,7 +446,10 @@ impl<'a> Maker<'a> {
         }
         note.older.retain(|older| !same(older, &note.name));
         if !note.rules && !note.window_only {
-            match self.rules.make(&programs.process, without_mark(&note.name)) {
+            match self.rules.make(
+                &programs.process,
+                without_mark(self.subsystem.mark, &note.name),
+            ) {
                 Ok(()) => note.rules = true,
                 Err(why) => problems.push(why),
             }
@@ -438,20 +465,32 @@ impl<'a> Maker<'a> {
 
     /// The pictures in the files `note` tells of, those that are the ones it names.
     fn pictures(&self, note: &Note) -> Pictures {
-        let file = language_file(&self.made(note).window);
-        let Ok(Some(bytes)) = read_plain_file(&file, LARGEST) else {
-            return Pictures::default();
+        let made = self.made(note);
+        let read = |program: &Path| {
+            let bytes = read_plain_file(&language_file(program), LARGEST);
+            bytes.ok().flatten().unwrap_or_default()
         };
-        let taken = |kind, id, named: &str| {
-            (mui::resource(&bytes, kind, id).ok().flatten())
+        let of = |bytes: &[u8], kind, id, named: &str| {
+            (mui::resource(bytes, kind, id).ok().flatten())
                 .filter(|found| !named.is_empty() && digest(found) == named)
                 .map(<[u8]>::to_vec)
                 .unwrap_or_default()
         };
+        let window = read(&made.window);
+        let taken = |kind, id, named: &str| of(&window, kind, id, named);
+        let small = match note.small.is_empty() {
+            true => Vec::new(),
+            false => of(&read(&made.process), RT_ICON, 1, &note.small),
+        };
+        let drawn = |which: fn(Drawings) -> u16, named: &str| {
+            let drawings = self.subsystem.drawings.map(which);
+            drawings.map_or_else(Vec::new, |id| taken(RT_RCDATA, id, named))
+        };
         Pictures {
             icon: taken(RT_ICON, 1, &note.icon),
-            splash: taken(RT_RCDATA, SPLASH_ICON_ID, &note.splash),
-            caption: taken(RT_RCDATA, CAPTION_ICON_ID, &note.caption),
+            small,
+            splash: drawn(|it| it.splash, &note.splash),
+            caption: drawn(|it| it.caption, &note.caption),
         }
     }
 
@@ -461,7 +500,12 @@ impl<'a> Maker<'a> {
         let Some(note) = self.note(package) else {
             return Ok(None);
         };
-        let name = file_name_within(package, &note.label, self.room(package));
+        let name = file_name_within(
+            self.subsystem.mark,
+            package,
+            &note.label,
+            self.room(package),
+        );
         // Also one whose name does not say yet that it is DSA's.
         if name != note.name || !self.is_whole(&note)? {
             let _held = self.hold(package)?;
@@ -469,6 +513,7 @@ impl<'a> Maker<'a> {
             let mut again = note.clone();
             // A picture that is lost is one that Android has to send again.
             again.icon = digest(&pictures.icon);
+            again.small = digest(&pictures.small);
             again.splash = digest(&pictures.splash);
             again.caption = digest(&pictures.caption);
             again.name = name;
@@ -476,6 +521,24 @@ impl<'a> Maker<'a> {
             return Ok(Some(self.made(&again)));
         }
         Ok(Some(self.made(&note)))
+    }
+
+    /// Whether anything was made for `package`.
+    pub fn has(&self, package: &str) -> bool {
+        self.note(package).is_some()
+    }
+
+    /// The programs of `package`, when they are of the installed release and show `label` and `icon` already.
+    /// Nothing is made. An `icon` that no program can show counts as none.
+    pub fn made_as(&self, package: &str, label: &str, icon: &[u8]) -> Option<Programs> {
+        let note = self.note(package)?;
+        let name = file_name_within(self.subsystem.mark, package, label, self.room(package));
+        let icon = Some(icon).filter(|png| !png.is_empty() && picture(png, true));
+        let is_same = note.name == name
+            && note.label == shown_name(package, label)
+            && icon.is_none_or(|icon| digest(icon) == note.icon)
+            && self.is_whole(&note).unwrap_or(false);
+        is_same.then(|| self.made(&note))
     }
 
     /// The packages that have files.
@@ -526,9 +589,10 @@ impl<'a> Maker<'a> {
     /// what is left, and why.
     pub fn keep(&self, installed: &BTreeSet<&str>) -> Vec<String> {
         // A program that nothing of Android runs from is no app's, whatever asks under it.
-        let asking = self.packages().into_iter().filter(|package| {
-            !installed.is_empty() && crate::root_approval::is_program_key(package)
-        });
+        let asking = self
+            .packages()
+            .into_iter()
+            .filter(|package| !installed.is_empty() && (self.subsystem.is_asked_under)(package));
         let kept: BTreeSet<String> = (installed.iter().map(|package| package.to_string()))
             .chain(asking)
             .map(|package| folder_name(&package).to_lowercase())
@@ -589,6 +653,7 @@ fn language_file(program: &Path) -> PathBuf {
 
 /// The bytes of that file, for the installed program that says `config` of its language files.
 fn language_file_of(
+    subsystem: &Subsystem,
     config: &[u8],
     note: &Note,
     pictures: &Pictures,
@@ -602,30 +667,34 @@ fn language_file_of(
     };
     let strings = VersionStrings {
         description: note.label.clone(),
-        product: products::PRODUCT.to_owned(),
-        company: products::COMPANY.to_owned(),
+        product: subsystem.product.to_owned(),
+        company: subsystem.company.to_owned(),
         internal_name: note.package.clone(),
-        version: crate::VERSION.to_owned(),
+        version: subsystem.version.to_owned(),
     };
     let mut resources = vec![of(
         RT_VERSION,
         VERSION_ID,
         version_info(&strings, LANG_EN_US),
     )];
+    let icon = match part {
+        Part::Process | Part::Group if !pictures.small.is_empty() => &pictures.small,
+        _ => &pictures.icon,
+    };
     // One that an earlier release scaled down is a bitmap.
-    if let Some(icon) = png_icon(&pictures.icon).or_else(|| dib_image(&pictures.icon)) {
+    if let Some(icon) = png_icon(icon).or_else(|| dib_image(icon)) {
         resources.push(of(RT_ICON, 1, icon.data.clone()));
         resources.push(of(RT_GROUP_ICON, ICON_GROUP_ID, icon_group(&[icon], 1)));
     }
-    if part == Part::Window {
+    if let Some(drawings) = subsystem.drawings.filter(|_| part == Part::Window) {
         // What the window shows as it opens. The app's icon does until its window was drawn once.
         let splash = match pictures.splash.is_empty() {
             true if png_icon(&pictures.icon).is_some() => &pictures.icon,
             _ => &pictures.splash,
         };
         for (id, png) in [
-            (SPLASH_ICON_ID, splash),
-            (CAPTION_ICON_ID, &pictures.caption),
+            (drawings.splash, splash),
+            (drawings.caption, &pictures.caption),
         ] {
             if !png.is_empty() {
                 resources.push(of(RT_RCDATA, id, png.clone()));

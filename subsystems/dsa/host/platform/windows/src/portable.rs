@@ -242,7 +242,8 @@ fn repoint(layout: &PortableLayout) -> Result<(), String> {
         scm::StartType::Automatic,
     )?;
     if was_running {
-        scm::WindowsServiceStarter::new(scm::SERVICE_NAME, Duration::from_secs(60)).start()?;
+        scm::WindowsServiceStarter::new(scm::SERVICE_NAME, "DSA", Duration::from_secs(60))
+            .start()?;
     }
     Ok(())
 }

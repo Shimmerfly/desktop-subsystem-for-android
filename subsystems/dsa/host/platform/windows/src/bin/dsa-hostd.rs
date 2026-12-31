@@ -260,13 +260,11 @@ mod windows_host {
                 use dsa_host_windows::uninstall::installer_folder;
                 use dsa_host_windows::{app_programs, firewall_rules};
                 let program_folder = installer_folder(folder);
-                let of_apps = firewall_rules::OfApps {
-                    program_folder: program_folder.clone(),
-                };
-                for left in app_programs::clear(&program_folder, &of_apps) {
+                let of_apps = firewall_rules::of_apps(&program_folder);
+                for left in app_programs::clear(&app_programs::DSA, &program_folder, &of_apps) {
                     eprintln!("{left}");
                 }
-                let notice = program_folder.join(app_programs::ends::NOTICE);
+                let notice = program_folder.join(app_programs::DSA.notice);
                 if let Err(why) = dsx_setup::endings::clear(&notice) {
                     eprintln!("{why}");
                 }
@@ -421,7 +419,9 @@ mod windows_host {
             return Ok(());
         }
         if start {
-            if let Err(why) = scm::WindowsServiceStarter::new(SERVICE, SERVICE_STOP_WAIT).start() {
+            if let Err(why) =
+                scm::WindowsServiceStarter::new(SERVICE, "DSA", SERVICE_STOP_WAIT).start()
+            {
                 eprintln!("{why}");
             }
             return Ok(());
@@ -453,7 +453,7 @@ mod windows_host {
         for why in dsa_host_windows::installer_actions::stop_dsa_programs(&folder) {
             eprintln!("{why}");
         }
-        scm::WindowsServiceStarter::new(SERVICE, Duration::from_secs(60)).start()?;
+        scm::WindowsServiceStarter::new(SERVICE, "DSA", Duration::from_secs(60)).start()?;
         for name in ["dsa-wm.exe", "dsa-tray.exe"] {
             for why in
                 dsa_host_windows::window_manager::start_for_signed_in_users(&folder.join(name))

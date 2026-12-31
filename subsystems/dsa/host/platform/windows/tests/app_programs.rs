@@ -13,7 +13,7 @@ use dsa_host_windows::app_programs::ends::file_names;
 use dsa_host_windows::app_programs::maker::{stamp, Maker};
 use dsa_host_windows::app_programs::{
     app_of, clear, draws, earlier, has_older, is_current, user_folder, window_program, Ends,
-    Programs, Rules, Said,
+    Programs, Rules, Said, DSA,
 };
 
 const WINDOW_HOST: &str = env!("CARGO_BIN_EXE_dsa-app-window");
@@ -158,7 +158,7 @@ fn files(folder: &Path) -> Vec<String> {
 fn fr37_each_app_runs_from_a_signed_program_of_its_own_name() {
     let dsa = installed("own-name");
     let rules = FakeRules::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     assert_eq!(maker.programs(CLOCK), Ok(None), "nothing says it is there");
     let programs = follow(&maker, &listed("Clock", 1));
     let folder = user_folder(&dsa, SID).join(CLOCK);
@@ -199,11 +199,41 @@ fn fr37_an_apps_process_runs_from_the_program_the_kernel_starts() {
     bytes.extend_from_slice(b"the kernel's own release");
     std::fs::write(&own, &bytes).unwrap();
     let rules = FakeRules::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into()).with_guest_program(&own);
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into()).with_guest_program(&own);
     let programs = follow(&maker, &listed("Clock", 1));
     assert_eq!(std::fs::read(&programs.process).unwrap(), bytes);
     let window = std::fs::read(dsa.join("dsa-app-window.exe")).unwrap();
     assert_eq!(std::fs::read(&programs.window).unwrap(), window);
+}
+
+#[test]
+fn x_fr41_the_programs_without_a_window_show_the_small_picture() {
+    let dsa = installed("small");
+    let rules = FakeRules::default();
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
+    let small = |icon| Said {
+        small_icon: Some(png(48, icon)),
+        ..listed("Clock", icon)
+    };
+    let shown = |programs: &Programs| {
+        let of = |program: &Path| icon(program).unwrap();
+        [&programs.window, &programs.process, &programs.group].map(|program| of(program))
+    };
+    let programs = follow(&maker, &small(1));
+    assert_eq!(shown(&programs), [png(256, 1), png(48, 1), png(48, 1)]);
+    // Another name of the app leaves both.
+    let programs = follow(
+        &maker,
+        &Said {
+            icon: None,
+            small_icon: None,
+            ..listed("Uhr", 1)
+        },
+    );
+    assert_eq!(shown(&programs), [png(256, 1), png(48, 1), png(48, 1)]);
+    // Another icon takes the place of both.
+    let programs = follow(&maker, &listed("Uhr", 2));
+    assert_eq!(shown(&programs), [png(256, 2), png(256, 2), png(256, 2)]);
 }
 
 #[test]
@@ -221,7 +251,7 @@ fn fr37_a_long_folder_of_dsas_leaves_every_app_its_programs() {
         std::fs::copy(WINDOW_HOST, dsa.join(program)).unwrap();
     }
     let rules = FakeRules::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     let package = format!("com.example.{}", "a".repeat(PACKAGE_IN_FULL - 12));
     let said = Said {
         package: package.clone(),
@@ -242,7 +272,7 @@ fn fr37_a_long_folder_of_dsas_leaves_every_app_its_programs() {
 fn fr37_an_app_that_changes_nothing_has_nothing_written_again() {
     let dsa = installed("same");
     let rules = FakeRules::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     follow(&maker, &listed("Clock", 1));
     let programs = follow(&maker, &opened("Clock", 2, 3));
     let written = |path: &Path| std::fs::metadata(path).unwrap().last_write_time();
@@ -259,7 +289,7 @@ fn fr37_an_app_that_changes_nothing_has_nothing_written_again() {
 fn fr37_an_apps_program_goes_with_the_app() {
     let dsa = installed("goes");
     let rules = FakeRules::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     let programs = follow(&maker, &listed("Clock", 1));
     let mut maps = listed("Maps", 4);
     maps.package = "com.example.maps".into();
@@ -278,7 +308,7 @@ fn fr37_an_apps_program_goes_with_the_app() {
     for program in PROGRAMS {
         std::fs::remove_file(dsa.join(program)).unwrap();
     }
-    assert_eq!(clear(&dsa, &rules), [""; 0]);
+    assert_eq!(clear(&DSA, &dsa, &rules), [""; 0]);
     assert!(!dsa.exists());
     assert!(rules.all().is_empty());
 }
@@ -287,7 +317,7 @@ fn fr37_an_apps_program_goes_with_the_app() {
 fn fr7_a_renamed_app_has_a_program_of_its_new_name_at_once() {
     let dsa = installed("renamed");
     let rules = FakeRules::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     let before = follow(&maker, &listed("Clock", 1));
     let runs = hold(&before.window);
     let after = follow(&maker, &listed("World Clock", 1));
@@ -319,7 +349,7 @@ fn fr7_a_renamed_app_has_a_program_of_its_new_name_at_once() {
 fn fr22_a_new_icon_replaces_what_the_window_drew_and_the_same_one_keeps_it() {
     let dsa = installed("icons");
     let rules = FakeRules::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     follow(&maker, &listed("Clock", 1));
     let programs = follow(&maker, &opened("Clock", 2, 3));
     let shows = |own, splash, caption| {
@@ -348,7 +378,7 @@ fn fr7_every_program_is_of_the_new_release_without_android() {
     let dsa = installed("update");
     let rules = FakeRules::default();
     let programs = {
-        let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+        let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
         follow(&maker, &listed("Clock", 1));
         follow(&maker, &opened("Clock", 2, 3))
     };
@@ -359,7 +389,7 @@ fn fr7_every_program_is_of_the_new_release_without_android() {
         &programs.window,
         &dsa.join("dsa-app-window.exe")
     ));
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     assert_eq!(maker.renew(), [""; 0]);
     assert!(is_current(
         &programs.window,
@@ -377,7 +407,7 @@ fn fr7_every_program_is_of_the_new_release_without_android() {
 fn fr37_a_file_that_is_lost_is_made_again_when_it_is_asked_for() {
     let dsa = installed("lost");
     let rules = FakeRules::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     let programs = follow(&maker, &listed("Clock", 1));
     for lost in [&programs.process, &programs.group] {
         std::fs::remove_file(lost).unwrap();
@@ -393,14 +423,14 @@ fn fr28_a_firewall_that_does_not_answer_keeps_no_app_from_its_program() {
         refuses: true,
         ..FakeRules::default()
     };
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     let left = maker.follow(&listed("Clock", 1)).unwrap();
     assert_eq!(left, ["the firewall does not answer"]);
     let programs = maker.programs(CLOCK).unwrap().unwrap();
     assert!(programs.process.is_file());
     // The rules are made with the next thing Android says.
     let rules = FakeRules::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     follow(&maker, &listed("Clock", 1));
     assert_eq!(rules.all().len(), 1);
 }
@@ -409,7 +439,7 @@ fn fr28_a_firewall_that_does_not_answer_keeps_no_app_from_its_program() {
 fn nfr5_no_name_of_an_app_leads_out_of_its_folder() {
     let dsa = installed("hostile");
     let rules = FakeRules::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     for label in [
         r"..\..\dsa-hostd",
         "C:evil",
@@ -439,7 +469,7 @@ fn nfr5_no_name_of_an_app_leads_out_of_its_folder() {
 fn nfr5_a_link_in_the_place_of_an_apps_folder_is_not_followed() {
     let dsa = installed("junction");
     let rules = FakeRules::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     let mut maps = listed("Maps", 1);
     maps.package = "com.example.maps".into();
     follow(&maker, &maps);
@@ -467,8 +497,8 @@ fn fr37_two_users_and_two_apps_of_one_name_have_programs_of_their_own() {
     let dsa = installed("two");
     let rules = FakeRules::default();
     let other = "S-1-5-21-1-2-3-1002";
-    let mine = Maker::with_access(&dsa, SID, &rules, OPEN.into());
-    let theirs = Maker::with_access(&dsa, other, &rules, OPEN.into());
+    let mine = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
+    let theirs = Maker::with_access(&DSA, &dsa, other, &rules, OPEN.into());
     let mut second = listed("Clock", 2);
     second.package = "org.other.clock".into();
     let all = [
@@ -484,11 +514,44 @@ fn fr37_two_users_and_two_apps_of_one_name_have_programs_of_their_own() {
     assert_eq!(rules.all().len(), 2);
 }
 
+/// The rest of the host tells an app's programs by the folders the core makes them in.
+#[test]
+fn fr37_the_host_looks_where_the_programs_are_made() {
+    use dsa_host_windows::{app_programs, installer_actions};
+    assert_eq!(
+        app_programs::APPS_FOLDER,
+        installer_actions::APP_PROGRAMS_FOLDER
+    );
+    assert_eq!(
+        app_programs::PROCESS_FOLDER,
+        installer_actions::PROCESS_FOLDER
+    );
+    assert_eq!(app_programs::GROUP_FOLDER, installer_actions::GROUP_FOLDER);
+}
+
+/// Windows is told by the file name alone, so what it was told holds for every user's program of that name.
+#[test]
+fn x_fr35_a_name_that_another_users_app_still_has_stays_told() {
+    let dsa = installed("told-for-two");
+    let (rules, ends) = (FakeRules::default(), FakeEnds::default());
+    let of = |sid: &str| Maker::with_access(&DSA, &dsa, sid, &rules, OPEN.into()).with_ends(&ends);
+    let (mine, theirs) = (of(SID), of("S-1-5-21-1-2-3-1002"));
+    follow(&mine, &listed("Clock", 1));
+    follow(&theirs, &listed("Clock", 1));
+    let clock = BTreeSet::from(["Clock (DSA).exe".to_owned()]);
+    assert_eq!(file_names(&dsa), clock);
+    // What is told once an app went is of the names that are left.
+    assert_eq!(theirs.keep(&BTreeSet::new()), [""; 0]);
+    assert_eq!((file_names(&dsa), *ends.went.lock().unwrap()), (clock, 1));
+    assert_eq!(mine.keep(&BTreeSet::new()), [""; 0]);
+    assert!(file_names(&dsa).is_empty() && *ends.went.lock().unwrap() == 2);
+}
+
 #[test]
 fn fr35_a_program_made_only_to_ask_under_has_no_process_and_no_rules() {
     let dsa = installed("asks");
     let rules = FakeRules::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     let mut shell = listed("adb shell", 1);
     shell.package = dsa_host_windows::root_approval::SHELL_PROGRAM_KEY.into();
     shell.window_only = true;
@@ -534,7 +597,7 @@ fn fr7_an_app_of_an_earlier_release_has_its_program_before_android_runs() {
     assert_eq!(earlier::packages_in(&apps), [CLOCK]);
     let said = earlier::said_in(&apps, CLOCK).unwrap();
     let rules = FakeRules::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into());
     let programs = follow(&maker, &said);
     assert!(programs.window.ends_with("Clock (DSA).exe"));
     assert_eq!(icon(&programs.window), Some(png(256, 1)));
@@ -571,7 +634,7 @@ fn x_fr35_an_app_of_an_earlier_release_has_programs_that_say_they_are_dsas() {
     let dsa = installed("marked");
     let rules = FakeRules::default();
     let ends = FakeEnds::default();
-    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into()).with_ends(&ends);
+    let maker = Maker::with_access(&DSA, &dsa, SID, &rules, OPEN.into()).with_ends(&ends);
     let made = follow(&maker, &listed("Clock", 1));
     // As it was: every file and the note without the mark.
     let plain = |path: &Path| path.with_file_name("Clock.exe");

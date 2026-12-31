@@ -5,14 +5,15 @@
 //! and a value in DSA's registry key says so. They are for Android's own processes, and for an
 //! app without a program. Each app's processes run from a program of the app's own
 //! ([`crate::app_programs`]), which gets the same rules under the app's name as it is made
-//! ([`OfApps`]), and loses them with the app.
+//! ([`of_apps`]), and loses them with the app.
 //!
 //! No other program of DSA's listens on an address that other computers reach, so none gets a
 //! rule.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use dsa_exe_resources::shell::FIREWALL_RULE_DESCRIPTION;
+use dsx_apps::programs::rules::AppRules;
 use dsx_setup::firewall::{self, Made, Mark, Network, Rules};
 
 use crate::host_config::GUEST_PROGRAM;
@@ -70,46 +71,10 @@ fn described_in(program_folder: &Path) -> String {
     )
 }
 
-/// The name of an app's rule for `network`. It never starts with the app's own words: Windows reads
-/// a name that starts with `@` as the place of a text in some file.
-pub fn rule_name(app: &str, network: Network) -> String {
-    // Windows keeps a rule as text with `|` between its parts.
-    format!("DSA: {} ({})", app.replace('|', " "), network.words())
-}
-
-/// The name of the rule `name` once its app is called `app`, or none for a rule that the user made
-/// or named.
-pub fn renamed(name: &str, app: &str) -> Option<String> {
-    let network = Network::ALL.into_iter().find(|network| {
-        name.starts_with("DSA: ") && name.ends_with(&format!("({})", network.words()))
-    })?;
-    Some(rule_name(app, network))
-}
-
-/// The rules of the apps' own programs.
-pub struct OfApps {
-    /// Where DSA's programs are.
-    pub program_folder: PathBuf,
-}
-
-impl crate::app_programs::Rules for OfApps {
-    /// Rules that were there before, as when an app is installed again after its folder was lost,
-    /// stay as they are.
-    fn make(&self, program: &Path, app: &str) -> Result<(), String> {
-        firewall::make(&Rules {
-            program,
-            name: &|network| rule_name(app, network),
-            description: &described_in(&self.program_folder),
-        })
-        .map(|_| ())
-    }
-
-    fn follow(&self, from: &Path, to: &Path, app: &str) -> Result<(), String> {
-        firewall::follow(from, to, |name| renamed(name, app))
-    }
-
-    fn remove(&self, programs: &[PathBuf]) -> Result<(), String> {
-        let programs: Vec<&Path> = programs.iter().map(PathBuf::as_path).collect();
-        firewall::remove(&programs)
+/// The rules of the apps' own programs, where DSA's are in `program_folder`.
+pub fn of_apps(program_folder: &Path) -> AppRules {
+    AppRules {
+        mark: crate::app_programs::names::MARK,
+        description: described_in(program_folder),
     }
 }

@@ -50,95 +50,33 @@ use dsa_host_core::image_apps::{AppList, ImageApps};
 use dsa_host_core::tasks::AppInfo;
 use dsa_protocol::guest_programs;
 use dsa_protocol::host_api::types::GuestProgram;
-use serde::{Deserialize, Serialize};
 
 use groups::Groups;
 
+pub use dsx_apps::groups;
+pub use dsx_apps::programs::*;
+
 pub mod earlier;
-pub mod ends;
-pub mod groups;
-pub mod maker;
 pub mod names;
 pub mod window;
 
-pub use maker::{Ends, Programs, Rules, Said};
-
-/// The note in an app's folder of what its files were made from.
-const NOTE_NAME: &str = "made.json";
-
-/// What an app's files were made from.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Note {
-    pub package: String,
-    /// The app's name, and the one its programs have.
-    pub label: String,
-    pub name: String,
-    /// Whether the name is the one a launcher shows.
-    listed: bool,
-    /// The digests of the pictures.
-    icon: String,
-    splash: String,
-    caption: String,
-    /// The marks of the installed programs the files are names of.
-    window: String,
-    process: String,
-    group: String,
-    /// The earlier names of the window's program that a shortcut may still run.
-    older: Vec<String>,
-    /// Whether nothing of Android runs under this name: only a question is asked under it.
-    window_only: bool,
-    /// Whether the firewall's rules were made. They are the user's from then on.
-    rules: bool,
-}
-
-/// The folder of all apps' programs, where DSA's are in `programs`.
-pub fn apps_folder(programs: &Path) -> PathBuf {
-    programs.join(crate::installer_actions::APP_PROGRAMS_FOLDER)
-}
-
-/// The folder of the programs of the apps of the user `sid`.
-pub fn user_folder(programs: &Path, sid: &str) -> PathBuf {
-    apps_folder(programs).join(sid)
-}
-
-/// The note in the app's folder `folder`.
-pub fn note_in(folder: &Path) -> Option<Note> {
-    let text = std::fs::read(folder.join(NOTE_NAME)).ok()?;
-    serde_json::from_slice(&text).ok()
-}
-
-/// The window program of `package` in the folder of a user's apps, `apps`, if it is there.
-pub fn window_program(apps: &Path, package: &str) -> Option<PathBuf> {
-    let folder = apps.join(names::folder_name(package));
-    let note = note_in(&folder).filter(|note| note.package == package)?;
-    let program = folder.join(format!("{}.exe", note.name));
-    program.is_file().then_some(program)
-}
-
-/// The app whose window program is at `program`: its package and its name. `None` when it is no
-/// app's.
-pub fn app_of(program: &Path) -> Option<(String, String)> {
-    let note = note_in(program.parent()?)?;
-    Some((note.package, note.label))
-}
-
-/// Whether the program at `program` draws its app with `icon_png`, as Android gave it for a window.
-pub fn draws(program: &Path, icon_png: &[u8]) -> bool {
-    let note = program.parent().and_then(note_in);
-    note.is_some_and(|note| !note.splash.is_empty() && note.splash == maker::digest(icon_png))
-}
-
-/// Whether the app of the window program `program` has another of an earlier name still.
-pub fn has_older(program: &Path) -> bool {
-    let note = program.parent().and_then(note_in);
-    note.is_some_and(|note| !note.older.is_empty())
-}
-
-/// Whether the program at `program` is a name of the one at `installed`: of this release of DSA's.
-pub fn is_current(program: &Path, installed: &Path) -> bool {
-    (maker::stamp(program).ok()).is_some_and(|own| maker::stamp(installed).ok() == Some(own))
-}
+/// DSA's own of what the core makes them with.
+pub static DSA: Subsystem = Subsystem {
+    mark: names::MARK,
+    product: dsa_exe_resources::names::PRODUCT,
+    company: dsa_exe_resources::names::COMPANY,
+    version: crate::VERSION,
+    window: window::TEMPLATE_NAME,
+    process: crate::host_config::GUEST_PROGRAM,
+    group: crate::host_config::GROUP_PROGRAM,
+    notice: "dsa-notice.exe",
+    drawings: Some(Drawings {
+        splash: dsa_exe_resources::SPLASH_ICON_ID,
+        caption: dsa_exe_resources::CAPTION_ICON_ID,
+    }),
+    is_app: dsa_host_core::compositor::window_hosts::is_valid_package,
+    is_asked_under: crate::root_approval::is_program_key,
+};
 
 /// Something Android said, until it is done.
 enum Work {
@@ -381,6 +319,7 @@ impl Keeper {
             window: Some((app.icon_png.clone(), app.caption_icon_png.clone())),
             listed: true,
             window_only: true,
+            ..Said::default()
         })?;
         let programs = maker.programs(package)?;
         Ok(programs.ok_or("the program is not there")?.window)
@@ -400,26 +339,6 @@ fn shown(programs: Programs) -> WindowProgram {
         program: programs.window.to_string_lossy().into_owned(),
         icon: programs.icon,
     }
-}
-
-/// Removes the programs of every user's apps and their rules, as DSA is uninstalled from
-/// `programs`. Returns what is left.
-pub fn clear(programs: &Path, rules: &dyn Rules) -> Vec<String> {
-    let folder = apps_folder(programs);
-    let users: Vec<String> = (std::fs::read_dir(&folder).into_iter().flatten().flatten())
-        .filter_map(|user| user.file_name().into_string().ok())
-        .collect();
-    let mut left: Vec<String> = (users.iter())
-        .flat_map(|user| maker::Maker::of(programs, user, rules).clear())
-        .collect();
-    match std::fs::remove_dir(&folder) {
-        Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
-            left.push(format!("removing {}: {why}", folder.display()));
-        }
-        // Setup could not remove DSA's own folder while this one was in it.
-        _ => drop(std::fs::remove_dir(programs)),
-    }
-    left
 }
 
 impl Kept {
@@ -489,7 +408,7 @@ impl Kept {
     }
 
     fn maker(&self) -> maker::Maker<'_> {
-        maker::Maker::of(&self.programs, &self.sid, &*self.rules)
+        maker::Maker::of(&DSA, &self.programs, &self.sid, &*self.rules)
             .with_guest_program(&self.guest_program)
             .with_ends(&*self.ends)
     }
