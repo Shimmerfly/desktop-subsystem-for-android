@@ -9523,12 +9523,13 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                                                  + APP_MEMORY_FS_CONFIG + DATA_FS_CONFIG
                                                  + CELLULAR_FS_CONFIG
                                                  + cellular_apps_fs_config(cellular_members.values())
-                                                 + ([] if _no_su_guard() else ["system/etc/init/dsa-su-guard.rc 0 0 644 capabilities=0x0",
-                                                     "system/etc/init/dsa-keymint-key.rc 0 0 644 capabilities=0x0",
-                                                     "system/etc/init/dsa-cacerts.rc 0 0 644 capabilities=0x0",
-                                                     "system/etc/init/dsa-data-disk.rc 0 0 644 capabilities=0x0",
-                                                     "system/etc/init/dsa-watchlist.rc 0 0 644 capabilities=0x0",
-                                                     "system/xbin 0 2000 755 capabilities=0x0"]
+                                                 + ((["system/etc/init/dsa-su-guard.rc 0 0 644 capabilities=0x0"]
+                                                      if not _no_su_guard() else [])
+                                                    + ["system/etc/init/dsa-keymint-key.rc 0 0 644 capabilities=0x0",
+                                                       "system/etc/init/dsa-cacerts.rc 0 0 644 capabilities=0x0",
+                                                       "system/etc/init/dsa-data-disk.rc 0 0 644 capabilities=0x0",
+                                                       "system/etc/init/dsa-watchlist.rc 0 0 644 capabilities=0x0",
+                                                       "system/xbin 0 2000 755 capabilities=0x0"]
                                                     if channeld_payload is not None else [])
                                                  + (["system/bin/su 0 0 755 capabilities=0x0"]
                                                     if su_payload is not None else [])
