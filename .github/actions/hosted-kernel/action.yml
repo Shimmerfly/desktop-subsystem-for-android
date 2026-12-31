@@ -78,6 +78,8 @@ runs:
         src="$DSX_KERNEL_SRC"
         rm -rf "$src/drivers/kernelsu"
         cp -r "$ksu/kernel" "$src/drivers/kernelsu"
+        rm -rf "$src/drivers/kernelsu/include/uapi"
+        cp -r "$ksu/uapi" "$src/drivers/kernelsu/include/uapi"
         grep -q kernelsu "$src/drivers/Makefile" \
           || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$src/drivers/Makefile"
         grep -q 'drivers/kernelsu/Kconfig' "$src/drivers/Kconfig" \
