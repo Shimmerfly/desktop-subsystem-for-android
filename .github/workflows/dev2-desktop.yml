@@ -1,0 +1,100 @@
+# Builds the macOS desktop app (DSA.app) from the current develop: the kernel that runs as a
+# program of the Mac, the graphics renderer linked into dsa-gfx, the host programs and the
+# SwiftUI settings app, packed by the repository's own macos-package action.
+name: Desktop app build (develop)
+
+on:
+  push:
+    branches: [ci/dev2-desktop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    name: Build the kernel for macOS (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the kernel and bundle its source
+        uses: ./.github/actions/hosted-kernel
+        with:
+          arch: arm64
+          host: macos
+          out: ${{ github.workspace }}/.scratch/hosted-kernel
+          source: hosted-kernel-source-arm64-macos.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev2-macos-kernel
+          path: .scratch/hosted-kernel/vmlinux
+          if-no-files-found: error
+
+  renderer:
+    name: Build the host graphics renderer (macos, arm64)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Vulkan loader, its headers, MoltenVK and Ninja
+        run: brew install vulkan-loader vulkan-headers molten-vk ninja
+
+      - name: Fetch gfxstream and host build dependencies
+        run: bash dsx/hal/graphics/renderer/fetch.sh .scratch
+
+      - name: Build the host graphics renderer
+        env:
+          DSA_GRAPHICS_TARGET: host-macos
+        run: bash subsystems/dsa/graphics/build.sh .scratch .scratch/build-host-macos Release
+
+      - name: Keep the host renderer's static library and headers
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev2-host-renderer
+          path: |
+            .scratch/build-host-macos/dist/lib/
+            .scratch/build-host-macos/dist/include/
+          if-no-files-found: error
+
+  app:
+    name: Build DSA.app (macos, arm64)
+    needs: [kernel, renderer]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Vulkan loader and MoltenVK for the bundle
+        run: brew install vulkan-loader molten-vk
+
+      - name: Take the kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: dev2-macos-kernel
+          path: .scratch/hosted-kernel
+
+      - name: Take the renderer
+        uses: actions/download-artifact@v4
+        with:
+          name: dev2-host-renderer
+          path: .scratch/host-renderer
+
+      - name: Package DSA.app
+        uses: ./.github/actions/macos-package
+        with:
+          version: 2.0.0-dev
+          out: .scratch/macos-package
+          cache-key: dev2-macos-package
+          kernel: .scratch/hosted-kernel/vmlinux
+          renderer: .scratch/host-renderer/lib
+
+      - name: Keep DSA.app
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev2-DSA-app
+          path: .scratch/macos-package/DSA.app
+          if-no-files-found: error
