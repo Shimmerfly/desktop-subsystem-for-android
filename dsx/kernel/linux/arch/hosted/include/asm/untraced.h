@@ -22,6 +22,18 @@
 #if _HOSTED_UNTRACED(__KBUILD_MODNAME)
 #define NOTRACE
 #endif
+
+/*
+ * lib/raid6, which Btrfs brings, lists its x86 routines wherever the compiler makes x86-64 code, and builds them
+ * only with CONFIG_X86. It leaves them out for User Mode Linux, which has the processor and not the option, as
+ * this kernel does. Its routines in plain C are used then.
+ */
+#define HOSTED_PLAIN_kmod_raid6_pq	0,
+#define __HOSTED_PLAIN(part)		___HOSTED_UNTRACED(HOSTED_PLAIN_##part)
+#define _HOSTED_PLAIN(part)		__HOSTED_PLAIN(part)
+#if _HOSTED_PLAIN(__KBUILD_MODNAME)
+#define __arch_um__
+#endif
 #endif
 
 #endif
