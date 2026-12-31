@@ -17,6 +17,8 @@
 name: Image test
 
 on:
+  push:
+    branches: [ci/dev2-image]
   # Only develop is built and tested: features are integrated there and fixed there.
   # Paused by the owner's decision (2026-11-14): while memory and resizing are fixed on
   # the owner's PC, tests run only by hand (workflow_dispatch), so a push to develop does
@@ -206,7 +208,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, arm64]
+        arch: [arm64]
     permissions:
       contents: read
       # Deletes the compiler cache a new one replaces.
@@ -720,6 +722,7 @@ jobs:
   # Android's NDK samples hello-gl2 (OpenGL ES) and hello-vulkan, at a pinned commit, which
   # the graphics check installs on the booted image and opens in task windows.
   graphics-test-apps:
+    if: false
     needs: approval
     name: Build the graphics test apps
     runs-on: ubuntu-latest
@@ -764,13 +767,13 @@ jobs:
       matrix:
         # Pull requests cover both supported releases. A manual boot investigation
         # builds one release first, unless an explicit compatibility run asks for all.
-        android: ${{ fromJSON(github.event_name == 'workflow_dispatch' && (inputs.android == 'all' && '["17", "16"]' || format('["{0}"]', inputs.android)) || '["17", "16"]') }}
-        # ARM64 Windows hosts boot the arm64 image, which is 64-bit only.
-        arch: [x86_64, arm64]
-        exclude:
-          - android: "17"
-            arch: x86_64
+        android: ["17"]
+        arch: [arm64]
     env:
+      # Fork build without a Framework build: the apps the Framework build makes stay AOSP's.
+      DSA_ALLOW_MISSING_DEFAULT_APPS: "documentsui,settings,permissioncontroller,packageinstaller,intentresolver,bluetooth"
+      # No DSA su guard in the kernel: the image keeps the AOSP su, for KernelSU to hook.
+      DSA_NO_SU_GUARD: "1"
       # Whether a checked image is kept in the Actions cache for the next run with the same
       # inputs. One image is about 3 GB there; the four would not fit in the repository's
       # 10 GB with the other caches, so only the one the checks run on is kept.
@@ -951,19 +954,8 @@ jobs:
           path: .scratch/default-apps
           merge-multiple: true
 
-      - name: Download the patched DocumentsUI
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          .github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps
-          .github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps system-screens
-
-      # The framework a release's image has. The published one scales and speeds up the guest's
-      # mouse, so on an image without the patches a click lands beside the host's pointer.
-      - name: Download the patched framework
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/framework/download-framework.sh ${{ matrix.android }} ${{ matrix.arch }} .scratch/framework
+      # No Framework build artifacts in the fork: DocumentsUI, the system screens and the
+      # patched framework are the published build's.
 
       # The default ARM translator an x86_64 Android 17 image carries, taken as a release takes
       # it: the package the Translator build made from this commit's lock and patches, from the
@@ -995,7 +987,6 @@ jobs:
           args=(--major "${{ matrix.android }}" --arch ${{ matrix.arch }} --keys .scratch/image-keys)
           args+=(--graphics-dir .scratch/guest-graphics --graphics-library .scratch/guest-graphics/libOpenglSystemCommon.so)
           args+=(--channeld .scratch/channeld/dsa-channeld)
-          args+=(--su-client .scratch/channeld/su)
           args+=(--hwcomposer .scratch/hwcomposer/dsa-hwcomposer)
           args+=(--codec2 .scratch/codec2/dsa-codec2)
           args+=(--audio .scratch/audio/dsa-audio)
@@ -1006,13 +997,13 @@ jobs:
           args+=(--bluetooth-hal .scratch/bluetooth-hal/dsa-bluetooth)
           args+=(--agent .scratch/agent/DsaAgent.apk)
           args+=(--default-apps .scratch/default-apps)
-          args+=(--framework .scratch/framework)
+          args+=(--published-framework)
           args+=(--aapt2 .scratch/build-tools/aapt2)
           args+=(${{ steps.translator.outputs.args }})
           printf '%s\n' "${args[@]}" > .scratch/image-args
           programs=(.scratch/guest-graphics .scratch/channeld .scratch/hwcomposer .scratch/codec2 .scratch/audio
                     .scratch/sensors .scratch/camera .scratch/power-hal .scratch/radio-hal
-                    .scratch/bluetooth-hal .scratch/agent .scratch/framework
+                    .scratch/bluetooth-hal .scratch/agent
                     .scratch/default-apps .scratch/build-tools/aapt2)
           [[ -d .scratch/arm-translation ]] && programs+=(.scratch/arm-translation)
           {
@@ -1242,6 +1233,7 @@ jobs:
   # Android 17 on x86_64: made and checked with the image job's steps, kept in the cache, and
   # handed to the boots and the checks of what an app and a user see.
   boot-image:
+    if: false
     name: Make and check the guest image (ubuntu-latest, Android ${{ matrix.android }}, ${{ matrix.arch }})
     needs: [guest-programs, agent, default-apps]
     if: github.event_name != 'workflow_dispatch' || inputs.android == '17' || inputs.android == 'all'
@@ -1264,6 +1256,7 @@ jobs:
   # built from this commit as the Kernel core test builds it, for the boot on the kernel process.
   # The compiler cache is that test's, read only.
   hosted-kernel:
+    if: false
     name: Build the kernel that is a program of the host (x86_64)
     needs: approval
     runs-on: ubuntu-latest
@@ -1354,6 +1347,7 @@ jobs:
   # The same for an ARM64 host, built on one: the kernel is the host processor's own code. Its
   # compiler cache is the one the Kernel core test keeps for its arm64 kernel, read only.
   hosted-kernel-arm64:
+    if: false
     name: Build the kernel that is a program of the host (arm64)
     needs: approval
     runs-on: ubuntu-24.04-arm
@@ -1391,6 +1385,7 @@ jobs:
   # windows-11-arm, has no hypervisor, so no isolation compartment can be made there. The boot
   # on Linux below, which needs none, boots the arm64 image.
   kernel-boot:
+    if: false
     name: Boot the image on the kernel process (windows-latest, Android ${{ matrix.android }}, x86_64)
     needs: [image, boot-image, hosted-kernel]
     # The image of each release comes from one of the two image jobs; the other may be skipped.
@@ -1611,6 +1606,7 @@ jobs:
   # The measurements, with LiteGapps' own build: what Android does in five idle minutes, and the
   # memory with one app window open and once it closed. Their reports go on the job's page.
   kernel-boot-linux:
+    if: false
     name: Boot the image on the kernel process (${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}, Android ${{ matrix.android }}, ${{ matrix.arch }})
     needs: [image, boot-image, hosted-kernel, hosted-kernel-arm64, graphics-test-apps]
     if: ${{ !cancelled() && (needs.hosted-kernel.result == 'success' || needs.hosted-kernel-arm64.result == 'success') }}

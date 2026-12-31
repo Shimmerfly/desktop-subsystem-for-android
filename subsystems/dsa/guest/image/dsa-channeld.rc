@@ -148,20 +148,6 @@ on property:vendor.dsa.file_server=*
 # the guard refuses, so it sends each config the host gives it (with the apps' uids filled in)
 # to the helper on dsa_su_relay, and the helper writes it. The sockets are the helper's own;
 # vendor_file_contexts labels their files.
-service dsa_su /vendor/bin/dsa-channeld --su-relay
-    user root
-    group root
-    seclabel u:r:dsa_su:s0
-    socket dsa_su stream 0666 root root
-    socket dsa_su_relay seqpacket 0660 root system
-    disabled
-    stdio_to_kmsg
-
-on property:vendor.dsa.root_elevation=1
-    start dsa_su
-
-on property:vendor.dsa.root_elevation=0
-    stop dsa_su
 
 # The shell host, while the host's terminal has a shell open: dsa-channeld sets
 # vendor.dsa.shell to 1 when the first shell opens and to 0 once the last one has ended. It

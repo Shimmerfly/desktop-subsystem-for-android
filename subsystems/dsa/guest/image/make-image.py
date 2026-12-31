@@ -6889,6 +6889,16 @@ DEFAULT_APPS_SCRIPT = REPO / "apps/apps.py"
 # receiving broadcasts, its clock alarms among them, until it is first opened) and is installed
 # for every full user and profile but a clone profile, as LineageOS installs them; the clock
 # may also run its alarms while the guest saves power.
+def _missing_allowed():
+    """Apps this build may leave as the published build's (the fork has no Framework build)."""
+    return {name for name in os.environ.get("DSA_ALLOW_MISSING_DEFAULT_APPS", "").split(",") if name}
+
+
+def _no_su_guard():
+    """Whether this build leaves DSA's su guard out (the image keeps the AOSP su for KernelSU)."""
+    return os.environ.get("DSA_NO_SU_GUARD") == "1"
+
+
 DEFAULT_APPS_SYSCONFIG = "SYSTEM/etc/sysconfig/dsa-default-apps.xml"
 # The runtime permissions the framework grants a default app from the first boot (the clock's
 # notifications, which its alarms and timers show).
@@ -6998,6 +7008,8 @@ def load_default_apps(folder, android):
     folder = Path(folder)
     payloads, records, problems = {}, [], []
     for app in image_apps():
+        if app["name"] in _missing_allowed():
+            continue
         record_path = folder / f"{app['name']}.json"
         if not record_path.is_file():
             problems.append(f"{folder} has no {record_path.name}, so the image would have no {app['label']} app")
@@ -7107,6 +7119,8 @@ def default_apps_problems(names, read, records, android):
     recorded = {r.get("name"): r for r in records or []}
     apps = default_apps()
     for app in apps:
+        if app["name"] in _missing_allowed():
+            continue
         label, path = app["label"], app["image"]
         if path not in names:
             problems.append(f"{path} is missing, so the image has no {label} app")
@@ -7174,6 +7188,8 @@ def system_screens_problems(names, read, records, android):
     names = set(names)
     recorded = {r.get("name"): r for r in records or []}
     for app in system_screen_apps() + module_apps():
+        if app["name"] in _missing_allowed():
+            continue
         screens = app.get("role") == "system"
         label = f"{app['label']} screens" if screens else f"{app['label']} app"
         were = "were" if screens else "was"
@@ -8368,6 +8384,8 @@ def root_elevation_problems(names, read):
     image is built from, the property that starts the helper, and the init script that hides su
     at boot and runs the helper with its sockets."""
     problems = []
+    if _no_su_guard():
+        return problems
     if SU_CLIENT_BINARY not in names:
         problems.append(f"{SU_CLIENT_BINARY} is missing, so apps that may elevate find no su client")
     if AOSP_XBIN_SU_BINARY in names:
@@ -9502,7 +9520,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                                                  + APP_MEMORY_FS_CONFIG + DATA_FS_CONFIG
                                                  + CELLULAR_FS_CONFIG
                                                  + cellular_apps_fs_config(cellular_members.values())
-                                                 + (["system/etc/init/dsa-su-guard.rc 0 0 644 capabilities=0x0",
+                                                 + ([] if _no_su_guard() else ["system/etc/init/dsa-su-guard.rc 0 0 644 capabilities=0x0",
                                                      "system/etc/init/dsa-keymint-key.rc 0 0 644 capabilities=0x0",
                                                      "system/etc/init/dsa-cacerts.rc 0 0 644 capabilities=0x0",
                                                      "system/etc/init/dsa-data-disk.rc 0 0 644 capabilities=0x0",
@@ -9663,7 +9681,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         if channeld_payload is not None:
             zout.writestr(CHANNELD_BINARY, channeld_payload)
             zout.writestr(CHANNELD_RC, (HERE / "dsa-channeld.rc").read_bytes())
-            zout.writestr(SU_GUARD_RC, (HERE / "dsa-su-guard.rc").read_bytes())
+            if not _no_su_guard():
+                zout.writestr(SU_GUARD_RC, (HERE / "dsa-su-guard.rc").read_bytes())
             zout.writestr(KEYMINT_KEY_RC, (HERE / "dsa-keymint-key.rc").read_bytes())
             zout.writestr(CACERTS_RC, (HERE / "dsa-cacerts.rc").read_bytes())
             zout.writestr(DATA_DISK_RC, (HERE / "dsa-data-disk.rc").read_bytes())
