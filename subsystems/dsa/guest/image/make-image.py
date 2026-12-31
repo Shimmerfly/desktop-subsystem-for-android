@@ -9342,6 +9342,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
         flags_rc = zin.read(FLAGS_RC).decode() if FLAGS_RC in names else ""
         early_flags = INIT_RC in names and early_flags_go_beside(flags_rc, zin.read(INIT_RC).decode())
         demo_config = DEVICE_CONFIG in names and only_turns_off_the_demo_apex(zin.read(DEVICE_CONFIG))
+        # Read before the members are copied, for the same reason: writestr points the member's
+        # ZipInfo into the new archive, so reading it from zin afterwards fails.
+        zygote_rc = zin.read(ZYGOTE_RC) if ZYGOTE_RC in names else None
         if DEVICE_CONFIG in names and not demo_config:
             print(f"{DEVICE_CONFIG} says more than the base device's did, so init runs it and waits for it")
         # The apps of a boot with the computer's SIM, from where the build has them to where only
@@ -9651,7 +9654,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(target, source_file.read_bytes())
         zout.writestr(GAPPS_COMPILE_SCRIPT, (HERE / "gapps-compile.sh").read_bytes())
         if ZYGOTE_RC in names:
-            zout.writestr(TWO_ZYGOTES_RC, two_zygotes_rc(zin.read(ZYGOTE_RC).decode()))
+            zout.writestr(TWO_ZYGOTES_RC, two_zygotes_rc(zygote_rc.decode()))
         zout.writestr(APP_MEMORY_RC, (HERE / "dsa-app-memory.rc").read_bytes())
         zout.writestr(APP_COMPILE_SCRIPT, (HERE / "app-compile.sh").read_bytes())
         zout.writestr(DATA_RC, (HERE / "dsa-data.rc").read_bytes())
