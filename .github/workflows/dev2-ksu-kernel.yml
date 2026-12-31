@@ -1,0 +1,32 @@
+# Tries the develop kernel with KernelSU built in, for macOS on Apple silicon.
+name: KernelSU hosted kernel (develop)
+
+on:
+  push:
+    branches: [ci/dev2-ksu]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    name: Build the hosted kernel for macOS (arm64) with KernelSU
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the kernel and bundle its source
+        uses: ./.github/actions/hosted-kernel
+        with:
+          arch: arm64
+          host: macos
+          out: ${{ github.workspace }}/.scratch/hosted-kernel
+          source: hosted-kernel-source-arm64-macos.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev2-ksu-macos-kernel
+          path: .scratch/hosted-kernel/vmlinux
+          if-no-files-found: error

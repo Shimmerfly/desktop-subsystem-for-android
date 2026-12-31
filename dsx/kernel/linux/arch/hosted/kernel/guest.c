@@ -153,6 +153,11 @@ void hosted_say_exception(struct pt_regs *regs, int signal, unsigned long except
 		pr_info("hosted: the code it was at is %16ph\n", code);
 }
 
+#ifdef CONFIG_KSU
+/* KernelSU's hook for a guest's system call: true when it made the call itself. */
+bool ksu_hosted_syscall_entry(struct pt_regs *regs, long *result);
+#endif
+
 static long carry_out(long number, const unsigned long *arguments)
 {
 	if (number == __NR_membarrier && hosted_host->passes)
@@ -187,6 +192,18 @@ void hosted_guest_syscall(struct pt_regs *regs)
 		hosted_regs_whole(current);
 	if (traced && ptrace_report_syscall_entry(regs))
 		return;
+#ifdef CONFIG_KSU
+	{
+		long ksu_result;
+
+		if (ksu_hosted_syscall_entry(regs, &ksu_result)) {
+			syscall_set_return_value(current, regs, 0, ksu_result);
+			if (traced || step)
+				ptrace_report_syscall_exit(regs, step);
+			return;
+		}
+	}
+#endif
 	/*
 	 * After the debugger, as on x86-64 and ARM64: the filter judges the call that is made. What
 	 * it says instead of a call it refuses is the result. It may ask another process, which may
