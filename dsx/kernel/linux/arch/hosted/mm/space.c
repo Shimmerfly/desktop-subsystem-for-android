@@ -1496,6 +1496,11 @@ void hosted_gather_add(struct mm_struct *mm, unsigned long start, unsigned long 
 	spin_unlock(&mm->context.lock);
 }
 
+bool hosted_gathers(const struct mm_struct *mm)
+{
+	return current->thread.gather.mm == mm;
+}
+
 void hosted_gather_told(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
 	struct hosted_gather *gather = &current->thread.gather;

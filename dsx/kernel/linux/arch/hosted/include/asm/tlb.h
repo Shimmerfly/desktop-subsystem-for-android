@@ -88,6 +88,13 @@ static inline void tlb_flush(struct mmu_gather *tlb)
 		return;
 	}
 	hosted_walks_gone(tlb->mm, tlb->start, tlb->end);
+	/*
+	 * Tables that are empty go, and what was in them was told of with the mapping that it was of. No processor of a
+	 * program's reads these tables, so there is nothing to say. The range is that of whole tables besides, and may
+	 * begin before what the call names.
+	 */
+	if (tlb->freed_tables && !tlb->cleared_ptes && !hosted_gathers(tlb->mm))
+		return;
 	hosted_gather_flush(tlb, tlb->start, tlb->end);
 	if (tlb->active && tlb->active->nr)
 		hosted_pages_go();
