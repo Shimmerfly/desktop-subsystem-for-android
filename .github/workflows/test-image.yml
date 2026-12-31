@@ -1236,7 +1236,6 @@ jobs:
     if: false
     name: Make and check the guest image (ubuntu-latest, Android ${{ matrix.android }}, ${{ matrix.arch }})
     needs: [guest-programs, agent, default-apps]
-    if: github.event_name != 'workflow_dispatch' || inputs.android == '17' || inputs.android == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1389,7 +1388,6 @@ jobs:
     name: Boot the image on the kernel process (windows-latest, Android ${{ matrix.android }}, x86_64)
     needs: [image, boot-image, hosted-kernel]
     # The image of each release comes from one of the two image jobs; the other may be skipped.
-    if: ${{ !cancelled() && needs.hosted-kernel.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 120
     permissions:
@@ -1609,7 +1607,6 @@ jobs:
     if: false
     name: Boot the image on the kernel process (${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}, Android ${{ matrix.android }}, ${{ matrix.arch }})
     needs: [image, boot-image, hosted-kernel, hosted-kernel-arm64, graphics-test-apps]
-    if: ${{ !cancelled() && (needs.hosted-kernel.result == 'success' || needs.hosted-kernel-arm64.result == 'success') }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     # The checks take the longest of it.
     timeout-minutes: ${{ matrix.android == '17' && matrix.arch == 'x86_64' && 330 || 120 }}
