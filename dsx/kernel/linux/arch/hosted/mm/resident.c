@@ -426,6 +426,8 @@ struct tables {
 	/* Those with entries of one kind alone, those with that kind among others, and all mappings. */
 	unsigned long alone[KINDS], among[KINDS], mappings[KINDS];
 	unsigned long mixed, spaces, bytes;
+	/* The pages that all tables of processes are in, and how many parts of them are tables (tables.c). */
+	unsigned long pages, parts;
 	unsigned long empty, files, own;
 	/* Entries that are there, in the tables of files alone and in the others. */
 	unsigned long files_in, own_in;
@@ -530,6 +532,8 @@ static void say_tables(void)
 		}
 		tables.spaces++;
 		tables.bytes += mm_pgtables_bytes(mm);
+		tables.pages += READ_ONCE(mm->context.tables.pages);
+		tables.parts += READ_ONCE(mm->context.tables.used);
 		mmap_read_unlock(mm);
 		mmput_async(mm);
 		cond_resched();
@@ -539,6 +543,8 @@ static void say_tables(void)
 		TABLES_KIB(tables.empty));
 	pr_info("resident: page tables of %lu processes: %lu KiB in all levels, %lu KiB of the lowest have more than one kind\n",
 		tables.spaces, tables.bytes >> 10, TABLES_KIB(tables.mixed));
+	pr_info("resident: these and the levels above are in %lu pages, %lu KiB, of which %lu KiB are tables\n", tables.pages,
+		KIB(tables.pages), tables.parts * HOSTED_TABLE_LEAST >> 10);
 	pr_info("resident: the pages that all page tables lie in, the kernel's own too: %lu KiB\n",
 		KIB(global_node_page_state(NR_PAGETABLE)));
 	for (kind = 0; kind < KINDS; kind++)

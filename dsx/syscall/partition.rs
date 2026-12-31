@@ -1079,6 +1079,15 @@ impl<H: Hypervisor> Compartment<H> {
         tables.take(guest, guest + len, |_| *stale = true);
     }
 
+    /// As [`Compartment::detach_part`] of bytes that are all attached, but for what the kernel's code took out of the
+    /// tables itself and could not say.
+    pub fn detach_all_of(&self, guest: u64, len: u64) {
+        let mut ways = self.ways();
+        self.show(&mut ways);
+        ways.not_given(guest, len);
+        ways.stale |= ways.tables.gone(guest, guest + len);
+    }
+
     /// The kernel's code wrote the entries of the `len` bytes at `guest` into the tables itself.
     pub fn noted(&self, guest: u64, len: u64) {
         let mut ways = self.ways();

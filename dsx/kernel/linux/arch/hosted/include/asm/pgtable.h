@@ -48,6 +48,7 @@
 
 /* The least that a table takes, and what each begins at a multiple of. An entry's bits are below that. */
 #define HOSTED_TABLE_LEAST	_AC(512, UL)
+#define HOSTED_TABLE_MOST	_AC(2048, UL)
 #define HOSTED_TABLE_MASK	(~(HOSTED_TABLE_LEAST - 1))
 
 #ifdef CONFIG_HOSTED_ARM64

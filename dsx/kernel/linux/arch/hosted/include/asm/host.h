@@ -382,6 +382,11 @@ struct hosted_network {
 #define HOSTED_IRQ_PIECES	2097152UL
 /* The host wants pieces of a file to go (file_goes). Only the first processor gets it. */
 #define HOSTED_IRQ_GOES		4194304UL
+/*
+ * The host wants to know what every task waits for (hosted_tasks_interrupt()). Only the first processor gets it, and
+ * only a kernel made to be measured answers.
+ */
+#define HOSTED_IRQ_TASKS	8388608UL
 /* In a number that file_goes gives: the piece stays when a program has it in its memory. */
 #define HOSTED_PIECE_UNUSED	(1UL << 63)
 /* How a program waits for a piece that cannot come now (file_waits). */

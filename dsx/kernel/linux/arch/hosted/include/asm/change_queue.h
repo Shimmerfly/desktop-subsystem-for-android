@@ -823,14 +823,17 @@ HOSTED_STATIC bool hosted_queue_alone(const struct hosted_queue *queue)
 /*
  * As hosted_queue_no_writes() and, with `all`, as hosted_queue_nothing(), where this thread is the only one in the
  * compartment: the kernel's code changes the entries itself, and the process notes that later. The caller has this
- * processor forget them before anybody uses the program's memory. False when the process has to do it. Where some
- * entries were changed all the same, it finds in `took` that its processors have to forget them, and it hears of
- * those that are gone: it counts what is in its tables.
+ * processor forget them before anybody uses the program's memory.
+ *
+ * False when the process has to do it, as when somebody came meanwhile, also one that left again: the host's thread
+ * takes some entries out for a while and counts as one that came. What is out looks as if it was gone, and comes
+ * back. So nothing is noted then. The process takes the whole range, whatever its tables say of it, and finds in
+ * `took` that its processors have to forget.
  */
 HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long guest,
 				      unsigned long pages, bool all)
 {
-	unsigned long written, applied, at = 0;
+	unsigned long written, applied, entered, at = 0;
 	bool done = 0;
 
 	if (pages > HOSTED_QUEUE_ENTRIES)
@@ -838,6 +841,7 @@ HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long 
 	hosted_lock_take(&queue->turn, hosted_lock_me);
 	written = HOSTED_LOAD(queue->written);
 	applied = __atomic_load_n(&queue->applied, __ATOMIC_ACQUIRE);
+	entered = __atomic_load_n(&queue->entered, __ATOMIC_ACQUIRE);
 	/* As in hosted_queue_at_once(). */
 	if (HOSTED_LOAD(queue->open) && HOSTED_LOAD(queue->open) != HOSTED_QUEUE_OFFERS &&
 	    (long)(applied - HOSTED_LOAD(queue->needed)) >= 0 &&
@@ -848,9 +852,10 @@ HOSTED_STATIC bool hosted_queue_takes(struct hosted_queue *queue, unsigned long 
 		/* Written as a value, by whoever has the lock alone. */
 		HOSTED_STORE(queue->took, HOSTED_LOAD(queue->took) + 1);
 		hosted_lock_barrier();
-		done = at == pages && hosted_queue_alone(queue);
-		if (done || (all && at))
-			hosted_queue_put(queue, written, guest, at, 0,
+		done = at == pages && hosted_queue_alone(queue) &&
+		       __atomic_load_n(&queue->entered, __ATOMIC_ACQUIRE) == entered;
+		if (done)
+			hosted_queue_put(queue, written, guest, pages, 0,
 					 (all ? HOSTED_CHANGE_NOTHING : HOSTED_CHANGE_READ_ONLY) |
 						 HOSTED_CHANGE_NOTED);
 	}

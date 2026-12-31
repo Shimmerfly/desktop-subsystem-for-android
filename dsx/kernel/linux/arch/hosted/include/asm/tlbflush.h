@@ -103,6 +103,8 @@ bool hosted_space_empty(struct mm_struct *mm, unsigned long start, unsigned long
 void hosted_gather_add(struct mm_struct *mm, unsigned long start, unsigned long end);
 /* The host was told of all the task changed from `start` to `end`. */
 void hosted_gather_told(struct mm_struct *mm, unsigned long start, unsigned long end);
+/* Whether the task took an entry out of the tables of `mm` and has not told of it yet. */
+bool hosted_gathers(const struct mm_struct *mm);
 /* Tells it, and waits until the process has none of what was taken from it there. */
 struct mmu_gather;
 void hosted_gather_flush(struct mmu_gather *tlb, unsigned long start, unsigned long end);

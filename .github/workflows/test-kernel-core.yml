@@ -3179,6 +3179,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # And says where every task waits when the host asks.
+          if ! grep -a "hosted_tasks: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel did not say where a task waits" >&2
+            grep -a "hosted_tasks" "$RUNNER_TEMP/tests.txt" | tail -n 40 || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The host is told of a new page once the lock of its table is free.
           if ! grep -a "hosted_entered: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the host is told of a page under the lock of its table, or of one that went" >&2
@@ -3204,6 +3211,13 @@ jobs:
           if ! grep -a "hosted_leave: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "a process that is kept would be a child's that may do something else" >&2
             grep -a "hosted_leave" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # What the kernel's code takes from a program is not noted where the host had some of it out of the tables.
+          if ! grep -a "hosted_takes: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a page that went could be in a program's tables again" >&2
+            grep -a "hosted_takes" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi

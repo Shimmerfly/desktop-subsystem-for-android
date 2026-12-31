@@ -21,7 +21,7 @@ obj-$(CONFIG_HOSTED_TEST_MEMORY) += refused_test.o lines_test.o let_go_slabs_tes
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += end_test.o leave_test.o move_test.o
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += own_test.o iter_test.o entered_test.o
 ifdef CONFIG_HOSTED_DOOR
-obj-$(CONFIG_HOSTED_TEST_MEMORY) += direct_test.o shown_test.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += direct_test.o shown_test.o takes_test.o
 endif
 ifdef CONFIG_HOSTED_TEST_SPENT
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += space_test.o gather_test.o
