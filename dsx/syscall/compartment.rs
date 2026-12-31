@@ -1981,7 +1981,7 @@ impl dsx_memory::Attach for Compartment {
     }
 
     fn detach(&self, guest: u64, len: u64) -> Result<(), Error> {
-        self.host.detach_part(guest, len);
+        self.host.detach_all_of(guest, len);
         Ok(())
     }
 

@@ -420,6 +420,38 @@ impl<F: Format> Tables<F> {
         }
     }
 
+    /// Takes away the entries from `guest` to `end`, all of which count as there. The kernel's code may have taken
+    /// some of them out already, where it could not go on with it by itself: those count no more either. Whether
+    /// there was one.
+    pub fn gone(&mut self, guest: u64, end: u64) -> bool {
+        let mut any = false;
+        let mut at = guest;
+        while at < end {
+            let way = self.way(at);
+            let there = way.iter().flatten().count();
+            let Some(Some(table)) = way[3] else {
+                let covers = 1 << COVERS[there - 1];
+                at = (at / covers + 1).saturating_mul(covers);
+                continue;
+            };
+            any = true;
+            let live = self.live[table as usize];
+            let mut gone = 0;
+            loop {
+                self.entry(Some(table), at, 12).store(0, Ordering::SeqCst);
+                gone += 1;
+                at += PAGE;
+                if at >= end || (at / PAGE) % ENTRIES == 0 {
+                    break;
+                }
+            }
+            debug_assert!(gone <= live, "{gone} of {live} entries went at {guest:#x}");
+            self.live[table as usize] = live.saturating_sub(gone);
+            self.prune(at - PAGE, &way);
+        }
+        any
+    }
+
     /// Takes away every entry from `guest` to `end`. `taken` is given each.
     pub fn take(&mut self, guest: u64, end: u64, mut taken: impl FnMut(u64)) {
         let mut at = guest;
@@ -877,6 +909,23 @@ mod tests {
             }
         }
         assert!(again > 100, "hardly anything went before it was heard of");
+    }
+
+    /// The kernel's code took some entries and then found that it could not go on by itself: the process takes all.
+    #[test]
+    fn nfr4_entries_that_the_kernels_code_took_before_it_gave_up_count_no_more() {
+        let mut tables = Tables::new();
+        put(&mut tables, GUEST, 4, 0x4000_0000);
+        let last = tables.way(GUEST)[3].unwrap();
+        for page in 0..2 {
+            let entry = tables.entry(last, GUEST + page * PAGE, 12);
+            entry.store(0, Ordering::SeqCst);
+        }
+        assert!(tables.gone(GUEST, GUEST + 3 * PAGE));
+        assert_eq!(at(&tables, GUEST + 3 * PAGE), 0x4000_3001);
+        assert!(tables.gone(GUEST + 3 * PAGE, GUEST + 4 * PAGE));
+        assert_eq!(used(&tables), 0);
+        assert!(!tables.gone(GUEST, GUEST + PAGE));
     }
 
     #[test]
