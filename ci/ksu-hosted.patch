@@ -322,6 +322,22 @@ index d4921bf..7eea013 100644
  extern syscall_fn_t *ksu_syscall_table;
  
  // Dispatcher slot number in syscall table
+diff --git a/kernel/hook/tp_marker.c b/kernel/hook/tp_marker.c
+index 96eb6bc..84c0488 100644
+--- a/kernel/hook/tp_marker.c
++++ b/kernel/hook/tp_marker.c
+@@ -23,7 +23,10 @@ void ksu_tp_marker_unlock(unsigned long *flags)
+ 
+ static void set_syscall_tracepoint(struct task_struct *t, bool enable)
+ {
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
++#if !defined(CONFIG_HAVE_SYSCALL_TRACEPOINTS)
++    /* arch/hosted has no syscall tracepoints: its entry calls KernelSU directly. */
++    return;
++#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
+     if (enable)
+         set_task_syscall_work(t, SYSCALL_TRACEPOINT);
+     else
 diff --git a/kernel/preinit/preinit.c b/kernel/preinit/preinit.c
 index 5bf94f1..5851463 100644
 --- a/kernel/preinit/preinit.c
