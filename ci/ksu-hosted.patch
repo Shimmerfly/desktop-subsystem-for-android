@@ -88,17 +88,16 @@ index 003f86b..ae4baf4 100644
  long ksu_handle_execve_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
 diff --git a/kernel/hook/hosted/patch_memory.c b/kernel/hook/hosted/patch_memory.c
 new file mode 100644
-index 0000000..37ee2b9
+index 0000000..05bacc5
 --- /dev/null
 +++ b/kernel/hook/hosted/patch_memory.c
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,28 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * KernelSU's memory patching for the hosted kernel (dsx/kernel/linux): arch/hosted has no
 + * instruction patching and its kernel data is writable, so a patch is a copy.
 + */
 +#include <linux/string.h>
-+#include <linux/barrier.h>
 +#include <linux/errno.h>
 +
 +#include "../patch_memory.h"
@@ -108,7 +107,6 @@ index 0000000..37ee2b9
 +    if (!dst || !src)
 +        return -EINVAL;
 +    memcpy(dst, src, len);
-+    smp_wmb();
 +    return 0;
 +}
 +
