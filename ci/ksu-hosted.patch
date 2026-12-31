@@ -341,6 +341,46 @@ index 96eb6bc..84c0488 100644
      if (enable)
          set_task_syscall_work(t, SYSCALL_TRACEPOINT);
      else
+diff --git a/kernel/include/util.h b/kernel/include/util.h
+index f49c286..22982fb 100644
+--- a/kernel/include/util.h
++++ b/kernel/include/util.h
+@@ -14,7 +14,10 @@
+ #include "arch.h"
+ #include "avc.h"
+ 
+-#if defined(__aarch64__)
++#if defined(CONFIG_HOSTED_ARM64) || defined(CONFIG_HOSTED_X86_64)
++/* arch/hosted's system calls take the six argument registers themselves. */
++#define KSU_SYS_PREFIX(name) sys_##name
++#elif defined(__aarch64__)
+ #define KSU_SYS_PREFIX(name) __arm64_sys_##name
+ #elif defined(__x86_64__)
+ #define KSU_SYS_PREFIX(name) __x64_sys_##name
+@@ -31,6 +34,15 @@ static_assert(1 == 0, "Unsupported architecture!");
+  *
+  * usage: ksyscall(close, fd);
+  */
++#if defined(CONFIG_HOSTED_ARM64) || defined(CONFIG_HOSTED_X86_64)
++#define __ksyscall(name, a, b, c, d, e, f)                                                                             \
++    ({                                                                                                                 \
++        extern long KSU_SYS_PREFIX(name)(unsigned long, unsigned long, unsigned long, unsigned long,                   \
++                                          unsigned long, unsigned long);                                                \
++        (long)KSU_SYS_PREFIX(name)((unsigned long)(a), (unsigned long)(b), (unsigned long)(c), (unsigned long)(d),     \
++                                   (unsigned long)(e), (unsigned long)(f));                                            \
++    })
++#else
+ #define __ksyscall(name, a, b, c, d, e, f)                                                                             \
+     ({                                                                                                                 \
+         extern long KSU_SYS_PREFIX(name)(const struct pt_regs *);                                                      \
+@@ -43,6 +55,7 @@ static_assert(1 == 0, "Unsupported architecture!");
+         PT_REGS_PARM6(&__ksu_regs) = (unsigned long)(f);                                                               \
+         (long)KSU_SYS_PREFIX(name)(&__ksu_regs);                                                                       \
+     })
++#endif
+ 
+ // https://elixir.bootlin.com/musl/v1.2.6/source/src/internal/syscall.h#L45
+ #define ksyscall_0(name) __ksyscall(name, 0, 0, 0, 0, 0, 0)
 diff --git a/kernel/preinit/preinit.c b/kernel/preinit/preinit.c
 index 5bf94f1..5851463 100644
 --- a/kernel/preinit/preinit.c
